@@ -166,6 +166,7 @@ import { watchPreviewParent } from "./runtime/preview-parent.ts";
 import { installHubErrorHandlers } from "./runtime/process-errors.ts";
 import { restoreRuns } from "./runtime/restore.ts";
 import { createSupervisor, type Supervisor } from "./runtime/supervisor.ts";
+import { endUnconfiguredRuns, UNCONFIGURED_RUN_REASON } from "./runtime/unconfigured-runs.ts";
 import { createScheduler, refreshOnSeatFree } from "./scheduler.ts";
 import { CREW_APP_DEFAULTS, CREW_APP_STATE_SETTING, createCrewApps } from "./sessions/apps.ts";
 import { createSessionChecks } from "./sessions/checks.ts";
@@ -1557,6 +1558,10 @@ export async function main(): Promise<void> {
   }
   // reviews already in flight when this hub updated keep finishing: they count as asked once
   if (!preview) seedExternalReviewAsks(store, Date.now());
+  // runs of a loop or seat removed from config.yaml: nothing else can end them (#2332)
+  for (const id of endUnconfiguredRuns({ config, store, at: Date.now() })) {
+    log(`ended run ${id}: ${UNCONFIGURED_RUN_REASON}`);
+  }
   scheduler.start();
   supervisor.start();
   // After the supervisor has taken the crew lock (it does so before returning), so the engine's

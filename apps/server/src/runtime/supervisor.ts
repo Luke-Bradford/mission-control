@@ -163,6 +163,7 @@ import { applyFacts, type FoldState, foldPath, persistDigest } from "../collecto
 import { pausedSeat } from "../config/crew-pause.ts";
 import { chooseRunProfile, type ProfilesError, profileHash } from "../config/profiles.ts";
 import {
+  agentIds,
   applySeatAccount,
   type CcConfig,
   type CrewSeatConfig,
@@ -4432,7 +4433,8 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         login: deps.login(),
         hasRun:
           !readOnly &&
-          (store.activeTickets().has(ref) ||
+          // a removed loop's or seat's open run holds no ticket (#2332)
+          (store.activeTickets(agentIds(config)).has(ref) ||
             store
               .staleTakes(Number.POSITIVE_INFINITY)
               .some((r) => r.repoId === info.repo.id && r.issue === issue && r.seatId !== seatId)),
