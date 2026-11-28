@@ -988,6 +988,15 @@ describe("takeNext", () => {
     },
   );
 
+  it("starts a queued ticket whose only open run is an unconfigured agent's", async () => {
+    await queued(card(1));
+    store.upsertRun(
+      run({ id: "studio-builder:1", agentId: "studio-builder", ticket: `${REPO}#1` }),
+    );
+    await take();
+    expect(started.map((r) => [r.seatId, r.issue])).toEqual([[SERVER, 1]]);
+  });
+
   it("records a seat run start only when a Ready ticket's run actually starts", async () => {
     await queued(card(1));
     store.upsertRun(run({ id: "other", agentId: "retro", ticket: null }));
@@ -1607,8 +1616,8 @@ describe("takeNext", () => {
 
   it("drops a ticket another seat was started on since the queue was built", async () => {
     await queued(card(1), card(2));
-    // The operator hand-started guido-2 on it; the board has not been polled since
-    store.upsertRun(run({ ticket: `${REPO}#1` }));
+    // The operator hand-started another seat on it; the board has not been polled since
+    store.upsertRun(run({ id: `${WEB}:1`, agentId: WEB, ticket: `${REPO}#1` }));
     await take();
     expect(started).toEqual([]);
     expect(issues(SERVER)).toEqual([2]);

@@ -515,7 +515,7 @@ export async function takeNext(deps: TakeDeps, seatId: string): Promise<void> {
     card === undefined ||
     !matchesConfiguredFocus(config, store, found.seat.id, card) ||
     hudColumnOf(card) !== "Ready" ||
-    store.activeTickets().has(ref)
+    store.activeTickets(agentIds(config)).has(ref)
   ) {
     store.dropQueued(seatId, repoId, issue);
     return;

@@ -63,6 +63,7 @@ import {
 import { ensureConfigFile, starterLogText } from "./config/hub-settings.ts";
 import { loadProfiles, PROFILES_FILE } from "./config/profiles.ts";
 import {
+  agentIds,
   ConfigError,
   crewAllowed,
   findHubRoot,
@@ -1558,8 +1559,14 @@ export async function main(): Promise<void> {
   }
   // reviews already in flight when this hub updated keep finishing: they count as asked once
   if (!preview) seedExternalReviewAsks(store, Date.now());
-  // runs of a loop or seat removed from config.yaml: nothing else can end them (#2332)
-  for (const id of endUnconfiguredRuns({ config, store, at: Date.now() })) {
+  // runs of a loop or seat removed from config.yaml: nothing else can end them (#2332). Before the
+  // supervisor resumes runs; a removed seat's set-aside run is ended by the crew reloader's start,
+  // through the supervisor, which then holds the crew lock.
+  for (const id of endUnconfiguredRuns({
+    agents: new Set(agentIds(config)),
+    store,
+    at: Date.now(),
+  })) {
     log(`ended run ${id}: ${UNCONFIGURED_RUN_REASON}`);
   }
   scheduler.start();

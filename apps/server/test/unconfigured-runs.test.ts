@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Run } from "@mc/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { CcConfig } from "../src/config.ts";
+import { agentIds, type CcConfig } from "../src/config.ts";
 import { endUnconfiguredRuns, UNCONFIGURED_RUN_REASON } from "../src/runtime/unconfigured-runs.ts";
 import { Store } from "../src/store.ts";
 
@@ -72,7 +72,7 @@ describe("endUnconfiguredRuns", () => {
     seed("shop-app-ta:1", "shop-app-ta", { ticket: "shop-app#7" });
     expect(store.activeTickets().has("shop-app#1573")).toBe(true);
 
-    const ended = endUnconfiguredRuns({ config, store, at: NOW });
+    const ended = endUnconfiguredRuns({ agents: new Set(agentIds(config)), store, at: NOW });
 
     expect(ended).toEqual(["studio-builder:20261107-231150"]);
     const gone = store.run("studio-builder:20261107-231150");
@@ -86,16 +86,50 @@ describe("endUnconfiguredRuns", () => {
     ]);
   });
 
-  it("leaves a removed seat's set-aside run to the crew reloader, which also drops its worktree", () => {
-    seed("guido-9:1", "guido-9", {
+  const aside = (id: string, agentId: string) =>
+    seed(id, agentId, {
       ticket: "shop-app#9",
       loop: {
         phase: "review",
         hold: { kind: null, reason: null, ended: false, worktree: "/w", wake: false },
       },
     } as Partial<Run>);
-    expect(endUnconfiguredRuns({ config, store, at: NOW })).toEqual([]);
+
+  it("ends a removed seat's set-aside run through the supervisor's path, endedBy hub", () => {
+    aside("guido-9:1", "guido-9");
+    const asked: string[] = [];
+    const ended = endUnconfiguredRuns({
+      agents: new Set(agentIds(config)),
+      store,
+      at: NOW,
+      endAside: (id) => {
+        asked.push(id);
+        store.setRunEnded(id, NOW, "ok", "hub");
+        return true;
+      },
+    });
+    expect(ended).toEqual(["guido-9:1"]);
+    expect(asked).toEqual(["guido-9:1"]);
+    expect(store.run("guido-9:1")).toMatchObject({ endedAt: NOW, endedBy: "hub", status: "ok" });
+    expect(store.hubEvents(0).map((e) => e.text)).toEqual([
+      `Ended run guido-9:1 (shop-app#9): ${UNCONFIGURED_RUN_REASON}.`,
+    ]);
+  });
+
+  it("leaves a set-aside run the supervisor does not end, and a busy agent's run", () => {
+    aside("guido-9:1", "guido-9");
+    seed("guido-8:1", "guido-8", { ticket: "shop-app#8" });
+    const agents = new Set(agentIds(config));
+    expect(endUnconfiguredRuns({ agents, store, at: NOW, busy: () => true })).toEqual([]);
+    expect(endUnconfiguredRuns({ agents, store, at: NOW, busy: (id) => id === "guido-8" })).toEqual(
+      [],
+    );
+    expect(
+      endUnconfiguredRuns({ agents, store, at: NOW, endAside: () => false, busy: () => true }),
+    ).toEqual([]);
     expect(store.run("guido-9:1")?.endedAt).toBeNull();
+    expect(store.run("guido-8:1")?.endedAt).toBeNull();
+    expect(store.hubEvents(0)).toEqual([]);
   });
 });
 
