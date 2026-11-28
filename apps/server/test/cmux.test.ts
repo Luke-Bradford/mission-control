@@ -173,7 +173,7 @@ describe("terminal panes", () => {
     expect(surface).toBe("surface:9");
     await f.cmux.sendPane(surface, "bash /tmp/run.sh");
     await expect(f.cmux.readPane(surface, 2)).resolves.toBe("two\nthree");
-    await f.cmux.closePane(surface);
+    await f.cmux.closePane("ws-1", surface);
     const calls = f.log().map((argv) => argv.slice(argv.indexOf(commandOf(argv))));
     expect(calls).toContainEqual([
       "new-pane",
@@ -196,7 +196,14 @@ describe("terminal panes", () => {
     ]);
     expect(calls).toContainEqual(["send-key", "--surface", "surface:9", "--", "enter"]);
     expect(calls).toContainEqual(["read-screen", "--surface", "surface:9", "--lines", "2"]);
-    expect(calls).toContainEqual(["close-surface", "--surface", "surface:9", "--force"]);
+    expect(calls).toContainEqual([
+      "close-surface",
+      "--workspace",
+      "ws-1",
+      "--surface",
+      "surface:9",
+      "--force",
+    ]);
   });
 
   it("fails when cmux names no surface for a new pane", async () => {

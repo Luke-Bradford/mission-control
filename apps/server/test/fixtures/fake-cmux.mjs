@@ -304,6 +304,9 @@ switch (cmd) {
     ok(state.paneSays ?? "OK surface:9");
     break;
   case "close-surface":
+    // cmux 0.65 refuses an explicit surface with no workspace or window
+    if (flag("--workspace") === undefined && flag("--window") === undefined)
+      fail("close-surface requires --workspace or --window with explicit --surface");
     state.closedSurfaces ??= [];
     state.closedSurfaces.push(flag("--surface"));
     ok();

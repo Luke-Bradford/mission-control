@@ -229,7 +229,9 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
   const close = async (seatId: string) => {
     const app = running.get(seatId);
     if (!app) return;
-    await Promise.all(app.apps.map((entry) => deps.cmux.closePane(entry.pane).catch(() => {})));
+    await Promise.all(
+      app.apps.map((entry) => deps.cmux.closePane(app.workspace, entry.pane).catch(() => {})),
+    );
     await clearStatuses(app.workspace);
     running.delete(seatId);
     reservedPorts.delete(seatId);
@@ -265,7 +267,9 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
       await deps.cmux.setStatus(workspace, SESSION_APP_HEALTH_STATUS_KEY, appStatus(apps));
     } catch (error) {
       // a half-started app holds no panes, no statuses and no ports; the next tick tries again
-      await Promise.all(apps.map((entry) => deps.cmux.closePane(entry.pane).catch(() => {})));
+      await Promise.all(
+        apps.map((entry) => deps.cmux.closePane(workspace, entry.pane).catch(() => {})),
+      );
       await clearStatuses(workspace);
       reservedPorts.delete(seatId);
       save();

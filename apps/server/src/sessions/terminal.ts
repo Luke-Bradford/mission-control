@@ -295,14 +295,14 @@ export function terminalSuite(
 
 export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
   const pollMs = deps.pollMs ?? 500;
-  const panes = new Map<string, { surface: string; worktree: string }>();
+  const panes = new Map<string, { surface: string; worktree: string; workspace: string }>();
   /** The command each seat has running, until it ends or its run is torn down. */
   const busy = new Map<string, { command: string; cancel: () => Promise<void> }>();
 
   const paneOf = async (seatId: string, worktree: string, fresh: boolean) => {
     const kept = panes.get(seatId);
     if (kept !== undefined && !fresh && kept.worktree === worktree) return kept.surface;
-    if (kept !== undefined) await deps.cmux.closePane(kept.surface).catch(() => {});
+    if (kept !== undefined) await deps.cmux.closePane(kept.workspace, kept.surface).catch(() => {});
     const workspace = await seatWorkspace(deps.cmux, seatId);
     if (workspace === null) throw new Error("No live cmux workspace for this seat.");
     const surface = await deps.cmux.newPane(
@@ -310,7 +310,7 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
       worktree,
       terminalPaneShell(deps.sandboxProfile?.(worktree)),
     );
-    panes.set(seatId, { surface, worktree });
+    panes.set(seatId, { surface, worktree, workspace });
     return surface;
   };
 
@@ -460,7 +460,9 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
       for (const [seatId, pane] of panes) {
         if (live.has(seatId)) continue;
         panes.delete(seatId);
-        await deps.cmux.closePane(pane.surface).catch((error) => deps.log?.(String(error)));
+        await deps.cmux
+          .closePane(pane.workspace, pane.surface)
+          .catch((error) => deps.log?.(String(error)));
       }
     },
   };

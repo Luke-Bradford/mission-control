@@ -346,7 +346,7 @@ describe("crew apps", () => {
       log,
     });
     await expect(apps.start(seat.id)).rejects.toThrow("cmux new-pane failed");
-    expect(pane.closePane).toHaveBeenCalledWith("eb-pane");
+    expect(pane.closePane).toHaveBeenCalledWith("eb", "eb-pane");
     expect(apps.view().find((app) => app.id === seat.id)?.running).toBe(false);
 
     await apps.tick();
@@ -389,8 +389,8 @@ describe("crew apps", () => {
         probe: vi.fn().mockResolvedValue(true),
       });
       await expect(apps.start(seat.id)).rejects.toThrow("cmux set-status failed");
-      expect(pane.closePane).toHaveBeenCalledWith("backend-pane");
-      expect(pane.closePane).toHaveBeenCalledWith("frontend-pane");
+      expect(pane.closePane).toHaveBeenCalledWith("ws", "backend-pane");
+      expect(pane.closePane).toHaveBeenCalledWith("ws", "frontend-pane");
       expect(pane.clearStatus).toHaveBeenCalledWith("ws", "app");
       expect(pane.clearStatus).toHaveBeenCalledWith("ws", "app-health");
       expect(apps.view()[0]?.running).toBe(false);
