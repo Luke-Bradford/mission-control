@@ -258,16 +258,56 @@ describe("openPr", () => {
   });
 
   it.each(["Part of #7: stage 3.", "This is part of #7.", "PART OF #7"])(
-    "ends the body with Part of, and no closing keyword, when the note says %j",
+    "ends the body with Refs, and no closing keyword, when the note says %j",
     async (note) => {
       ghAnswers = [list(), list({ number: 31, createdAt: "2026-10-21T10:30:00Z" })];
       tools.openDraftPr.mockResolvedValueOnce({ text: OPENED });
       await createPublisher(deps()).openPr(run(), TICKET, note);
       const pr = tools.openDraftPr.mock.calls[0]?.[2] as { body: string };
-      expect(pr.body.endsWith("\n\nPart of #7.")).toBe(true);
+      expect(pr.body.endsWith("\n\nRefs #7.")).toBe(true);
       expect(pr.body).not.toMatch(/closes/i);
     },
   );
+
+  it.each(["Refs #7: slice C2a.", "refs #7"])(
+    "ends the body with Refs when the note says %j",
+    async (note) => {
+      ghAnswers = [list(), list({ number: 31, createdAt: "2026-10-21T10:30:00Z" })];
+      tools.openDraftPr.mockResolvedValueOnce({ text: OPENED });
+      await createPublisher(deps()).openPr(run(), TICKET, note);
+      const pr = tools.openDraftPr.mock.calls[0]?.[2] as { body: string };
+      expect(pr.body.endsWith("\n\nRefs #7.")).toBe(true);
+      expect(pr.body).not.toMatch(/closes/i);
+    },
+  );
+
+  it("ends the body with Refs when the run's report leaves a Done-when line not met", async () => {
+    store.upsertRun(run());
+    store.addEvidence("r1", "Slice C2a.", START, {
+      doneWhen: [
+        { line: 1, text: "C2a", status: "met", evidence: "a.test.ts" },
+        { line: 2, text: "C2b", status: "not_met", evidence: "the next slice" },
+      ],
+    });
+    ghAnswers = [list(), list({ number: 31, createdAt: "2026-10-21T10:30:00Z" })];
+    tools.openDraftPr.mockResolvedValueOnce({ text: OPENED });
+    await createPublisher(deps()).openPr(run(), TICKET, "Slice C2a.");
+    const pr = tools.openDraftPr.mock.calls[0]?.[2] as { body: string };
+    expect(pr.body.endsWith("\n\nRefs #7.")).toBe(true);
+    expect(pr.body).not.toMatch(/closes/i);
+  });
+
+  it("closes the ticket when the run's report meets every Done-when line", async () => {
+    store.upsertRun(run());
+    store.addEvidence("r1", "All done.", START, {
+      doneWhen: [{ line: 1, text: "C2a", status: "met", evidence: "a.test.ts" }],
+    });
+    ghAnswers = [list(), list({ number: 31, createdAt: "2026-10-21T10:30:00Z" })];
+    tools.openDraftPr.mockResolvedValueOnce({ text: OPENED });
+    await createPublisher(deps()).openPr(run(), TICKET, "All done.");
+    const pr = tools.openDraftPr.mock.calls[0]?.[2] as { body: string };
+    expect(pr.body.endsWith("\n\nCloses #7.")).toBe(true);
+  });
 
   it.each(["Part of #8.", "Part of #70", "Did part of the work.", "Fixes #7"])(
     "keeps the closing line when the note says %j",
@@ -2284,14 +2324,14 @@ describe("postMinorFindings", () => {
     expect(lines).toContain(minorMoreLine(1));
   });
 
-  it("builds the body from the latest note: a later Part of report ends the body Part of", async () => {
+  it("builds the body from the latest note: a later Part of report ends the body Refs", async () => {
     store.addEvidence(R.id, "Part of #7: stage 2.", START + 1000);
     answer();
     await createPublisher(deps()).postMinorFindings(R, review([minor("first")]));
     expect(posted).toContain("- `a.ts:3` — first");
     expect(posted).not.toContain("Closes #7.");
-    expect(posted?.match(/Part of #7\./g)).toHaveLength(1);
-    expect(posted?.trimEnd().split("\n").at(-3)).toBe("Part of #7.");
+    expect(posted?.match(/Refs #7\./g)).toHaveLength(1);
+    expect(posted?.trimEnd().split("\n").at(-3)).toBe("Refs #7.");
   });
 
   it("drops the section when there are no minors", async () => {
@@ -2302,7 +2342,7 @@ describe("postMinorFindings", () => {
     expect(posted).toContain("Closes #7.");
   });
 
-  it("swaps the minor section of a staged seat body and leaves one Part of line, last", async () => {
+  it("swaps the minor section of a staged seat body and turns its older Part of line into one Refs line, last", async () => {
     answer(
       JSON.stringify({
         headRefName: BRANCH,
@@ -2314,8 +2354,9 @@ describe("postMinorFindings", () => {
     expect(posted).toContain("- `a.ts:3` — first");
     expect(posted).not.toContain("old intro");
     expect(posted).not.toContain("Closes #7.");
-    expect(posted?.match(/Part of #7\./g)).toHaveLength(1);
-    expect(posted?.trimEnd().split("\n").at(-3)).toBe("Part of #7.");
+    expect(posted).not.toContain("Part of #7.");
+    expect(posted?.match(/Refs #7\./g)).toHaveLength(1);
+    expect(posted?.trimEnd().split("\n").at(-3)).toBe("Refs #7.");
     expect(posted?.match(/Opened by/g)).toHaveLength(1);
   });
 
@@ -2360,7 +2401,7 @@ describe("postMinorFindings", () => {
     expect(posted?.match(/## Added dependencies/g)).toHaveLength(1);
   });
 
-  it("gives a seat's body Part of, not Closes, once a later note says Part of", async () => {
+  it("gives a seat's body Refs, not Closes, once a later note says Part of", async () => {
     store.addEvidence(R.id, "Part of #7: stage 2.", START + 1000);
     answer(
       JSON.stringify({
@@ -2372,7 +2413,7 @@ describe("postMinorFindings", () => {
     await createPublisher(deps()).postMinorFindings(R, review([minor("first")]));
     expect(posted).toContain("Seat rewrite.");
     expect(posted).not.toContain("Closes #7.");
-    expect(posted?.match(/Part of #7\./g)).toHaveLength(1);
+    expect(posted?.match(/Refs #7\./g)).toHaveLength(1);
   });
 
   it("drops the hub's section from a seat's body when there are no minors", async () => {
@@ -3262,15 +3303,29 @@ describe("merge steps", () => {
   });
 
   describe("closeIssue", () => {
-    const prBody = (body: string) => () => ({ code: 0, stdout: JSON.stringify({ body }) });
-    const open = () => ({ code: 0, stdout: JSON.stringify({ state: "OPEN" }) });
+    const MERGED_AT = "2026-11-28T19:29:00Z";
+    const prBody = (body: string) => () => ({
+      code: 0,
+      stdout: JSON.stringify({ body, mergedAt: MERGED_AT }),
+    });
+    const open = () => ({ code: 0, stdout: JSON.stringify({ state: "OPEN", stateReason: "" }) });
+    const reopened = () => ({
+      code: 0,
+      stdout: JSON.stringify({ state: "OPEN", stateReason: "REOPENED" }),
+    });
+    const reopenedAt = (createdAt: string) => () => ({
+      code: 0,
+      stdout: JSON.stringify({
+        data: { repository: { issue: { timelineItems: { nodes: [{ createdAt }] } } } },
+      }),
+    });
 
     it("closes an open issue as completed", async () => {
       ghAnswers = [prBody("Closes #7."), open, ok];
       expect(await publisher().closeIssue(R)).toEqual({ ok: true });
       expect(ghCalls).toEqual([
-        ["pr", "view", "12", "--repo=o/mc", "--json=body"],
-        ["issue", "view", "7", "--repo=o/mc", "--json", "state"],
+        ["pr", "view", "12", "--repo=o/mc", "--json=body,mergedAt"],
+        ["issue", "view", "7", "--repo=o/mc", "--json", "state,stateReason"],
         ["issue", "close", "7", "--repo=o/mc", "--reason=completed"],
       ]);
     });
@@ -3323,6 +3378,49 @@ describe("merge steps", () => {
       ];
       expect(await publisher().closeIssue(R)).toEqual({ ok: true });
       expect(ghCalls).toHaveLength(2);
+    });
+
+    it("leaves open a ticket reopened after its PR merged, on every pass", async () => {
+      // the merge closed it, someone reopened it: the hub never closes it again, restart or not
+      for (let pass = 0; pass < 2; pass++) {
+        ghCalls = [];
+        ghAnswers = [prBody("Closes #7."), reopened, reopenedAt("2026-11-28T20:28:46Z")];
+        expect(await publisher().closeIssue(R)).toEqual({ ok: true, left: true });
+        expect(ghCalls.map((c) => c[1])).toEqual(["view", "view", "graphql"]);
+      }
+    });
+
+    it("closes a ticket reopened before its PR merged", async () => {
+      ghAnswers = [prBody("Closes #7."), reopened, reopenedAt("2026-11-28T18:00:00Z"), ok];
+      expect(await publisher().closeIssue(R)).toEqual({ ok: true });
+      expect(ghCalls.map((c) => c[1])).toEqual(["view", "view", "graphql", "close"]);
+    });
+
+    it.each([
+      ["no event", { data: { repository: { issue: { timelineItems: { nodes: [] } } } } }],
+      ["a null event", { data: { repository: { issue: { timelineItems: { nodes: [null] } } } } }],
+      [
+        "an event with no time",
+        { data: { repository: { issue: { timelineItems: { nodes: [{}] } } } } },
+      ],
+      [
+        "an event with a bad time",
+        { data: { repository: { issue: { timelineItems: { nodes: [{ createdAt: "soon" }] } } } } },
+      ],
+      ["no timeline", { data: { repository: { issue: null } } }],
+    ])("never closes a reopened ticket when GitHub gives %s", async (_what, answer) => {
+      ghAnswers = [
+        prBody("Closes #7."),
+        reopened,
+        () => ({ code: 0, stdout: JSON.stringify(answer) }),
+      ];
+      expect(await publisher().closeIssue(R)).toMatchObject({ ok: false, transient: true });
+      expect(ghCalls.map((c) => c[1])).toEqual(["view", "view", "graphql"]);
+    });
+
+    it("refuses transiently when gh cannot read when the ticket was reopened", async () => {
+      ghAnswers = [prBody("Closes #7."), reopened, () => ({ code: 1, stdout: "" })];
+      expect(await publisher().closeIssue(R)).toMatchObject({ ok: false, transient: true });
     });
 
     it("refuses transiently when gh cannot read the PR", async () => {

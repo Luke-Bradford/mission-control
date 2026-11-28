@@ -309,7 +309,7 @@ export const evidenceImageName = (
 export const isEvidenceImageName = (name: string): boolean =>
   IMAGE_NAME.test(name) || /^submitted-[a-f0-9]{64}\.png$/.test(name);
 
-const CLOSES = /^(?:Closes|Part of) #\d+\.$/;
+const CLOSES = /^(?:Closes|Refs|Part of) #\d+\.$/;
 const isHeading = (line: string): boolean => /^## /.test(line);
 
 /** The `heading` section of a PR body (the heading line included), or null when it has none. */

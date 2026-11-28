@@ -96,6 +96,7 @@ import {
   inertAddedDependencies,
   isManifest,
   isProtectedPath,
+  isPrRefsLine,
   lessonCommsText,
   lessonProposedText,
   lessonSecretText,
@@ -193,7 +194,7 @@ import {
   prNotRunsText,
   prOpenedByLine,
   protectedPathsText,
-  prPartOfLine,
+  prRefsLine,
   prSecretText,
   pushChecksText,
   pushedText,
@@ -220,6 +221,7 @@ import {
   removeLinkedText,
   removeMissingText,
   removeNotFileText,
+  reportIsPartOf,
   reviewedEventText,
   reviewFor,
   runawayRefusedText,
@@ -1565,7 +1567,7 @@ export function minorSection(body: string): string | null {
   const at = body.indexOf(MINOR_HEADING);
   if (at === -1) return null;
   const rest = body.slice(at + MINOR_HEADING.length);
-  const end = rest.search(/^(?:#{1,2}\s|(?:Closes|Part of) #\d+\.|Opened by )/m);
+  const end = rest.search(/^(?:#{1,2}\s|(?:Closes|Refs|Part of) #\d+\.|Opened by )/m);
   return `${MINOR_HEADING}${end === -1 ? rest : rest.slice(0, end)}`.trimEnd();
 }
 
@@ -1583,8 +1585,8 @@ export function seatWroteBody(body: string, issue: number): boolean {
 
 /**
  * `body` without the parts the hub adds around a seat's text: its minor-findings section, the
- * closing line and its own line. `section`, when given, goes at the end; a "Part of #n." line is
- * put back after it, so it stays last. `partOf`: the run's latest note says the PR is part of the
+ * closing line and its own line. `section`, when given, goes at the end; a "Refs #n." line (or an
+ * older PR's "Part of #n.") is put back after it as "Refs #n.", so it stays last. `partOf`: the run's latest note says the PR is part of the
  * ticket, so the body gets that line even when it had none.
  */
 export function withEngineSection(
@@ -1594,21 +1596,21 @@ export function withEngineSection(
   partOf = false,
 ): string {
   const own = minorSection(body);
-  const staged = partOf || body.split("\n").some((l) => l.trim() === prPartOfLine(issue));
+  const staged = partOf || body.split("\n").some((l) => isPrRefsLine(l, issue));
   const rest = (own === null ? body : body.replace(own, ""))
     .split("\n")
     .filter(
       (l) =>
         l.trim() !== prClosesLine(issue) &&
-        l.trim() !== prPartOfLine(issue) &&
+        !isPrRefsLine(l, issue) &&
         !/^Opened by .* \(Mission Control\)\.$/.test(l),
     )
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
   const kept = section === null ? rest : `${rest}\n\n${section}`;
-  // a staged PR keeps "Part of #n." as its last line
-  return staged ? `${kept}\n\n${prPartOfLine(issue)}` : kept;
+  // a staged PR keeps "Refs #n." as its last line
+  return staged ? `${kept}\n\n${prRefsLine(issue)}` : kept;
 }
 
 /** Another open writer run whose changes share paths with a commit. */
@@ -2169,17 +2171,18 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
     // the engine's own section outlives the seat's rewrite
     return editRunPrBody(deps, ctx.runId, prNumber, (current) => {
       const section = minorSection(current);
-      // a staged PR (its note, the seat's text or the PR as it stands says "Part of #n") keeps
-      // "Part of #n." as its last line, after the hub's sections
-      const marker = issue === null ? null : prPartOfLine(issue);
+      // a staged PR (its report, the seat's text or the PR as it stands leaves the ticket open)
+      // keeps "Refs #n." as its last line, after the hub's sections
+      const marker = issue === null ? null : prRefsLine(issue);
       const staged =
         issue !== null &&
         marker !== null &&
         (noteIsPartOf(own, issue) ||
-          noteIsPartOf(deps.store.latestEvidence(run.id)?.note ?? "", issue) ||
-          current.split("\n").some((l) => l.trim() === marker));
+          reportIsPartOf(deps.store.latestEvidence(run.id), issue) ||
+          current.split("\n").some((l) => isPrRefsLine(l, issue)));
       const lines = own.split("\n");
-      const text = (marker !== null && lines.at(-1)?.trim() === marker ? lines.slice(0, -1) : lines)
+      const last = lines.at(-1) ?? "";
+      const text = (issue !== null && isPrRefsLine(last, issue) ? lines.slice(0, -1) : lines)
         .join("\n")
         .trimEnd();
       const joined = section === null ? text : `${text}\n\n${section}`;
@@ -3690,7 +3693,7 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
     {
       name: MC_TOOL_NAMES.prBody,
       description:
-        "Rewrite the body of your run's own open PR. Your body replaces the old one; Mission Control keeps its own minor-findings section and adds the closing line (\"Part of #n.\" when the PR is part of the ticket) and its own line. It is refused when the body would notify someone, reference another item, hold a secret or end inside an open block, and for a PR that is not your run's.",
+        "Rewrite the body of your run's own open PR. Your body replaces the old one; Mission Control keeps its own minor-findings section and adds the closing line (\"Refs #n.\" when the PR is part of the ticket) and its own line. It is refused when the body would notify someone, reference another item, hold a secret or end inside an open block, and for a PR that is not your run's.",
       inputSchema: {
         type: "object",
         properties: {
