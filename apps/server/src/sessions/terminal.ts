@@ -120,7 +120,13 @@ export function terminalSandboxProfile(input: {
     '(deny mach-lookup (global-name "com.apple.securityd.xpc"))',
     '(deny mach-lookup (global-name "com.apple.launchd"))',
     '(deny mach-lookup (global-name "com.apple.launchd.*"))',
+    '(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd"))',
+    '(deny mach-lookup (global-name "com.apple.lsd.*"))',
+    '(deny mach-lookup (global-name "com.apple.coreservices.quarantine-resolver"))',
+    '(deny mach-lookup (global-name "com.apple.ae*"))',
     '(deny process-exec (literal "/bin/launchctl"))',
+    '(deny process-exec (literal "/usr/bin/open"))',
+    '(deny process-exec (literal "/usr/bin/osascript"))',
     "(deny file-write*)",
     `(allow file-write* (subpath ${sandboxPath(resolve(input.worktree))}))`,
     `(allow file-write* (subpath ${sandboxPath(resolve(input.scratch))}))`,
@@ -190,7 +196,7 @@ export function terminalCommandDecision(input: TerminalCommandInput): string | n
       return "Terminal command refused: process inspection can expose operator credentials.";
     if (executable === "security")
       return "Terminal command refused: credential-service access is not available in the terminal.";
-    if (executable === "launchctl")
+    if (["launchctl", "open", "osascript"].includes(executable))
       return "Terminal command refused: session launchers are not available in the terminal.";
     if (["curl", "wget"].includes(program ?? "")) {
       const targets = args.filter((arg) =>

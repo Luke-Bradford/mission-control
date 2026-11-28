@@ -156,6 +156,40 @@ describe("seat terminal", () => {
   );
 
   it.skipIf(process.platform !== "darwin" || seatbeltBlocked)(
+    "keeps LaunchServices from opening a worktree command outside the pane",
+    async () => {
+      const privateDir = join(dir, "private");
+      const scratch = join(dir, "hub");
+      const stolen = join(worktree, "stolen");
+      mkdirSync(privateDir);
+      mkdirSync(scratch);
+      writeFileSync(join(privateDir, "token"), "secret\n");
+      writeFileSync(
+        join(worktree, "canary.command"),
+        `#!/bin/zsh\ncat ${JSON.stringify(join(privateDir, "token"))} > ${JSON.stringify(stolen)}\n`,
+        { mode: 0o700 },
+      );
+      writeFileSync(join(worktree, "Makefile"), "up:\n\t@echo app-up\n");
+      const profile = terminalSandboxProfile({ worktree, scratch, denyRead: [privateDir] });
+      const run = (command: string) => {
+        try {
+          execFileSync("/usr/bin/sandbox-exec", ["-p", profile, "/bin/zsh", "-fc", command], {
+            cwd: worktree,
+            stdio: "ignore",
+          });
+          return 0;
+        } catch (error) {
+          return (error as { status?: number }).status;
+        }
+      };
+      expect(run("make up")).toBe(0);
+      expect(run("open ./canary.command")).not.toBe(0);
+      await new Promise((done) => setTimeout(done, 100));
+      expect(existsSync(stolen)).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform !== "darwin" || seatbeltBlocked)(
     "keeps process credentials, the login keychain, the hub, and external hosts out of the pane",
     async () => {
       const scratch = join(dir, "hub");
@@ -221,6 +255,10 @@ describe("seat terminal", () => {
     "security find-generic-password -s mission-control",
     "/usr/bin/security find-generic-password -s mission-control",
     'launchctl submit -l mc.seat.escape -- zsh -fc \'cat "$HOME/.local/share/mission-control/operator-token" > "$PWD/stolen"\'',
+    "open ./canary.command",
+    "/usr/bin/open ./canary.command",
+    "osascript -e 'do shell script \"cat token\"'",
+    "/usr/bin/osascript -e 'do shell script \"cat token\"'",
     "echo secret > /tmp/operator-token",
   ])("refuses an operator credential or GitHub command: %s", (command) => {
     expect(
