@@ -915,6 +915,30 @@ Each refusal is recorded as a guard hit (`/api/guard/hits`, Comms › Guard).
 
 **Re-reads.** A seat may read the same file again; the guard does not refuse or count it.
 
+### Run notes, repo lessons and fresh sessions
+
+A build seat keeps **run notes** with `mc run_notes { done, next, blockers, decisions }`; each save
+replaces the last. They are kept per ticket in the hub's database (table `run_notes`), never in the
+repo. A seat **proposes a repo lesson** (an environment fix or a gotcha) with
+`mc propose_lesson { lesson }`; the proposal goes to FLIGHT in Comms with its id, and FLIGHT accepts
+or rejects it with `decide_lesson { id, accept, basis }` (table `repo_lessons`, logged as a `memory`
+decision). Both writes pass the secret scan; a refusal is a guard hit. Nothing is written to GitHub.
+
+Every build seat's start brief lists the repo's accepted lessons (newest 20) and, when the ticket
+already has notes, its run notes. An engine-driven Claude build run gets a **fresh session** in the
+same run, branch and worktree, instead of carrying on or failing, when:
+
+- its context is past 150K tokens at a turn's end;
+- the installed Claude CLI is newer than the one the run started on, at a turn's end (a CLI update
+  waits for each seat's turn to end);
+- its CLI stops mid-run on its own (a crash, or its cmux workspace closed).
+
+The fresh session starts from the role prompt, the ticket, its run notes (with the hub's own
+events on the ticket: pushes, CI, holds, merges) and the repo's lessons, and is told to check the
+branch's git log before doing anything. Its loop event reads `Fresh session: <why>`. A run gets at
+most 3 fresh sessions an hour; past that a crash fails the run as before and a large context
+carries on. Review, FLIGHT, audit, check, Codex and hand-started runs keep their old behaviour.
+
 ### A looped run, step by step
 
 Every writer run started while the engine is on (not a preview, `MC_NO_LOOP_WRITES` unset, this
@@ -1017,11 +1041,15 @@ Setup's board action also creates the board's fields and the repo's type labels,
 
 - **`repos[].required_checks`** (default `[]`) names the checks that decide CI on a PR's head, by
   check run name or status context, e.g. `["check"]`.
-  - Unset, every check decides except `mc/review`, Mission Control's own review status (it is
-    refused in this list). A listed check the PR does not report counts as missing, so CI reads
-    pending.
+  - Unset, the checks the default branch's protection or rulesets require decide, read with each
+    board poll, leaving out `mc/review` and the repo's `review` bot check (review-once handles
+    them). A failing check that is not required never holds a PR up. With no protection that
+    requires checks, or when the read fails, every check decides except `mc/review`, Mission
+    Control's own review status (it is refused in this list); a failed read shows in the GitHub
+    health line. A listed check the PR does not report counts as missing, so CI reads pending.
   - The merge gate still waits for `mc/review` to pass on GitHub, apart from CI.
-  - A CI failure or a long pending names the checks in the Activity line and the park note. Only
+  - A CI failure or a long pending names the checks in the Activity line and the park note; a CI
+    failure also says which checks decided (`required_checks`, branch protection, or every). Only
     the first 50 checks of a head are read. A change needs a hub restart.
 - **`repos[].review`** is optional. Set it when the repository's own bot is the review gate:
 
@@ -1433,6 +1461,7 @@ never counts.
 | `idle_seat` | a seat is idle 10 minutes with startable work queued |
 | `wake_stuck` | a set-aside run's wake met the same hub error (a 502, such as its dependencies not reinstalling) on two passes in a row; the hub keeps trying every pass. The evidence names the run and the error. Once per run |
 | `red_pr_idle` | a live run's PR is still red on its pushed sha 30 minutes after CI failed again on the hub's re-run, and its seat has started no turn, made no commit and sent no report since. The evidence names the run, the PR, the sha and whether the failure reached the seat. Once per run and sha |
+| `seat_waiting` | a seat has sat idle at its prompt 30 minutes with its build run still in `working` and unreported (no report, push or error reason) and no open question to FLIGHT. The evidence names the seat, run and ticket, and what it waits on (`waiting on FLIGHT`, `the operator` or a ticket) with its whole last message. Once per run and turn end |
 | `old_park` | a run has been parked for 15 minutes |
 | `merge_stalled` | a PR its run reported green and reviewed has not merged for 10 minutes |
 | `item_stale` | a Needs-you item for FLIGHT has gone 10 minutes untriaged (a PR ready to merge is `merge_stalled`) |
@@ -1596,6 +1625,7 @@ named pause or attributes an unknown grant to FLIGHT.
 | Tool | What it does |
 |---|---|
 | `settle_park` | Lift a stuck park, request a fresh review, accept findings, `rework` (queued for a busy seat; also sends a merge-hold park back to its builder, the hold staying in force), or `second_review` |
+| `decide_lesson` | Accept or reject a lesson a seat proposed with `propose_lesson` (its id is in the seat's Comms line). An accepted lesson goes in every later build seat's start brief for that repo. Decision kind `memory`. |
 | `move_review` | Move one queued review to a named review seat. It keeps the review head, round and model rule. It refuses a target account at its usage stop. |
 | `start_seat` | Start a seat the operator stopped or a crew pause holds. A pause exception is granted to the actual prepared run, with FLIGHT, its reason and time recorded. The original pause owner and seat coverage remain unchanged; the exception ends with that run. It never lets the engine deal the seat another ticket while the pause holds. A failed start removes only its own grant and preserves newer operator changes |
 | `resume_seat` | Resume a seat's unfinished run after a stop, a crew pause, an error or a restart; a build or plan seat in FLIGHT's session and a run in its lane. A stop can be lifted, but a crew-pause exception covers that run only. The original pause keeps its owner and seat coverage. Refused for a held run, a budget-parked run, an account usage stop, an Away quota limit (and a planner during Away), an already live unpaused session, and a machine without headroom. A failed resume removes only its own exception and restores the stop unless the operator changed it |
