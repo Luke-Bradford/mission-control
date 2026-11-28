@@ -71,12 +71,33 @@ describe("repoBotVerdict", () => {
       url: null,
       startedAt: at,
     }));
-    expect(repoBotCheckMissing(policy, { checks }, at + REPO_BOT_CHECK_MISSING_MS - 1)).toBeNull();
-    expect(repoBotCheckMissing(policy, { checks }, at + REPO_BOT_CHECK_MISSING_MS)).toBe(
+    const late = at + REPO_BOT_CHECK_MISSING_MS;
+    expect(repoBotCheckMissing(policy, { checks }, late - 1, null)).toBeNull();
+    expect(repoBotCheckMissing(policy, { checks }, late, null)).toBe(
       "The review check 'Claude Code Review' is not on this PR. Its checks are: review, lint.",
     );
-    expect(repoBotCheckMissing(policy, pr(), at + REPO_BOT_CHECK_MISSING_MS)).toBeNull();
-    expect(repoBotCheckMissing(policy, { checks: [] }, at + REPO_BOT_CHECK_MISSING_MS)).toBeNull();
+    expect(repoBotCheckMissing(policy, pr(), late, null)).toBeNull();
+    expect(repoBotCheckMissing(policy, { checks: [] }, late, at)).toBeNull();
+  });
+
+  it("ages CI of commit statuses alone from the push", () => {
+    const pushedAt = 1_000_000;
+    const checks = [
+      {
+        name: "lint",
+        state: "passing" as const,
+        kind: "status" as const,
+        conclusion: "success",
+        attempt: null,
+        url: null,
+      },
+    ];
+    const late = pushedAt + REPO_BOT_CHECK_MISSING_MS;
+    expect(repoBotCheckMissing(policy, { checks }, late - 1, pushedAt)).toBeNull();
+    expect(repoBotCheckMissing(policy, { checks }, late, pushedAt)).toBe(
+      "The review check 'Claude Code Review' is not on this PR. Its checks are: lint.",
+    );
+    expect(repoBotCheckMissing(policy, { checks }, late, null)).toBeNull();
   });
 
   it("turns a bot change request or failed bot check into changes", () => {

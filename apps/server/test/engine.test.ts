@@ -4951,6 +4951,37 @@ describe("the engine runs reviews", () => {
     expect(reviewRows()).toEqual([]);
   });
 
+  it("parks a status-only PR without the configured bot check 30 minutes after its push", async () => {
+    const repo = config.repos[0];
+    if (repo === undefined) throw new Error("missing test repository");
+    repo.review = { kind: "repo-bot", check: "Claude Code Review", verdict: "check" };
+    report();
+    await h.engine.reconcileRun(RUN);
+    setPr({
+      ci: "passing",
+      checks: [
+        {
+          name: "lint",
+          state: "passing",
+          kind: "status",
+          conclusion: "success",
+          attempt: null,
+          url: null,
+        },
+      ],
+    });
+    await h.engine.reconcileRun(RUN);
+    expect(loopOf().phase).not.toBe("parked");
+    for (let n = 0; n < 4; n++) {
+      clock += 10 * MIN;
+      await h.engine.reconcileRun(RUN);
+    }
+    expect(loopOf().phase).toBe("parked");
+    expect(loopOf().hold?.reason).toBe(
+      "The review check 'Claude Code Review' is not on this PR. Its checks are: lint.",
+    );
+  });
+
   it("passes the configured bot's actionable findings to the author", async () => {
     const repo = config.repos[0];
     if (repo === undefined) throw new Error("missing test repository");

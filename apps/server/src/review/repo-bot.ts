@@ -27,17 +27,20 @@ export function repoBotVerdict(
 /**
  * Why the configured bot check will never report on this PR: it has had CI results for
  * `REPO_BOT_CHECK_MISSING_MS` and none of them has the configured name (a misnamed `review.check`).
- * Null while the check is there or CI is younger than that.
+ * CI's age runs from its earliest check run; commit statuses carry no times, so CI of statuses
+ * alone runs from `pushedAt`. Null while the check is there or CI is younger than that.
  */
 export function repoBotCheckMissing(
   review: RepoBotPolicy,
   pr: Pick<PullRequestView, "checks">,
   now: number,
+  pushedAt: number | null,
 ): string | null {
   const checks = (pr.checks ?? []).filter((c) => c.name !== REVIEW_STATUS_CONTEXT);
-  if (checks.some((c) => c.name === review.check)) return null;
+  if (checks.length === 0 || checks.some((c) => c.name === review.check)) return null;
   const times = checks.flatMap((c) => c.startedAt ?? c.completedAt ?? []);
-  if (times.length === 0 || now - Math.min(...times) < REPO_BOT_CHECK_MISSING_MS) return null;
+  const since = times.length > 0 ? Math.min(...times) : pushedAt;
+  if (since === null || now - since < REPO_BOT_CHECK_MISSING_MS) return null;
   const names = [...new Set(checks.map((c) => c.name))].join(", ");
   return `The review check '${review.check}' is not on this PR. Its checks are: ${names}.`;
 }

@@ -1911,7 +1911,10 @@ export function createEngine(deps: EngineDeps): Engine {
           if (pr === null || pr.headSha !== a.sha) return;
           const verdict = repoBotVerdict(repo.review, pr);
           // a misnamed check never reports: say so rather than wait on it for ever
-          const missing = verdict === "pending" ? repoBotCheckMissing(repo.review, pr, at) : null;
+          const missing =
+            verdict === "pending"
+              ? repoBotCheckMissing(repo.review, pr, at, cur.pushStartedAt)
+              : null;
           if (missing !== null) {
             out.parked = true;
             cur.phase = "parked";

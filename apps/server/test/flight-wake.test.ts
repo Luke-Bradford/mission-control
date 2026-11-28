@@ -18,6 +18,7 @@ import {
   FLIGHT_WAKE_STORED_BYTES,
   type FlightMemoryNote,
   type FlightState,
+  REVIEW_CHECK_MISSING_PARK,
   wakeKey,
   wakeLine,
 } from "@mc/core";
@@ -740,6 +741,35 @@ describe("no re-wake on a timer", () => {
   it("schedules nothing with nothing waiting", () => {
     const quiet = { ...busyBoard(), questions: [], tickets: [], prs: [], seats: [] };
     expect(nextWakeAt(quiet, T)).toBeNull();
+  });
+});
+
+describe("a review-check-missing park", () => {
+  const park = {
+    kind: REVIEW_CHECK_MISSING_PARK,
+    reason: "The review check 'x' is not on this PR.",
+  };
+  const idle = (): FlightState => ({ ...busyBoard(), questions: [], tickets: [] });
+
+  it("wakes FLIGHT for a parked seat's run", () => {
+    const before = idle();
+    expect(pending(before)).toBe(false);
+    const s = idle();
+    const seat = s.seats[0];
+    if (!seat) throw new Error("missing seat");
+    seat.parked = park;
+    expect(pending(s)).toBe(true);
+    expect(wakeFacts(s)).not.toBe(wakeFacts(before));
+  });
+
+  it("wakes FLIGHT for a parked run set aside", () => {
+    const before = idle();
+    const s: FlightState = {
+      ...idle(),
+      aside: [{ runId: "run-a", seat: "guido-0", ticket: "mc#9", phase: "parked", parked: park }],
+    };
+    expect(pending(s)).toBe(true);
+    expect(wakeFacts(s)).not.toBe(wakeFacts(before));
   });
 });
 
