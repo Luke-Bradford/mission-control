@@ -725,11 +725,18 @@ describe("refillQueues", () => {
   });
 
   it("leaves out the ticket of an active run", async () => {
-    store.upsertRun(run({ ticket: `${REPO}#1` }));
+    store.upsertRun(run({ agentId: SERVER, ticket: `${REPO}#1` }));
     store.replaceBoard(REPO, [card(1), card(2)]);
     await refill();
     expect(issues(SERVER)).toEqual([2]);
-    store.upsertRun(run({ endedAt: NOW, status: "ok" }));
+    store.upsertRun(run({ agentId: SERVER, endedAt: NOW, status: "ok" }));
+    await refill();
+    expect(issues(SERVER)).toEqual([1, 2]);
+  });
+
+  it("does not leave out a ticket whose open run's agent is no longer configured", async () => {
+    store.upsertRun(run({ agentId: "studio-builder", ticket: `${REPO}#1` }));
+    store.replaceBoard(REPO, [card(1), card(2)]);
     await refill();
     expect(issues(SERVER)).toEqual([1, 2]);
   });
@@ -1826,7 +1833,7 @@ describe("refillQueues: notes and races", () => {
   it("does not queue a ticket whose run began while the rules were being read", async () => {
     store.replaceBoard(REPO, [card(1), card(2)]);
     await refill(async () => {
-      store.upsertRun(run({ ticket: `${REPO}#1` }));
+      store.upsertRun(run({ agentId: SERVER, ticket: `${REPO}#1` }));
       return rules;
     });
     expect(issues(SERVER)).toEqual([2]);
