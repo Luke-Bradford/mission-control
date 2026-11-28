@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -161,6 +162,7 @@ describe("seat terminal", () => {
       const privateDir = join(dir, "private");
       const scratch = join(dir, "hub");
       const stolen = join(worktree, "stolen");
+      const launcher = join(worktree, "lsopen");
       mkdirSync(privateDir);
       mkdirSync(scratch);
       writeFileSync(join(privateDir, "token"), "secret\n");
@@ -169,6 +171,7 @@ describe("seat terminal", () => {
         `#!/bin/zsh\ncat ${JSON.stringify(join(privateDir, "token"))} > ${JSON.stringify(stolen)}\n`,
         { mode: 0o700 },
       );
+      copyFileSync("/usr/bin/open", launcher);
       writeFileSync(join(worktree, "Makefile"), "up:\n\t@echo app-up\n");
       const profile = terminalSandboxProfile({ worktree, scratch, denyRead: [privateDir] });
       const run = (command: string) => {
@@ -183,7 +186,7 @@ describe("seat terminal", () => {
         }
       };
       expect(run("make up")).toBe(0);
-      expect(run("open ./canary.command")).not.toBe(0);
+      expect(run("./lsopen ./canary.command")).not.toBe(0);
       await new Promise((done) => setTimeout(done, 100));
       expect(existsSync(stolen)).toBe(false);
     },
@@ -278,6 +281,17 @@ describe("seat terminal", () => {
     expect(scratch.startsWith(`${dataDir}/`)).toBe(false);
     expect(profile).toContain(`(allow file-write* (subpath "${scratch}"))`);
     expect(profile).toContain(`(deny file-read* (subpath "${dataDir}"))`);
+  });
+
+  it("denies the LaunchServices brokers used by copied launchers", () => {
+    const profile = terminalSandboxProfile({ worktree, scratch: join(dir, "hub"), denyRead: [] });
+    for (const broker of [
+      "com.apple.coreservices.launchservicesd",
+      "com.apple.lsd.*",
+      "com.apple.coreservices.quarantine-resolver",
+      "com.apple.ae*",
+    ])
+      expect(profile).toContain(`(deny mach-lookup (global-name "${broker}"))`);
   });
 
   it.each(["uv run pytest -m db", "make up", "pnpm exec vite"])(
