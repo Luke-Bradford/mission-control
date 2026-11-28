@@ -532,6 +532,8 @@ export interface SupervisorDeps {
   /** How often a cmux run is polled, and how long it may take to show Claude (default 1 s, 60 s). */
   cmuxPollMs?: number;
   cmuxStartWaitMs?: number;
+  /** How long `message` waits for a cmux prompt to take its line (default MESSAGE_TYPED_WAIT_MS). */
+  messageTypedWaitMs?: number;
   /** How long a cmux dialog stays open before FLIGHT is called about it (default 20 s). */
   cmuxDialogReportMs?: number;
   /** How cmux is started when it is not running (tests give a stand-in and a short wait). */
@@ -613,6 +615,10 @@ export type SupervisorEvent =
 
 /** What `send` did with a keyed line. */
 export type SendResult = "sent" | "busy" | "no-session" | "dup" | "gone";
+/** Whether the seat took a message (`Supervisor.message`) or its prompt has yet to. */
+export type MessageOutcome = "delivered" | "queued";
+/** How long a message waits for a cmux seat's prompt to take it before it is answered "queued". */
+export const MESSAGE_TYPED_WAIT_MS = 10_000;
 
 /** What the snapshot reads of a seat's process. */
 /** What `recoverRelay` put right: the seat row's run, an unfinished attach, or a stale open turn. */
@@ -791,7 +797,9 @@ export interface Supervisor {
   startReview(seatId: string, reviewId: number): Promise<{ runId: string }>;
   /**
    * `questions` says which of the seat's open questions the message closes: all (the default, the
-   * operator's reply), only those not passed to the operator, or none.
+   * operator's reply), only those not passed to the operator, or none. `commsIds` are the stored
+   * messages the text carries: they are marked delivered once the seat took it. "queued" means the
+   * seat's prompt has not taken the line yet (a cmux seat types it when the prompt is free).
    */
   message(
     seatId: string,
@@ -802,8 +810,9 @@ export interface Supervisor {
       enforcePause?: boolean;
       expectedRunId?: string;
       beforeWrite?: () => void;
+      commsIds?: readonly string[];
     },
-  ): Promise<void>;
+  ): Promise<MessageOutcome>;
   interrupt(seatId: string): Promise<void>;
   /**
    * FLIGHT's answer to the dialog open in a seat's cmux workspace (`answerCmuxDialog`). Throws with
@@ -1796,7 +1805,15 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     return p;
   }
 
-  function writeLine(l: Live, line: string, beforeWrite?: () => void): DeliveryEnvelope {
+  /**
+   * Writes the line to the seat. `typed` is null when the CLI has it now, else true once the
+   * seat's prompt took it (cmux types it when the prompt is free) and false if it never will.
+   */
+  function writeLine(
+    l: Live,
+    line: string,
+    beforeWrite?: () => void,
+  ): DeliveryEnvelope & { typed: Promise<boolean> | null } {
     // Reload applies focus by replacing seat objects. Never import the launch-time copy again.
     const current = findSeat(l.info.seat.id);
     if (!current)
@@ -1817,8 +1834,9 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       // Fail closed before any provider input. A failed send keeps the prepared identity retryable.
       pending.hash = savePromptVersion(l.run, pending.rolePath, envelope.text, pending.hash);
     }
+    let typed: Promise<boolean> | null;
     try {
-      l.session.send(envelope.text);
+      typed = l.session.send(envelope.text) ?? null;
     } catch {
       throw noLive(l.info);
     }
@@ -1837,7 +1855,23 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     l.rateLimitedUntil = null;
     // A completed Codex interrupt leaves the seat idle until the replacement is sent.
     if (l.run.vendor === "codex") setState(l, "running", null);
-    return envelope;
+    return { ...envelope, typed };
+  }
+
+  /** The messages a line carried are delivered once the seat's prompt took it, not before. */
+  function whenTyped(seatId: string, typed: Promise<boolean> | null, markRead: () => void): void {
+    if (typed === null) {
+      markRead();
+      return;
+    }
+    void typed.then((ok) => {
+      if (!ok) return;
+      try {
+        markRead();
+      } catch (e) {
+        log(`${seatId}: could not mark its messages delivered: ${errText(e)}`);
+      }
+    });
   }
 
   async function sendInterrupt(l: Live): Promise<void> {
@@ -2028,8 +2062,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
   async function deliverFirstLine(l: Live, text: string, markRead: () => void): Promise<void> {
     try {
       await enqueue(l, () => {
-        writeLine(l, text);
-        markRead();
+        whenTyped(l.run.agentId, writeLine(l, text).typed, markRead);
       });
     } catch (cause) {
       pendingPromptVersions.delete(l.run.id);
@@ -6055,7 +6088,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
           ? { text, messageIds: [] }
           : withInbox(seatId, runId, text, isResumeLineKey(key));
         const envelope = writeLine(l, inbox.text, beforeWrite);
-        markInboxRead(seatId, inbox);
+        whenTyped(seatId, envelope.typed, () => markInboxRead(seatId, inbox));
         if (cost !== undefined) {
           try {
             store.recordPromptSections(
@@ -6267,6 +6300,12 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       if (moving) await moving;
       const l = liveOrRefuse(need(seatId));
       const checkBinding = () => {
+        // the line goes only to the run that holds the seat's workspace, never a run set aside
+        if (store.seatSession(seatId)?.runId !== l.run.id)
+          throw new SupervisorError(
+            409,
+            `${call(l.info)}'s session is not the run on its seat; the message stays stored.`,
+          );
         if (
           opts.expectedRunId !== undefined &&
           (l.run.id !== opts.expectedRunId ||
@@ -6280,8 +6319,12 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         opts.beforeWrite?.();
       };
       checkBinding();
-      return enqueue(l, async () => {
-        const inbox = l.inTurn ? { text, messageIds: [] } : withInbox(seatId, l.run.id, text);
+      const typed = await enqueue(l, async () => {
+        const carried = l.inTurn ? { text, messageIds: [] } : withInbox(seatId, l.run.id, text);
+        const inbox = {
+          ...carried,
+          messageIds: [...carried.messageIds, ...(opts.commsIds ?? [])],
+        };
         if (opts.interrupt && l.inTurn) {
           if (l.run.vendor === "codex") await sendInterrupt(l);
           else await sendInterrupt(l).catch(rethrowIfDead);
@@ -6291,8 +6334,8 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
           if (pause) throw new SupervisorError(409, `Paused: ${pause.reason}`);
         }
         checkBinding();
-        writeLine(l, inbox.text, checkBinding);
-        markInboxRead(seatId, inbox);
+        const line = writeLine(l, inbox.text, checkBinding);
+        whenTyped(seatId, line.typed, () => markInboxRead(seatId, inbox));
         // A message answers the seat's open ask_flight questions (FLIGHT's answer, or the operator's
         // reply to FLIGHT's brief)
         try {
@@ -6303,7 +6346,20 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         } catch (e) {
           log(`${seatId}: could not mark its questions answered: ${errText(e)}`);
         }
+        return line.typed;
       });
+      if (typed === null) return "delivered";
+      // cmux types the line when the seat's prompt is free: delivered only once it has
+      let timer: NodeJS.Timeout | undefined;
+      const ok = await Promise.race([
+        typed,
+        new Promise<null>((r) => {
+          timer = setTimeout(() => r(null), deps.messageTypedWaitMs ?? MESSAGE_TYPED_WAIT_MS);
+        }),
+      ]);
+      clearTimeout(timer);
+      if (ok === false) throw noLive(l.info);
+      return ok === true ? "delivered" : "queued";
     },
 
     async answerDialog(seatId, answer) {

@@ -1120,6 +1120,8 @@ export const FLIGHT_MERGE_STALL_MS = 10 * 60_000;
 export const FLIGHT_RED_PR_IDLE_MS = 30 * 60_000;
 /** A seat idle at its prompt with its run unreported, silent this long, is a wake reason (#2318). */
 export const FLIGHT_SEAT_WAITING_MS = 30 * 60_000;
+/** A message to a seat idle on its run, not taken this long, is a wake reason (#2342). */
+export const FLIGHT_MESSAGE_UNDELIVERED_MS = 5 * 60_000;
 /** A Needs-you item for FLIGHT untriaged for this long is a wake reason. */
 export const FLIGHT_ITEM_STALE_MS = 10 * 60_000;
 /** An item not seen stale for this long, and then stale again, is told as a new reason. */
@@ -1156,6 +1158,7 @@ export const FLIGHT_SIGNAL_KINDS = [
   "wake_stuck",
   "red_pr_idle",
   "seat_waiting",
+  "message_undelivered",
 ] as const;
 /** Kinds the hub once raised and no longer does: a stored one is dropped when the signals are read. */
 export const FLIGHT_RETIRED_SIGNAL_KINDS: readonly string[] = [

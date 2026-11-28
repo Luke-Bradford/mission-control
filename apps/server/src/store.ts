@@ -5193,6 +5193,16 @@ export class Store {
     return this.commsStore.commsTo(to, since);
   }
 
+  /** Messages to the seat `to` it has not taken, for its run `runId` or none, oldest first. */
+  undeliveredCommsTo(
+    to: string,
+    runId: string,
+    since: number,
+    before: number,
+  ): { id: string; at: number; from: string }[] {
+    return this.commsStore.undeliveredCommsTo(to, runId, since, before);
+  }
+
   /** How many hand-offs `from` sent `to` at or after `since`. */
   commsCountTo(from: string, to: string, since: number): number {
     return this.commsStore.commsCountTo(from, to, since);

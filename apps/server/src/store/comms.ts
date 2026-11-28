@@ -1394,6 +1394,28 @@ export class CommsQueries {
     ).map((r) => ({ at: r.at, from: r.from_id, label: r.label }));
   }
 
+  /**
+   * Messages to the seat `to` from `since` up to `before` that it has not taken, for no other run
+   * than `runId`: oldest first.
+   */
+  undeliveredCommsTo(
+    to: string,
+    runId: string,
+    since: number,
+    before: number,
+  ): { id: string; at: number; from: string }[] {
+    return (
+      this.host
+        .statement(
+          `SELECT id, at, from_id FROM comms
+           WHERE to_id = ? AND delivered_at IS NULL AND at >= ? AND at <= ?
+             AND (target_run_id IS NULL OR target_run_id = ?)
+           ORDER BY at, id`,
+        )
+        .all(to, since, before, runId) as { id: number; at: number; from_id: string }[]
+    ).map((r) => ({ id: `comms:${r.id}`, at: r.at, from: r.from_id }));
+  }
+
   /** How many hand-offs `from` sent `to` at or after `since`. */
   commsCountTo(from: string, to: string, since: number): number {
     const r = this.host

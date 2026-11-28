@@ -124,7 +124,11 @@ import { GitFailed, NO_WORKTREE_NOTE } from "../src/repo/files.ts";
 import { readStreamPage } from "../src/run/stream.ts";
 import { CheckoutError } from "../src/runtime/checkouts.ts";
 import { recordNoReport } from "../src/runtime/no-report.ts";
-import { type Supervisor, SupervisorError } from "../src/runtime/supervisor.ts";
+import {
+  type MessageOutcome,
+  type Supervisor,
+  SupervisorError,
+} from "../src/runtime/supervisor.ts";
 import { type NotificationRead, Store } from "../src/store.ts";
 import { MACHINE_CAPACITY_DEFAULTS } from "../src/telemetry/machine-capacity.ts";
 import {
@@ -169,6 +173,8 @@ let supervisorStatus: { enabled: boolean; note: string | null };
 let sessionAlive: boolean | null;
 let supervisorCalls: unknown[][];
 let supervisorFail: unknown;
+/** What the stub supervisor's `message` answers: "queued" when the seat's prompt has not taken it. */
+let messageOutcome: MessageOutcome;
 /** The stub updater's version, what its next update() does, and its calls. */
 let updaterVersion: VersionInfo;
 let updaterResult: () => Promise<{ upToDate: true } | { restarting: true } | { swapped: true }>;
@@ -247,7 +253,10 @@ const stubSupervisor = (): Supervisor => {
     startAudit: call("startAudit", { runId: "r-4" }),
     checkCli: call("checkCli", { kind: "no-seat" as const }),
     startReview: call("startReview", { runId: "r-2" }),
-    message: call("message", undefined),
+    message: async (...args) => {
+      await call("message", undefined)(...args);
+      return messageOutcome;
+    },
     interrupt: call("interrupt", undefined),
     answerDialog: call("answerDialog", "1. Yes"),
     endRun: call("end", undefined),
@@ -340,6 +349,7 @@ beforeEach(async () => {
   sessionAlive = null;
   supervisorCalls = [];
   supervisorFail = null;
+  messageOutcome = "delivered";
   updaterVersion = {
     sha: "a".repeat(40),
     behind: 0,
@@ -6830,6 +6840,18 @@ describe("crew routes", () => {
     expect(store.comms(0).filter((c) => c.text === "same words")).toHaveLength(1);
   });
 
+  it("answers stored, not delivered, for a message the seat's prompt has not taken (#2342)", async () => {
+    messageOutcome = "queued";
+    const r = await post5("message", { text: "Run terminal_run again." });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ ok: true, state: "stored", deliveredAt: null });
+    const id = store.commsInbox("guido-1").find((c) => c.text === "Run terminal_run again.")
+      ?.id as string;
+    expect(store.commsMessage(id)?.deliveredAt).toBeNull();
+    // the seat never refused it: its wake did not fail, so a repeat does not wake it twice
+    expect(store.commsWakeFailed(id)).toBe(false);
+  });
+
   it("wakes the seat on a retry when the first wake failed, storing the message once", async () => {
     supervisorFail = new SupervisorError(409, "GUIDO-1 is busy");
     expect((await post5("message", { text: "stop now", interrupt: true })).statusCode).toBe(409);
@@ -6854,8 +6876,18 @@ describe("crew routes", () => {
     expect(i.json()).toEqual({ ok: true });
     expect(e.json()).toEqual({ ok: true });
     expect(supervisorCalls).toEqual([
-      ["message", "guido-1", "hi", { interrupt: false, questions: "none" }],
-      ["message", "guido-1", "now", { interrupt: true, questions: "none" }],
+      [
+        "message",
+        "guido-1",
+        "hi",
+        { interrupt: false, questions: "none", commsIds: [expect.any(String)] },
+      ],
+      [
+        "message",
+        "guido-1",
+        "now",
+        { interrupt: true, questions: "none", commsIds: [expect.any(String)] },
+      ],
       ["interrupt", "guido-1"],
       ["end", "guido-1", { hold: undefined }],
     ]);
@@ -7038,7 +7070,12 @@ describe("crew routes", () => {
       const r = await post5("message", { text });
       expect(r.statusCode).toBe(200);
       expect(supervisorCalls).toEqual([
-        ["message", "guido-1", text, { interrupt: false, questions: "none" }],
+        [
+          "message",
+          "guido-1",
+          text,
+          { interrupt: false, questions: "none", commsIds: [expect.any(String)] },
+        ],
       ]);
       expect(store.comms(0).map((m) => m.text)).toEqual([text]);
     },
@@ -7057,7 +7094,12 @@ describe("crew routes", () => {
   it("stores message text as typed, indentation included", async () => {
     expect((await post5("message", { text: "  - item\n" })).statusCode).toBe(200);
     expect(supervisorCalls).toEqual([
-      ["message", "guido-1", "  - item\n", { interrupt: false, questions: "none" }],
+      [
+        "message",
+        "guido-1",
+        "  - item\n",
+        { interrupt: false, questions: "none", commsIds: [expect.any(String)] },
+      ],
     ]);
   });
 
@@ -8637,6 +8679,7 @@ describe("the first loop's engine", () => {
       sup.message = async (_seat, _text, opts) => {
         if (opts.questions !== "none")
           store.answerRunQuestions("next", NOW, opts.questions === "unpassed");
+        return "delivered";
       };
       await a.close();
       const b = buildApp({ config, store, bus, supervisor: sup });

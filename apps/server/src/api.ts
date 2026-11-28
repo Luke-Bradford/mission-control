@@ -4953,14 +4953,16 @@ export function buildApp(deps: AppDeps): FastifyInstance {
                 seatSender: false,
                 senderKind: sender.kind,
                 wakeUnlabelled: true,
-                notify: async (seatId, text) => {
+                notify: async (seatId, text, _from, messageId) => {
                   try {
-                    // the text answers no question by itself: only the one it names closes, below
-                    await sup.message(seatId, text, {
+                    // the text answers no question by itself: only the one it names closes, below.
+                    // A line a cmux prompt has not taken yet is stored, and delivered once typed.
+                    const outcome = await sup.message(seatId, text, {
                       interrupt: b.interrupt === true,
                       questions: "none",
+                      commsIds: [messageId],
                     });
-                    delivered = true;
+                    delivered = outcome === "delivered";
                   } catch (e) {
                     // a plain message stays stored for the seat's next turn; only an interrupt must land
                     if (b.interrupt === true) throw e;

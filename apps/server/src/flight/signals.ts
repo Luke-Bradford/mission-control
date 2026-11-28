@@ -14,6 +14,7 @@ import {
   FLIGHT_LOOPS_SETTING,
   FLIGHT_MAIN_SETTING,
   FLIGHT_MERGE_STALL_MS,
+  FLIGHT_MESSAGE_UNDELIVERED_MS,
   FLIGHT_METRICS_DAY_MS,
   FLIGHT_OLD_PARK_MS,
   FLIGHT_RED_PR_IDLE_MS,
@@ -561,6 +562,27 @@ export function flightSignals(i: {
       `${waiting.runId}:${waiting.since}`,
       waiting.since,
       `${seat.id} run ${waiting.runId} (${run?.ticket ?? "no ticket"}) has sat idle since ${new Date(waiting.since).toISOString()} without its report, ${waiting.text}`,
+    );
+  }
+  // a message a seat idle on its run has not taken in 5 minutes: it may never reach it, told once
+  for (const seat of session.seats) {
+    const row = store.seatSession(seat.id);
+    if (row?.state !== "idle" || row.runId === null) continue;
+    const run = store.run(row.runId);
+    if (run === null || run.endedAt !== null) continue;
+    const owed = store.undeliveredCommsTo(
+      seat.id,
+      run.id,
+      run.startedAt,
+      now - FLIGHT_MESSAGE_UNDELIVERED_MS,
+    );
+    const oldest = owed[0];
+    if (oldest === undefined) continue;
+    raise(
+      "message_undelivered",
+      `${run.id}:${oldest.id}`,
+      oldest.at,
+      `${seat.id} run ${run.id} (${run.ticket ?? "no ticket"}) is idle and has not taken ${owed.map((m) => `${m.id} from ${m.from} at ${new Date(m.at).toISOString()}`).join(", ")}`,
     );
   }
   for (const seat of session.seats) {

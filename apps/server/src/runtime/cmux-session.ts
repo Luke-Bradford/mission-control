@@ -544,7 +544,13 @@ function createCmuxDriver(
   let lastScreen = "";
   let readyYet = mode.kind === "attach";
   // an attach has its own record to wait for: the first poll says `attached`
-  const queue: string[] = [];
+  /** Lines waiting for the prompt; `typed` hears true once cmux took one, false if it never will. */
+  const queue: { text: string; typed?: (ok: boolean) => void }[] = [];
+  const queued = (text: string) => queue.some((q) => q.text === text);
+  /** The lines still waiting are never typed now: whoever waits on one is told so. */
+  const dropQueue = () => {
+    for (const q of queue.splice(0)) q.typed?.(false);
+  };
   let pumping = false;
   const startedAt = Date.now();
   const configDir = i.claudeConfigDir ?? claudeConfigDir(i.env);
@@ -588,6 +594,7 @@ function createCmuxDriver(
     alive = false;
     if (timer !== undefined) clearTimeout(timer);
     resolveReady();
+    dropQueue();
     emit({
       kind: "exit",
       code: info.code ?? null,
@@ -970,7 +977,7 @@ function createCmuxDriver(
       // hub's word about the refusal: that wait is the hub's own, not one for the operator.
       if (
         now === "needsInput" &&
-        (queue.includes(CMUX_TOOL_REFUSED_TEXT) || Date.now() - deniedAt < REFUSED_SETTLE_MS)
+        (queued(CMUX_TOOL_REFUSED_TEXT) || Date.now() - deniedAt < REFUSED_SETTLE_MS)
       )
         return;
       change(now);
@@ -1021,8 +1028,8 @@ function createCmuxDriver(
       return false;
     }
     // one word per refusal: a dialog still showing at the next look adds none while one waits
-    if (!queue.includes(CMUX_TOOL_REFUSED_TEXT)) {
-      queue.push(CMUX_TOOL_REFUSED_TEXT);
+    if (!queued(CMUX_TOOL_REFUSED_TEXT)) {
+      queue.push({ text: CMUX_TOOL_REFUSED_TEXT });
       void pump();
     }
     return true;
@@ -1154,15 +1161,16 @@ function createCmuxDriver(
     try {
       await ready;
       while (queue.length > 0 && alive && !closing) {
-        const text = queue[0] as string;
+        const next = queue[0] as (typeof queue)[number];
         let outcome: "sent" | "busy" = "busy";
         try {
-          outcome = await i.cmux.send(workspace, text);
+          outcome = await i.cmux.send(workspace, next.text);
         } catch (e) {
           log(`${i.name}: send failed: ${e instanceof Error ? e.message : e}`);
         }
         if (outcome === "sent") {
           queue.shift();
+          next.typed?.(true);
           sentAt = Date.now();
           growth = 0;
           quiet = 0;
@@ -1185,8 +1193,11 @@ function createCmuxDriver(
         writeFileSync(path, text, { mode: 0o600 });
         typed = cmuxMessageText(path);
       }
-      queue.push(typed);
+      const taken = new Promise<boolean>((resolve) => {
+        queue.push({ text: typed, typed: resolve });
+      });
       void pump();
+      return taken;
     },
     control(subtype, opts) {
       if (!alive || closing)
@@ -1229,6 +1240,7 @@ function createCmuxDriver(
       detached = true;
       alive = false;
       if (timer !== undefined) clearTimeout(timer);
+      dropQueue();
       listeners.clear();
       resolveReady();
       resolveExit(null);

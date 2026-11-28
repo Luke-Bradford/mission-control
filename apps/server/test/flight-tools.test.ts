@@ -558,6 +558,7 @@ beforeEach(() => {
       message: async (...a) => {
         messageCalls.push(a);
         await messageImpl();
+        return "delivered";
       },
       busy: () => busyNow,
       endRun: async (seatId) => {

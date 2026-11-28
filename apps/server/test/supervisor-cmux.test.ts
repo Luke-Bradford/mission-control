@@ -97,7 +97,7 @@ const flight = {
 const DIALOG_DEADLINE_MS = 2000;
 const pastDeadline = () => new Promise((r) => setTimeout(r, DIALOG_DEADLINE_MS + 500));
 
-async function started(over: { cmuxDialogReportMs?: number } = {}) {
+async function started(over: { cmuxDialogReportMs?: number; messageTypedWaitMs?: number } = {}) {
   fakeCmux();
   const made = make({ cmuxState: stateFile(), ...over });
   made.sup.start();
@@ -709,6 +709,91 @@ describe("a review seat in cmux", () => {
     for (const name of ["keeper.pid", "spec.json", "s"])
       expect(existsSync(join(folder, name)), name).toBe(false);
     expect(existsSync(join(folder, "launch.zsh"))).toBe(true);
+  });
+});
+
+describe("a message to a cmux seat (#2342)", () => {
+  const stored = (text: string) => {
+    const m = store.addComms({
+      at: Date.now(),
+      from: "flight-1",
+      to: "guido-1",
+      ticket: null,
+      text,
+      label: "none",
+    });
+    if (!m) throw new Error("not stored");
+    return m.id;
+  };
+  const deliveredAt = (id: string) => store.commsMessage(id)?.deliveredAt ?? null;
+
+  it("is delivered only once the seat's prompt has taken it", async () => {
+    const { sup } = await started({ messageTypedWaitMs: 300 });
+    lifecycle("idle");
+    await until(() => expect(seatState("guido-1")).toBe("idle"));
+    // the prompt will not take input (a dialog or a draft): nothing is typed
+    patch((s) => {
+      s.busy = true;
+    });
+    const id = stored("Run terminal_run again.");
+    const outcome = await sup.message("guido-1", "Run terminal_run again.", {
+      interrupt: false,
+      questions: "none",
+      commsIds: [id],
+    });
+    expect(outcome).toBe("queued");
+    expect(cmuxState().sent).toHaveLength(1);
+    expect(deliveredAt(id)).toBeNull();
+    // the prompt frees: the line is typed, and only then is the message delivered
+    patch((s) => {
+      s.busy = false;
+    });
+    await until(() => expect(cmuxState().sent).toHaveLength(2));
+    expect(cmuxState().sent[1]?.text).toBe("Run terminal_run again.");
+    await until(() => expect(deliveredAt(id)).not.toBeNull());
+  });
+
+  it("is delivered at once when the prompt takes it", async () => {
+    const { sup } = await started();
+    lifecycle("idle");
+    await until(() => expect(seatState("guido-1")).toBe("idle"));
+    const id = stored("Carry on.");
+    expect(
+      await sup.message("guido-1", "Carry on.", {
+        interrupt: false,
+        questions: "none",
+        commsIds: [id],
+      }),
+    ).toBe("delivered");
+    expect(deliveredAt(id)).not.toBeNull();
+  });
+
+  it("with a run set aside on the seat, reaches the seat's current run", async () => {
+    const { sup, runId: asideRun } = await started();
+    lifecycle("idle");
+    await until(() => expect(seatState("guido-1")).toBe("idle"));
+    expect(await sup.setAside(asideRun)).not.toBeNull();
+    const { runId: current } = await sup.startRun("guido-1", 43);
+    await until(() => expect(cmuxState().sent).toHaveLength(2));
+    lifecycle("idle");
+    await until(() => expect(seatState("guido-1")).toBe("idle"));
+    expect(store.run(asideRun)?.endedAt).toBeNull();
+    const id = stored("Your workspace was full.");
+    expect(
+      await sup.message("guido-1", "Your workspace was full.", {
+        interrupt: false,
+        questions: "none",
+        commsIds: [id],
+      }),
+    ).toBe("delivered");
+    const ws = (runId: string) =>
+      (JSON.parse(store.getSetting(cmuxWorkspaceKey(runId)) ?? "{}") as { workspace?: string })
+        .workspace;
+    const sent = cmuxState().sent as { ws?: string; text: string }[];
+    expect(sent[2]?.text).toBe("Your workspace was full.");
+    expect(sent[2]?.ws).toBe(ws(current));
+    expect(sent[2]?.ws).not.toBe(sent[0]?.ws);
+    expect(deliveredAt(id)).not.toBeNull();
   });
 });
 

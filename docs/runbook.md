@@ -1468,6 +1468,7 @@ never counts.
 | `idle_seat` | a seat is idle 10 minutes with startable work queued |
 | `wake_stuck` | a set-aside run's wake met the same hub error (a 502, such as its dependencies not reinstalling) on two passes in a row; the hub keeps trying every pass. The evidence names the run and the error. Once per run |
 | `red_pr_idle` | a live run's PR is still red on its pushed sha 30 minutes after CI failed again on the hub's re-run, and its seat has started no turn, made no commit and sent no report since. The evidence names the run, the PR, the sha and whether the failure reached the seat. Once per run and sha |
+| `message_undelivered` | a seat idle on its open run has not taken a message sent to it (to the seat, for no other run) since the run started, 5 minutes after it was sent. The evidence names the seat, run, ticket and each message not taken, with its sender and time. Once per run and oldest such message |
 | `seat_waiting` | a seat has sat idle at its prompt 30 minutes with its build run still in `working` and unreported (no report, push or error reason) and no open question to FLIGHT. The evidence names the seat, run and ticket, and what it waits on (`waiting on FLIGHT`, `the operator` or a ticket) with its whole last message. Once per run and turn end |
 | `old_park` | a run has been parked for 15 minutes |
 | `merge_stalled` | a PR its run reported green and reviewed has not merged for 10 minutes |
@@ -3127,7 +3128,10 @@ keep their permission checks.
   (`POST /api/comms`, `POST /api/seats/:id/message`) answer such a send with 200 and
   `alreadySent: true`, with the first copy's state. Both also return `state` and `deliveredAt`.
 - **Stored, then delivered.** Every message has `deliveredAt`, null while only stored. It is set the
-  first time the recipient seat takes the message (its inbox is attached to a turn). An operator
+  first time the recipient seat takes the message (its inbox is attached to a turn). A cmux seat
+  takes it only once the line is typed into its prompt: while a dialog or a draft holds the prompt,
+  the message stays `stored` (the route waits up to 10 seconds) and is marked delivered when it is
+  typed. A line goes only to the run that holds the seat; a run set aside never gets it. An operator
   message (either route) wakes the seat it is sent to; a plain message to a seat with no live session stays stored; a working seat takes it at its next turn. `POST /api/comms`
   returns `{ state: "stored" | "delivered", deliveredAt, alreadySent }`; `GET /api/comms/:id/state`
   reads it later.

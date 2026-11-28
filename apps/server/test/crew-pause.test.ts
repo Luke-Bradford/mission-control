@@ -87,7 +87,7 @@ it("gates FLIGHT watch starts across restart, permits other seats and resumes", 
 });
 
 it("refuses FLIGHT messages before sending instructions to a paused destination", async () => {
-  const supervisor = { message: vi.fn(async () => {}) };
+  const supervisor = { message: vi.fn(async () => "delivered" as const) };
   store.setSetting(
     "crew.paused",
     JSON.stringify({

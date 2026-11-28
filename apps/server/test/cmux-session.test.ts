@@ -519,6 +519,35 @@ describe("startCmuxSession", () => {
     await h.session.close();
   });
 
+  it("says a message is taken only once it is typed, and never if the session ends first (#2342)", async () => {
+    patch((s) => {
+      s.claudePid = ALIVE;
+      s.busy = true;
+    });
+    const h = start();
+    await h.session.ready;
+    let taken: boolean | null = null;
+    void h.session.send("wait for me")?.then((ok) => {
+      taken = ok;
+    });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(taken).toBeNull();
+    patch((s) => {
+      s.busy = false;
+    });
+    await wait(() => taken === true);
+    patch((s) => {
+      s.busy = true;
+    });
+    let dropped: boolean | null = null;
+    void h.session.send("never typed")?.then((ok) => {
+      dropped = ok;
+    });
+    await h.session.close();
+    await wait(() => dropped === false);
+    expect((state().sent ?? []).map((m: { text: string }) => m.text)).toEqual(["wait for me"]);
+  });
+
   it("follows cmux's state: turn start, needs input, result; and copies the transcript", async () => {
     patch((s) => {
       s.claudePid = ALIVE;
