@@ -122,6 +122,8 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
   const reservedPorts = new Map<string, number>();
   /** Seat to run whose app the operator stopped: left stopped until a start or the seat's next run. */
   const stopped = new Map<string, string>();
+  /** Each seat's last logged start failure: the tick retries every minute but logs a cause once. */
+  const startFailures = new Map<string, string>();
   const save = () =>
     deps.state?.set(
       JSON.stringify({
@@ -321,11 +323,19 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
         if (seatOf(seatId)?.runId !== runId) stopped.delete(seatId);
       // one seat's app that cannot start never holds up another's
       const tryStart = (seatId: string, restartedAt?: number) =>
-        start(seatId, restartedAt).catch((error) =>
-          deps.log?.(`Could not start ${seatId}'s app panes: ${String(error)}`),
+        start(seatId, restartedAt).then(
+          () => startFailures.delete(seatId),
+          (error) => {
+            const said = `Could not start ${seatId}'s app panes: ${String(error)}`;
+            if (startFailures.get(seatId) !== said) deps.log?.(said);
+            startFailures.set(seatId, said);
+          },
         );
-      for (const seat of deps.seats())
+      for (const seat of deps.seats()) {
+        // a repository with no app commands has nothing to start
+        if (!repoOf(seat.repoId)?.commands.length) continue;
         if (!running.has(seat.id) && !stopped.has(seat.id)) await tryStart(seat.id);
+      }
       for (const [seatId, app] of running) {
         const answers = await Promise.all(
           app.apps.map((entry) => probe(entry.url).catch(() => false)),

@@ -514,4 +514,30 @@ describe("crew apps", () => {
     });
     await expect(apps.start(seat.id)).rejects.toThrow("eBull jobs");
   });
+
+  it("leaves a seat whose repository has no app commands alone, and logs a failed start once (#2343)", async () => {
+    const pane = cmux();
+    const log = vi.fn();
+    const flight = { id: "flight-1", runId: "run-f", repoId: "mission-control", worktree: "/mc" };
+    pane.workspaces.mockResolvedValue([
+      { id: "ws", name: "guido-eb · #1", cwd: "/crew/ebull" },
+      { id: "fws", name: "flight-1 · FLIGHT", cwd: "/mc" },
+    ]);
+    pane.newPane.mockRejectedValue(new Error("cmux new-pane failed: no surface"));
+    const apps = createCrewApps({
+      cmux: pane,
+      repos: () => [
+        { id: "ebull", commands: CREW_APP_DEFAULTS.ebull ?? [] },
+        { id: "mission-control", commands: [] },
+      ],
+      seats: () => [seat, flight],
+      log,
+    });
+    await apps.tick();
+    await apps.tick();
+    await apps.tick();
+    expect(log.mock.calls.map((call) => call[0])).toEqual([
+      "Could not start guido-eb's app panes: Error: cmux new-pane failed: no surface",
+    ]);
+  });
 });
