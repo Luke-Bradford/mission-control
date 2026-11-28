@@ -489,6 +489,27 @@ describe("FLIGHT's PR list", () => {
     expect(pending).toBeNull();
   });
 
+  it("sends a surviving FLIGHT its watchdog restart notice without another pending fact", async () => {
+    flightOnly();
+    let pending: string | null = "The hub restarted itself after its watchdog found: spawn EBADF.";
+    makeWatch({
+      startupNotice: () => pending,
+      clearStartupNotice: () => {
+        pending = null;
+      },
+    });
+    sendFails = true;
+    await watch.check();
+    expect(sendCalls).toHaveLength(1);
+    expect(pending).not.toBeNull();
+
+    sendFails = false;
+    await watch.check();
+    expect(sendCalls).toHaveLength(2);
+    expect(sendCalls.at(-1)?.text).toContain("watchdog found: spawn EBADF");
+    expect(pending).toBeNull();
+  });
+
   it("keeps a PR listed, marked stale with its last good read, when a poll could not read it", () => {
     store.upsertPullRequests("mc", [stored(7)], T0);
     expect(listed()).toEqual([

@@ -65,4 +65,45 @@ describe("hub watchdog", () => {
       error: "spawn EBADF",
     });
   });
+
+  it("restarts at the 80% open-file boundary and records the diagnostic", async () => {
+    let now = 0;
+    let openFiles = 79;
+    const events: string[] = [];
+    const settings = new Map<string, string>();
+    const exit = vi.fn();
+    const watchdog = createHubWatchdog({
+      now: () => now,
+      probe: async () => ({
+        openFiles,
+        limit: 100,
+        folders: ["/crew/transcripts (79)"],
+        error: null,
+      }),
+      event: (text) => events.push(text),
+      notice: (text) => events.push(`notice: ${text}`),
+      setting: (key) => settings.get(key) ?? null,
+      setSetting: (key, value) => settings.set(key, value),
+      exit,
+    });
+
+    await watchdog.check();
+    expect(exit).not.toHaveBeenCalled();
+
+    openFiles = 80;
+    now += 1;
+    await watchdog.check();
+    expect(exit).toHaveBeenCalledWith(1);
+    expect(events.join("\n")).toContain("open files reached 80/100");
+    expect(events.join("\n")).toContain("/crew/transcripts (79)");
+    expect(JSON.parse(settings.get(HUB_WATCHDOG_RESTART_SETTING) ?? "{}")).toMatchObject({
+      cause: "open files 80/100",
+      folders: ["/crew/transcripts (79)"],
+    });
+
+    now += 1;
+    await watchdog.check();
+    expect(exit).toHaveBeenCalledTimes(1);
+    expect(events.join("\n")).toContain("notice:");
+  });
 });

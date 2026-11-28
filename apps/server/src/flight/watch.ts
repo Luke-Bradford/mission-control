@@ -177,8 +177,8 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
   const now = deps.now ?? Date.now;
   const log = deps.log ?? (() => {});
   /** The wake's preface with a pending hub-start notice after it: it sits above the digest line. */
-  const withStartupNotice = (preface: string): string =>
-    [preface, deps.startupNotice?.() ?? ""].filter((part) => part !== "").join(" ");
+  const withStartupNotice = (preface: string, notice = deps.startupNotice?.() ?? ""): string =>
+    [preface, notice].filter((part) => part !== "").join(" ");
 
   /** The run that has been asked for its handover, and when. */
   let handover: { runId: string; at: number } | null = null;
@@ -724,6 +724,10 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
       conflicts: await deps.conflicts?.(found.session.repoId),
     });
     const wake = modeFacts(wakeFacts(state));
+    // A FLIGHT session can outlive a hub restart. Its restart cause is a wake fact of its own,
+    // so it is delivered even when nothing else changed while the hub was down.
+    const startupNotice = deps.startupNotice?.() ?? "";
+    const startupNoticePending = startupNotice !== "";
     const listed = hasFacts(wake);
     // a seat's question still unanswered at 10 minutes wakes FLIGHT a second time (#2285)
     const asked = new Set(state.questions.map((q) => q.id));
@@ -740,9 +744,9 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
     // only things that went away since the last wake (a question answered, a message read) tell FLIGHT nothing new
     if (onlySettled(lastFacts, wake)) lastFacts = wake;
     // only a changed fact wakes FLIGHT: a wait, or work it has not got to, stays silent until it changes
-    const due = wake !== lastFacts && listed;
+    const due = (wake !== lastFacts && listed) || startupNoticePending;
     // an operator message, a seat's question and the like wake FLIGHT at once; a failure waits out the gap
-    const urgent = urgentChange(lastFacts, wake);
+    const urgent = startupNoticePending || urgentChange(lastFacts, wake);
     const since = Math.max(lastWakeAt, lastTurnEndAt);
     const gap = urgent
       ? (state.wake?.operator?.length ?? 0) > 0
@@ -765,7 +769,7 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
         (await supervisor.send(
           runId,
           wakeKey(runId, n + 1),
-          wakeLine(state, digest, causes, withStartupNotice("")),
+          wakeLine(state, digest, causes, withStartupNotice("", startupNotice)),
           { wake: n + 1, pieces: wakePieces(digest) },
         )) === "sent"
       ) {
