@@ -579,9 +579,19 @@ export const prAlreadyOpenText = (url: string): string => `A PR is already open:
 export const prClosesLine = (issue: number): string => `Closes #${issue}.`;
 /** Ends a PR body whose note says it is only a stage of its ticket: the merge leaves the ticket open. */
 export const prPartOfLine = (issue: number): string => `Part of #${issue}.`;
-/** Whether a report note says the PR is part of ticket `issue` ("Part of #n", any case). */
+/** Whether a report note says the PR is part of ticket `issue` ("Part of #n" or "Refs #n", any case). */
 export const noteIsPartOf = (note: string, issue: number): boolean =>
-  new RegExp(`\\bpart\\s+of\\s+#${issue}(?!\\d)`, "i").test(note);
+  new RegExp(`\\b(?:part\\s+of|refs?)\\s+#${issue}(?!\\d)`, "i").test(note);
+/**
+ * Whether a run's report leaves ticket `issue` open: its note says the PR is part of it, or it
+ * leaves a Done-when line not met. Its PR then says "Part of #n.", never "Closes #n.".
+ */
+export const reportIsPartOf = (
+  report: { note: string; doneWhen?: readonly { status: DoneWhenStatus }[] } | null,
+  issue: number,
+): boolean =>
+  report !== null &&
+  (noteIsPartOf(report.note, issue) || (report.doneWhen ?? []).some((d) => d.status === "not_met"));
 /** The last line of every PR body the hub opens. */
 export const prOpenedByLine = (call: string): string => `Opened by ${call} (Mission Control).`;
 /** gh failed (or timed out) listing or opening the PR. */

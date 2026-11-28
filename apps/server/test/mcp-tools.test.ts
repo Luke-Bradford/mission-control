@@ -3985,9 +3985,17 @@ describe("push and draft_pr", () => {
 
     it("adds the closing line when the body only mentions the run's issue", async () => {
       await pushed();
-      await pr("feat: x", "Refs #42.");
+      await pr("feat: x", "See #42.");
       expect(ghCalls()[1]?.body).toBe(
-        "Refs #42.\n\nCloses #42.\n\nOpened by GUIDO-1 (Mission Control).\n",
+        "See #42.\n\nCloses #42.\n\nOpened by GUIDO-1 (Mission Control).\n",
+      );
+    });
+
+    it("adds no closing line to a body that says Refs the run's issue", async () => {
+      await pushed();
+      await pr("feat: x", "Slice C2a.\n\nRefs #42.");
+      expect(ghCalls()[1]?.body).toBe(
+        "Slice C2a.\n\nRefs #42.\n\nOpened by GUIDO-1 (Mission Control).\n",
       );
     });
 

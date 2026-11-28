@@ -42,6 +42,7 @@ import {
   REVIEW_STATUS_CONTEXT,
   type ReviewStatusState,
   type Run,
+  reportIsPartOf,
   STDERR_TEXT_MAX,
   withSection,
 } from "@mc/core";
@@ -321,6 +322,16 @@ export interface Publisher {
 }
 
 const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+/** The ticket's last reopen, if any: the merge step leaves a ticket reopened since the merge open. */
+const REOPENED_QUERY =
+  "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){timelineItems(itemTypes:[REOPENED_EVENT],last:1){nodes{...on ReopenedEvent{createdAt}}}}}}";
+/** `v` at `keys`, or undefined where a step is not an object. */
+const field = (v: unknown, ...keys: string[]): unknown =>
+  keys.reduce<unknown>(
+    (acc, k) =>
+      typeof acc === "object" && acc !== null ? (acc as Record<string, unknown>)[k] : undefined,
+    v,
+  );
 const chr = (code: number): string => String.fromCharCode(code);
 const ESC = chr(0x1b);
 const BEL = chr(0x07);
@@ -753,16 +764,19 @@ export function ciLogBody(input: string, max: number): string {
   return out.join("\n");
 }
 
-/** The run's PR body as the hub writes it; `section` goes between "What changed" and the closing line ("Part of #n." when the note says so). */
+/**
+ * The run's PR body as the hub writes it; `section` goes between "What changed" and the closing
+ * line. `partOf` (by default, the note says so): the report leaves the ticket open, so the line is
+ * "Part of #n.", which GitHub does not close on.
+ */
 export function runPrBody(
   ticket: { issue: number; title: string },
   note: string,
   section: string | null,
   withTitle: boolean,
+  partOf: boolean = noteIsPartOf(note, ticket.issue),
 ): string {
-  const end = noteIsPartOf(note, ticket.issue)
-    ? prPartOfLine(ticket.issue)
-    : prClosesLine(ticket.issue);
+  const end = partOf ? prPartOfLine(ticket.issue) : prClosesLine(ticket.issue);
   const heading = `#${ticket.issue}${withTitle ? ` — ${ticket.title}` : ""}`;
   const extra = section === null ? "" : `${section}\n\n`;
   const around = `${heading}\n\n## What changed\n\n\n\n${extra}${end}`;
@@ -798,6 +812,10 @@ export function createPublisher(deps: McToolsDeps): Publisher {
   const cwd = () => crewDir(deps.dbPath);
   const repoOf = (run: Run): string | undefined =>
     deps.config.repos.find((r) => r.id === run.repoId)?.github;
+
+  /** Whether the run's PR leaves its ticket open: `note` or the run's latest report says so. */
+  const runIsPartOf = (run: Run, note: string, issue: number): boolean =>
+    noteIsPartOf(note, issue) || reportIsPartOf(deps.store.latestEvidence(run.id), issue);
 
   type G = (a: string[]) => Promise<string>;
 
@@ -858,6 +876,35 @@ export function createPublisher(deps: McToolsDeps): Publisher {
   }
 
   const isRefusal = (x: object): x is Refusal => "ok" in x && x.ok === false;
+
+  /** When `issue` was last reopened (ms), or null when it never was. */
+  async function lastReopenedAt(
+    repo: string,
+    issue: number,
+  ): Promise<{ at: number | null } | Refusal> {
+    const [owner, name] = repo.split("/");
+    const r = await ghJson(
+      [
+        "api",
+        "graphql",
+        "-f",
+        `query=${REOPENED_QUERY}`,
+        "-F",
+        `owner=${owner ?? ""}`,
+        "-F",
+        `name=${name ?? ""}`,
+        "-F",
+        `number=${issue}`,
+      ],
+      "api graphql",
+    );
+    if (isRefusal(r)) return r;
+    const nodes = field(r, "data", "repository", "issue", "timelineItems", "nodes");
+    if (!Array.isArray(nodes)) return transient("gh api graphql gave no reopen events");
+    const createdAt = field(nodes.at(-1), "createdAt");
+    const when = typeof createdAt === "string" ? Date.parse(createdAt) : Number.NaN;
+    return { at: Number.isFinite(when) ? when : null };
+  }
 
   /** The Actions runs on `sha`, with `fields` read from `gh run list`; a transient refusal when gh gives none. */
   async function actionsRuns(
@@ -1144,14 +1191,17 @@ export function createPublisher(deps: McToolsDeps): Publisher {
       const heading = `#${ticket.issue}`;
       const withTitle = `${heading} ${ticket.title}`.slice(0, MC_PR_TITLE_MAX);
       const added = addedDependenciesSection(addedDependencies(deps.store, run.id));
+      const partOf = runIsPartOf(run, note, ticket.issue);
       const titled = {
         title: withTitle,
-        body: runPrBody(ticket, note, added, true),
+        body: runPrBody(ticket, note, added, true, partOf),
       };
       const flagged =
         prTextProblem(titled.title, { ...own, label: "PR title" }) !== null ||
         prTextProblem(titled.body, { ...own, label: "PR body" }) !== null;
-      const pr = flagged ? { title: heading, body: runPrBody(ticket, note, added, false) } : titled;
+      const pr = flagged
+        ? { title: heading, body: runPrBody(ticket, note, added, false, partOf) }
+        : titled;
 
       const made = await openDraftPr(deps, run.id, pr);
       if (made.isError === true) {
@@ -1181,6 +1231,7 @@ export function createPublisher(deps: McToolsDeps): Publisher {
       const note = deps.store.latestEvidence(run.id)?.note ?? "";
       const title = run.ticketTitle ?? deps.store.boardItem(run.repoId, issue)?.title ?? "";
       const ticket = { issue, title };
+      const partOf = runIsPartOf(run, note, issue);
       const known = await readKnown(deps, "pr_body");
       const own = { repo, issue, known, label: "PR body", unclosed: true };
       // decided as openPr decides it: from the title and a body with no section
@@ -1190,7 +1241,7 @@ export function createPublisher(deps: McToolsDeps): Publisher {
           label: "PR title",
           unclosed: false,
         }) !== null ||
-        prTextProblem(runPrBody(ticket, note, null, true), {
+        prTextProblem(runPrBody(ticket, note, null, true, partOf), {
           ...own,
           unclosed: false,
         }) !== null;
@@ -1207,7 +1258,7 @@ export function createPublisher(deps: McToolsDeps): Publisher {
         minors.length === 0
           ? null
           : [MINOR_HEADING, "", minorIntro(review.retro, review.sha), "", ...lines].join("\n");
-      if (prTextProblem(runPrBody(ticket, note, section, withTitle), own) !== null) {
+      if (prTextProblem(runPrBody(ticket, note, section, withTitle, partOf), own) !== null) {
         section = [MINOR_HEADING, "", minorFallback(review.retro, minors.length)].join("\n");
       }
       const evidence = deps.prEvidenceSection?.(run) ?? null;
@@ -1218,7 +1269,7 @@ export function createPublisher(deps: McToolsDeps): Publisher {
         (x): x is string => x !== null,
       );
       const combined = sections.length === 0 ? null : sections.join("\n\n");
-      const body = runPrBody(ticket, note, combined, withTitle);
+      const body = runPrBody(ticket, note, combined, withTitle, partOf);
       // a body the seat rewrote with pr_body keeps its text; only the hub's section is replaced
       const r = await editRunPrBody(deps, run.id, prNumber, (current) =>
         seatWroteBody(current, issue)
@@ -1230,7 +1281,7 @@ export function createPublisher(deps: McToolsDeps): Publisher {
               ),
               issue,
               combined,
-              noteIsPartOf(note, issue),
+              partOf,
             )
           : body,
       );
@@ -2387,22 +2438,32 @@ export function createPublisher(deps: McToolsDeps): Publisher {
       const issue = issueOf(run);
       if (repo === undefined || issue === null) return final(MERGE_NO_PR);
       const prNumber = run.loop?.prNumber ?? null;
+      let mergedAt: number | null = null;
       if (prNumber !== null) {
         // a PR that is only part of the ticket leaves it open
         const pr = await ghJson(
-          ["pr", "view", String(prNumber), `--repo=${repo}`, "--json=body"],
+          ["pr", "view", String(prNumber), `--repo=${repo}`, "--json=body,mergedAt"],
           "pr view",
         );
         if (isRefusal(pr)) return pr;
         if (typeof pr.body === "string" && prIsPartOf(pr.body, repo, issue))
           return { ok: true, left: true };
+        const when = typeof pr.mergedAt === "string" ? Date.parse(pr.mergedAt) : Number.NaN;
+        if (Number.isFinite(when)) mergedAt = when;
       }
       const view = await ghJson(
-        ["issue", "view", String(issue), `--repo=${repo}`, "--json", "state"],
+        ["issue", "view", String(issue), `--repo=${repo}`, "--json", "state,stateReason"],
         "issue view",
       );
       if (isRefusal(view)) return view;
       if (view.state !== "OPEN") return { ok: true };
+      if (mergedAt !== null && view.stateReason === "REOPENED") {
+        // someone reopened the ticket after the merge closed it: it stays open, however often
+        // this step runs again
+        const reopened = await lastReopenedAt(repo, issue);
+        if (isRefusal(reopened)) return reopened;
+        if (reopened.at !== null && reopened.at >= mergedAt) return { ok: true, left: true };
+      }
       return ghDo(
         ["issue", "close", String(issue), `--repo=${repo}`, "--reason=completed"],
         "issue close",

@@ -220,6 +220,7 @@ import {
   removeLinkedText,
   removeMissingText,
   removeNotFileText,
+  reportIsPartOf,
   reviewedEventText,
   reviewFor,
   runawayRefusedText,
@@ -2169,14 +2170,14 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
     // the engine's own section outlives the seat's rewrite
     return editRunPrBody(deps, ctx.runId, prNumber, (current) => {
       const section = minorSection(current);
-      // a staged PR (its note, the seat's text or the PR as it stands says "Part of #n") keeps
+      // a staged PR (its report, the seat's text or the PR as it stands says "Part of #n") keeps
       // "Part of #n." as its last line, after the hub's sections
       const marker = issue === null ? null : prPartOfLine(issue);
       const staged =
         issue !== null &&
         marker !== null &&
         (noteIsPartOf(own, issue) ||
-          noteIsPartOf(deps.store.latestEvidence(run.id)?.note ?? "", issue) ||
+          reportIsPartOf(deps.store.latestEvidence(run.id), issue) ||
           current.split("\n").some((l) => l.trim() === marker));
       const lines = own.split("\n");
       const text = (marker !== null && lines.at(-1)?.trim() === marker ? lines.slice(0, -1) : lines)
