@@ -381,7 +381,7 @@ describe("seat terminal", () => {
       command: "true",
       timeoutMs: 5_000,
     });
-    expect(cmux.closePane).toHaveBeenCalledWith("surface:1");
+    expect(cmux.closePane).toHaveBeenCalledWith("ws-eb", "surface:1");
     expect(cmux.newPane).toHaveBeenCalledTimes(2);
     expect(cmux.newPane).toHaveBeenLastCalledWith("ws-eb", nextWorktree, expect.any(String));
     expect(cmux.typed.map((entry) => entry.surface)).toEqual(["surface:1", "surface:2"]);
@@ -420,7 +420,7 @@ describe("seat terminal", () => {
     await t.tick([SEAT]);
     expect(cmux.closePane).not.toHaveBeenCalled();
     await t.tick([]);
-    expect(cmux.closePane).toHaveBeenCalledWith("surface:1");
+    expect(cmux.closePane).toHaveBeenCalledWith("ws-eb", "surface:1");
   });
 
   it("opens a fresh pane when the old one was closed", async () => {
@@ -569,7 +569,7 @@ describe("seat terminal", () => {
     expect(lock.state().holder).toBeNull();
     expect(checks.end).toHaveBeenCalledTimes(1);
     expect(checks.end).toHaveBeenCalledWith(expect.objectContaining({ runId: RUN }), false, null);
-    expect(cmux.closePane).toHaveBeenCalledWith("surface:1");
+    expect(cmux.closePane).toHaveBeenCalledWith("ws-eb", "surface:1");
     const next = await t.run({
       seatId: SEAT,
       runId: "run-3",

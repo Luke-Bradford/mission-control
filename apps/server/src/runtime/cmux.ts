@@ -101,8 +101,11 @@ export interface Cmux {
   newWorkspace(i: CmuxWorkspaceInput): Promise<string>;
   /** Opens a terminal pane in `cwd` running `command`, unfocused, and returns its surface. */
   newPane(ws: string, cwd: string, command: string): Promise<string>;
-  /** Closes one pane's surface, even with a process still running. A surface already gone is not an error. */
-  closePane(surface: string): Promise<void>;
+  /**
+   * Closes one pane's surface in workspace `ws`, even with a process still running. A surface
+   * already gone is not an error. cmux 0.65 refuses `--surface` without `--workspace`.
+   */
+  closePane(ws: string, surface: string): Promise<void>;
   /** Pastes `text` into one pane's surface and presses Enter. */
   sendPane(surface: string, text: string): Promise<void>;
   /** The last `lines` lines of one pane's surface. */
@@ -531,8 +534,8 @@ export function createCmux(
         throw new CmuxError(`cmux new-pane named no surface: ${r.stdout.trim().slice(0, 300)}`);
       return surface;
     },
-    async closePane(surface) {
-      const r = await cmux(["close-surface", "--surface", surface, "--force"]);
+    async closePane(ws, surface) {
+      const r = await cmux(["close-surface", "--workspace", ws, "--surface", surface, "--force"]);
       if (r.code !== 0 && !/not found|no such/i.test(`${r.stdout}\n${r.stderr}`))
         throw failed("close-surface", r);
     },

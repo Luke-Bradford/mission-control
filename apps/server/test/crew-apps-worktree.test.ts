@@ -68,7 +68,7 @@ function realPanes() {
       panes.set(surface, run(command, cwd));
       return surface;
     },
-    closePane: async (surface: string) => {
+    closePane: async (_workspace: string, surface: string) => {
       const child = panes.get(surface);
       if (child) kill(child);
       panes.delete(surface);
