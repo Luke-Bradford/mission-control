@@ -14,6 +14,9 @@ export const MC_TOOL_NAMES = {
   draftPr: "draft_pr",
   askFlight: "ask_flight",
   callFlight: "call_flight",
+  runNotes: "run_notes",
+  proposeLesson: "propose_lesson",
+  decideLesson: "decide_lesson",
   reportEvidence: "report_evidence",
   reportFindings: "report_findings",
   restoreFile: "restore_file",
@@ -101,6 +104,9 @@ export const MC_TOOLS = {
   draftPr: mcTool(MC_TOOL_NAMES.draftPr),
   askFlight: mcTool(MC_TOOL_NAMES.askFlight),
   callFlight: mcTool(MC_TOOL_NAMES.callFlight),
+  runNotes: mcTool(MC_TOOL_NAMES.runNotes),
+  proposeLesson: mcTool(MC_TOOL_NAMES.proposeLesson),
+  decideLesson: mcTool(MC_TOOL_NAMES.decideLesson),
   reportEvidence: mcTool(MC_TOOL_NAMES.reportEvidence),
   reportFindings: mcTool(MC_TOOL_NAMES.reportFindings),
   restoreFile: mcTool(MC_TOOL_NAMES.restoreFile),
@@ -334,6 +340,8 @@ export const OPERATOR_HEADER = "x-mc-operator";
 export const CONTROLLER_HEADER = "x-mc-controller";
 /** Where the HUD reads the operator token at page load. */
 export const OPERATOR_BOOTSTRAP_PATH = "/api/operator/bootstrap";
+/** The one-time capability from the operator page URL that unlocks the bootstrap route. */
+export const OPERATOR_BOOTSTRAP_CAPABILITY_HEADER = "x-mc-bootstrap-capability";
 /** Set by the HUD screenshot browser on every request; the bootstrap route refuses it. */
 export const HUD_RENDERER_HEADER = "x-mc-hud-renderer";
 /** The 401 answer to a mutating /api request without the operator token. */
