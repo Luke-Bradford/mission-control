@@ -1062,12 +1062,13 @@ Setup's board action also creates the board's fields and the repo's type labels,
   `check` is the check-run name as `gh pr checks` lists it: the job's `name`, or its id when it
   has none, not the workflow name or the comment heading. A name that matches nothing leaves the
   review pending. `verdict: check` treats a passing check as approval; use it when the workflow
-  fails unless the bot approves. `verdict: comment` needs a review, or a verdict comment naming the
-  current head, from `actor`; GitHub reports bot logins without the `[bot]` suffix
-  (`github-actions`). The bot check is not also a CI gate: a failed
-  check becomes an Important finding for the author, and approval plus the remaining green CI skips
-  the crew reviewer. The bot gets at most three blocking rounds before FLIGHT decides. Add these
-  live-config settings for the current repositories:
+  fails unless the bot approves. `verdict: comment` needs a review from `actor`, or a comment from
+  `actor` that contains the full head commit SHA and a verdict ("approved", "changes requested"
+  and the like). The GraphQL API the hub reads reports bot logins without the `[bot]` suffix
+  (`github-actions`). The bot check is not also a CI gate: a failed check becomes an Important
+  finding for the author, and approval plus the remaining green CI skips the crew reviewer. The
+  bot gets at most three blocking rounds before FLIGHT decides. Add these live-config settings for
+  the current repositories:
 
   ```yaml
   # eBull
