@@ -63,6 +63,7 @@ import {
 import { ensureConfigFile, starterLogText } from "./config/hub-settings.ts";
 import { loadProfiles, PROFILES_FILE } from "./config/profiles.ts";
 import {
+  agentIds,
   ConfigError,
   crewAllowed,
   findHubRoot,
@@ -166,6 +167,7 @@ import { watchPreviewParent } from "./runtime/preview-parent.ts";
 import { installHubErrorHandlers } from "./runtime/process-errors.ts";
 import { restoreRuns } from "./runtime/restore.ts";
 import { createSupervisor, type Supervisor } from "./runtime/supervisor.ts";
+import { endUnconfiguredRuns, UNCONFIGURED_RUN_REASON } from "./runtime/unconfigured-runs.ts";
 import { createScheduler, refreshOnSeatFree } from "./scheduler.ts";
 import { CREW_APP_DEFAULTS, CREW_APP_STATE_SETTING, createCrewApps } from "./sessions/apps.ts";
 import { createSessionChecks } from "./sessions/checks.ts";
@@ -1557,6 +1559,16 @@ export async function main(): Promise<void> {
   }
   // reviews already in flight when this hub updated keep finishing: they count as asked once
   if (!preview) seedExternalReviewAsks(store, Date.now());
+  // runs of a loop or seat removed from config.yaml: nothing else can end them (#2332). Before the
+  // supervisor resumes runs; a removed seat's set-aside run is ended by the crew reloader's start,
+  // through the supervisor, which then holds the crew lock.
+  for (const id of endUnconfiguredRuns({
+    agents: new Set(agentIds(config)),
+    store,
+    at: Date.now(),
+  })) {
+    log(`ended run ${id}: ${UNCONFIGURED_RUN_REASON}`);
+  }
   scheduler.start();
   supervisor.start();
   // After the supervisor has taken the crew lock (it does so before returning), so the engine's

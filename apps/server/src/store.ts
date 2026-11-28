@@ -980,9 +980,9 @@ export class Store {
     return this.runQ.offSeatRuns();
   }
 
-  /** The tickets (`repo#n`) of the runs that have not ended. */
-  activeTickets(): Set<string> {
-    return this.runQ.activeTickets();
+  /** The tickets (`repo#n`) of the runs that have not ended; only these agents' runs when given. */
+  activeTickets(agentIds?: readonly string[]): Set<string> {
+    return this.runQ.activeTickets(agentIds);
   }
 
   /**

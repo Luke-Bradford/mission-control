@@ -138,8 +138,11 @@ export interface Run {
   loopKind?: LoopKind | null;
   /** SHA-256 of the role brief, generated preamble, and first step prompt. */
   promptHash?: string | null;
-  /** Who ended the run; null while it runs, and on rows from before it was recorded. */
-  endedBy?: "operator" | "engine" | "superseded" | "exit" | null;
+  /**
+   * Who ended the run; null while it runs, and on rows from before it was recorded. `hub`: the hub
+   * closed it because its agent is no longer configured.
+   */
+  endedBy?: "operator" | "engine" | "superseded" | "exit" | "hub" | null;
   /** Absent until a session ends without its loop's report. */
   noReport?: NoReport | null;
 }

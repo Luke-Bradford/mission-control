@@ -365,7 +365,14 @@ import { catchUpKind, parsePersonKey } from "../collectors/notifications.ts";
 import { attentionChatter, canReadComms, pinComms, sendComms } from "../comms/index.ts";
 import { pausedSeat, readCrewPause, writeCrewPause } from "../config/crew-pause.ts";
 import { chooseRunProfile, type ProfilesError } from "../config/profiles.ts";
-import { type CcConfig, crewSeatDef, flightPowersOf, SEAT_ID, seatUnavailable } from "../config.ts";
+import {
+  agentIds,
+  type CcConfig,
+  crewSeatDef,
+  flightPowersOf,
+  SEAT_ID,
+  seatUnavailable,
+} from "../config.ts";
 import { type Engine, operatorRefusalText } from "../engine/engine.ts";
 import { CI_LOG_MAX_BUFFER } from "../engine/publish.ts";
 import { accountAtStop, awayQuotaReserve, awayQuotaUnknown } from "../engine/queue.ts";
@@ -1752,7 +1759,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
       login: deps.login,
       // a card the engine has taken for a seat has no run yet, while it reads the card
       hasRun:
-        store.activeTickets().has(ref) ||
+        store.activeTickets(agentIds(config)).has(ref) ||
         store
           .staleTakes(Number.POSITIVE_INFINITY)
           .some((r) => r.repoId === repo.id && r.issue === issue),

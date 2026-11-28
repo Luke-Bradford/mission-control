@@ -163,6 +163,7 @@ import { applyFacts, type FoldState, foldPath, persistDigest } from "../collecto
 import { pausedSeat } from "../config/crew-pause.ts";
 import { chooseRunProfile, type ProfilesError, profileHash } from "../config/profiles.ts";
 import {
+  agentIds,
   applySeatAccount,
   type CcConfig,
   type CrewSeatConfig,
@@ -824,8 +825,11 @@ export interface Supervisor {
   /** Whether the seat is starting, has a process, or its seat row is active; a store error counts as busy. */
   seatBusy(seatId: string): boolean;
   holdsCrewLock?(): boolean;
-  /** Ends a removed seat's detached aside and publishes its lifecycle event synchronously. */
-  endRemovedAside?(runId: string): boolean;
+  /**
+   * Ends a removed seat's detached aside and publishes its lifecycle event synchronously;
+   * `endedBy` defaults to operator.
+   */
+  endRemovedAside?(runId: string, endedBy?: Exclude<EndedBy, "exit">): boolean;
   status(): { enabled: boolean; note: string | null };
   /**
    * Runs `fn` after everything queued for the clone `checkout` (a checkout, a commit); a failure
@@ -4432,7 +4436,8 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         login: deps.login(),
         hasRun:
           !readOnly &&
-          (store.activeTickets().has(ref) ||
+          // a removed loop's or seat's open run holds no ticket (#2332)
+          (store.activeTickets(agentIds(config)).has(ref) ||
             store
               .staleTakes(Number.POSITIVE_INFINITY)
               .some((r) => r.repoId === info.repo.id && r.issue === issue && r.seatId !== seatId)),
@@ -6486,7 +6491,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
 
     holdsCrewLock: mayAct,
 
-    endRemovedAside(runId) {
+    endRemovedAside(runId, endedBy = "operator") {
       if (!mayAct()) return false;
       const run = store.run(runId);
       if (!run || run.endedAt !== null || !run.loop?.hold?.worktree) return false;
@@ -6498,11 +6503,11 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
           .some((r) => r.agentId === run.agentId && r.endedAt === null && !r.loop?.hold?.worktree)
       )
         return false;
-      recordEnded(run.id, now(), "ok", "operator");
+      recordEnded(run.id, now(), "ok", endedBy);
       removeRunFiles(run.id);
       transcripts.delete(run.transcriptPath);
       digests.delete(run.id);
-      emit({ kind: "run-ended", seatId: run.agentId, runId, endedBy: "operator" });
+      emit({ kind: "run-ended", seatId: run.agentId, runId, endedBy });
       return true;
     },
 

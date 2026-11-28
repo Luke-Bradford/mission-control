@@ -400,14 +400,19 @@ export function runQueries(db: DatabaseSync, statement: (sql: string) => Stateme
       return rows.map(toRun);
     },
 
-    /** The tickets (`repo#n`) of the runs that have not ended. */
-    activeTickets(): Set<string> {
+    /** The tickets (`repo#n`) of the runs that have not ended; only these agents' runs when given. */
+    activeTickets(agentIds?: readonly string[]): Set<string> {
       const rows = db
         .prepare(
-          "SELECT ticket FROM runs WHERE ended_at IS NULL AND ticket IS NOT NULL AND review_id IS NULL",
+          "SELECT ticket, agent_id FROM runs WHERE ended_at IS NULL AND ticket IS NOT NULL AND review_id IS NULL",
         )
         .all() as Row[];
-      return new Set(rows.map((r) => r.ticket as string));
+      const agents = agentIds === undefined ? null : new Set(agentIds);
+      return new Set(
+        rows
+          .filter((r) => agents === null || agents.has(r.agent_id as string))
+          .map((r) => r.ticket as string),
+      );
     },
 
     /**
