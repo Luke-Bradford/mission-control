@@ -80,8 +80,8 @@ describe("repoBotVerdict", () => {
     expect(repoBotCheckMissing(policy, { checks: [] }, late, at)).toBeNull();
   });
 
-  it("ages CI of commit statuses alone from the push", () => {
-    const pushedAt = 1_000_000;
+  it("ages CI of commit statuses alone from when the hub first saw it", () => {
+    const seenAt = 1_000_000;
     const checks = [
       {
         name: "lint",
@@ -92,9 +92,9 @@ describe("repoBotVerdict", () => {
         url: null,
       },
     ];
-    const late = pushedAt + REPO_BOT_CHECK_MISSING_MS;
-    expect(repoBotCheckMissing(policy, { checks }, late - 1, pushedAt)).toBeNull();
-    expect(repoBotCheckMissing(policy, { checks }, late, pushedAt)).toBe(
+    const late = seenAt + REPO_BOT_CHECK_MISSING_MS;
+    expect(repoBotCheckMissing(policy, { checks }, late - 1, seenAt)).toBeNull();
+    expect(repoBotCheckMissing(policy, { checks }, late, seenAt)).toBe(
       "The review check 'Claude Code Review' is not on this PR. Its checks are: lint.",
     );
     expect(repoBotCheckMissing(policy, { checks }, late, null)).toBeNull();

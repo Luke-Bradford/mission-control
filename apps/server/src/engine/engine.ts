@@ -1911,9 +1911,12 @@ export function createEngine(deps: EngineDeps): Engine {
           if (pr === null || pr.headSha !== a.sha) return;
           const verdict = repoBotVerdict(repo.review, pr);
           // a misnamed check never reports: say so rather than wait on it for ever
+          // statuses carry no times: CI on this head is aged from when the hub first saw it
+          const ci = (pr.checks ?? []).some((c) => c.name !== REVIEW_STATUS_CONTEXT);
+          if (cur.ciSeen?.sha !== a.sha) cur.ciSeen = ci ? { sha: a.sha, at } : null;
           const missing =
             verdict === "pending"
-              ? repoBotCheckMissing(repo.review, pr, at, cur.pushStartedAt)
+              ? repoBotCheckMissing(repo.review, pr, at, cur.ciSeen?.at ?? null)
               : null;
           if (missing !== null) {
             out.parked = true;
