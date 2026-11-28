@@ -577,14 +577,17 @@ export const MC_PR_UNCLOSED =
 export const prAlreadyOpenText = (url: string): string => `A PR is already open: ${url}`;
 /** Added to a PR body that does not name the run's issue. */
 export const prClosesLine = (issue: number): string => `Closes #${issue}.`;
-/** Ends a PR body whose note says it is only a stage of its ticket: the merge leaves the ticket open. */
-export const prPartOfLine = (issue: number): string => `Part of #${issue}.`;
+/** Ends a PR body whose report leaves its ticket open: GitHub and the merge step leave the ticket open. */
+export const prRefsLine = (issue: number): string => `Refs #${issue}.`;
+/** Whether `line` is the hub's non-closing line for `issue`: "Refs #n.", or "Part of #n." in older PRs. */
+export const isPrRefsLine = (line: string, issue: number): boolean =>
+  line.trim() === prRefsLine(issue) || line.trim() === `Part of #${issue}.`;
 /** Whether a report note says the PR is part of ticket `issue` ("Part of #n" or "Refs #n", any case). */
 export const noteIsPartOf = (note: string, issue: number): boolean =>
   new RegExp(`\\b(?:part\\s+of|refs?)\\s+#${issue}(?!\\d)`, "i").test(note);
 /**
  * Whether a run's report leaves ticket `issue` open: its note says the PR is part of it, or it
- * leaves a Done-when line not met. Its PR then says "Part of #n.", never "Closes #n.".
+ * leaves a Done-when line not met. Its PR then says "Refs #n.", never "Closes #n.".
  */
 export const reportIsPartOf = (
   report: { note: string; doneWhen?: readonly { status: DoneWhenStatus }[] } | null,

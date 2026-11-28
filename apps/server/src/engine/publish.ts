@@ -38,7 +38,7 @@ import {
   prClosesLine,
   prIsPartOf,
   prNotRunsText,
-  prPartOfLine,
+  prRefsLine,
   REVIEW_STATUS_CONTEXT,
   type ReviewStatusState,
   type Run,
@@ -325,6 +325,8 @@ const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 /** The ticket's last reopen, if any: the merge step leaves a ticket reopened since the merge open. */
 const REOPENED_QUERY =
   "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){timelineItems(itemTypes:[REOPENED_EVENT],last:1){nodes{...on ReopenedEvent{createdAt}}}}}}";
+/** The close step's refusal when GitHub says the ticket was reopened but gives no time for it. */
+const REOPEN_UNREAD = "gh api graphql gave no time for the ticket's reopening";
 /** `v` at `keys`, or undefined where a step is not an object. */
 const field = (v: unknown, ...keys: string[]): unknown =>
   keys.reduce<unknown>(
@@ -767,7 +769,7 @@ export function ciLogBody(input: string, max: number): string {
 /**
  * The run's PR body as the hub writes it; `section` goes between "What changed" and the closing
  * line. `partOf` (by default, the note says so): the report leaves the ticket open, so the line is
- * "Part of #n.", which GitHub does not close on.
+ * "Refs #n.", which GitHub does not close on.
  */
 export function runPrBody(
   ticket: { issue: number; title: string },
@@ -776,7 +778,7 @@ export function runPrBody(
   withTitle: boolean,
   partOf: boolean = noteIsPartOf(note, ticket.issue),
 ): string {
-  const end = partOf ? prPartOfLine(ticket.issue) : prClosesLine(ticket.issue);
+  const end = partOf ? prRefsLine(ticket.issue) : prClosesLine(ticket.issue);
   const heading = `#${ticket.issue}${withTitle ? ` — ${ticket.title}` : ""}`;
   const extra = section === null ? "" : `${section}\n\n`;
   const around = `${heading}\n\n## What changed\n\n\n\n${extra}${end}`;
@@ -877,11 +879,11 @@ export function createPublisher(deps: McToolsDeps): Publisher {
 
   const isRefusal = (x: object): x is Refusal => "ok" in x && x.ok === false;
 
-  /** When `issue` was last reopened (ms), or null when it never was. */
-  async function lastReopenedAt(
-    repo: string,
-    issue: number,
-  ): Promise<{ at: number | null } | Refusal> {
+  /**
+   * When `issue`, which GitHub says was reopened, was last reopened (ms). No event or no readable
+   * time is a transient refusal: the merge step never closes a reopened ticket on a guess.
+   */
+  async function lastReopenedAt(repo: string, issue: number): Promise<{ at: number } | Refusal> {
     const [owner, name] = repo.split("/");
     const r = await ghJson(
       [
@@ -900,10 +902,10 @@ export function createPublisher(deps: McToolsDeps): Publisher {
     );
     if (isRefusal(r)) return r;
     const nodes = field(r, "data", "repository", "issue", "timelineItems", "nodes");
-    if (!Array.isArray(nodes)) return transient("gh api graphql gave no reopen events");
-    const createdAt = field(nodes.at(-1), "createdAt");
+    const createdAt = Array.isArray(nodes) ? field(nodes.at(-1), "createdAt") : undefined;
     const when = typeof createdAt === "string" ? Date.parse(createdAt) : Number.NaN;
-    return { at: Number.isFinite(when) ? when : null };
+    if (!Number.isFinite(when)) return transient(REOPEN_UNREAD);
+    return { at: when };
   }
 
   /** The Actions runs on `sha`, with `fields` read from `gh run list`; a transient refusal when gh gives none. */
@@ -2462,7 +2464,7 @@ export function createPublisher(deps: McToolsDeps): Publisher {
         // this step runs again
         const reopened = await lastReopenedAt(repo, issue);
         if (isRefusal(reopened)) return reopened;
-        if (reopened.at !== null && reopened.at >= mergedAt) return { ok: true, left: true };
+        if (reopened.at >= mergedAt) return { ok: true, left: true };
       }
       return ghDo(
         ["issue", "close", String(issue), `--repo=${repo}`, "--reason=completed"],

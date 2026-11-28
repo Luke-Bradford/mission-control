@@ -322,9 +322,11 @@ comes after the run has ended and raises a cleanup note instead. A waived review
 CI failure is not a clean pass: those PRs are left for the operator to merge. A PR the operator
 merges by hand still gets the steps after the merge. (Decided 22 Oct; #66, #68, #69.)
 The close step leaves the ticket open when the PR says "Part of #n" or "Refs #n", and when someone
-reopened the ticket after the merge, however often the step runs. The PR the hub opens says "Part
-of #n." rather than "Closes #n." when the run's report says "Part of" or "Refs", or leaves a Done-when
-line not met. (28 Nov.)
+reopened the ticket after the merge, however often the step runs; if GitHub says it was reopened but
+gives no time for it, the step waits rather than closes. The PR the hub opens ends "Refs #n." rather
+than "Closes #n." when the run's report says "Part of" or "Refs", or leaves a Done-when line not met;
+an older PR's "Part of #n." line is still read, and becomes "Refs #n." when the hub rewrites the body.
+(28 Nov.)
 
 In a `draft` workspace the gate stops at "ready for a human": the PR stays a draft and the card is
 not moved, since the hub never moves a draft repo's card (§12).

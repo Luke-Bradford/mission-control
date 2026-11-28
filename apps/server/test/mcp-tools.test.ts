@@ -4161,13 +4161,13 @@ describe("push and draft_pr", () => {
       expect(body.match(/## Added dependencies/g)).toHaveLength(1);
     });
 
-    it("keeps a staged body's Part of line last, with no closing line", async () => {
+    it("turns a staged body's older Part of line into Refs, last, with no closing line", async () => {
       store.setRunLoop(RUN, { ...NEW_LOOP, prNumber: 12 });
       ghState(view({ body: `#42\n\n## What changed\n\nold\n\n${MINORS}\nPart of #42.\n` }));
       await edit("New text.\n\nPart of #42.");
       const body = edits()[0]?.body ?? "";
       expect(body).toBe(
-        `New text.\n\n${MINORS.trimEnd()}\n\nPart of #42.\n\nOpened by GUIDO-1 (Mission Control).\n`,
+        `New text.\n\n${MINORS.trimEnd()}\n\nRefs #42.\n\nOpened by GUIDO-1 (Mission Control).\n`,
       );
     });
 
@@ -4183,7 +4183,7 @@ describe("push and draft_pr", () => {
         await edit(text);
         const body = edits()[0]?.body ?? "";
         expect(body).not.toContain("Closes #42.");
-        expect(body.trimEnd().split("\n").at(-3)).toBe("Part of #42.");
+        expect(body.trimEnd().split("\n").at(-3)).toBe("Refs #42.");
       },
     );
 
@@ -4195,8 +4195,8 @@ describe("push and draft_pr", () => {
       await edit("Stage 2 text.");
       const body = edits()[0]?.body ?? "";
       expect(body).not.toContain("Closes #42.");
-      expect(body.match(/Part of #42\./g)).toHaveLength(1);
-      expect(body.trimEnd().split("\n").at(-3)).toBe("Part of #42.");
+      expect(body.match(/Refs #42\./g)).toHaveLength(1);
+      expect(body.trimEnd().split("\n").at(-3)).toBe("Refs #42.");
     });
 
     it("drops a leading hub heading, so the minor post still reads the body as the seat's", async () => {
