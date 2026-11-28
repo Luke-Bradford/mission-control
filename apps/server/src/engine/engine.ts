@@ -115,6 +115,7 @@ import {
   pendingWakeText,
   profileLimits,
   REFUSAL_TRIES,
+  REVIEW_CHECK_MISSING_PARK,
   REVIEW_NOT_WANTED,
   REVIEW_STATUS_CONTEXT,
   REVIEW_STATUS_WAIVED,
@@ -179,7 +180,7 @@ import type { Move, MoveResult } from "../github/board.ts";
 import { issueOf } from "../mcp/tools.ts";
 import type { PrEvidence } from "../pr-evidence/capture.ts";
 import { type ExternalReviews, isExternalReview } from "../review/external.ts";
-import { REPO_BOT_SEAT, repoBotVerdict } from "../review/repo-bot.ts";
+import { REPO_BOT_SEAT, repoBotCheckMissing, repoBotVerdict } from "../review/repo-bot.ts";
 import { type RelayRecovery, type Supervisor, SupervisorError } from "../runtime/supervisor.ts";
 import type { Store } from "../store.ts";
 import { MACHINE_CAPACITY_DEFAULTS, storedMachineCapacity } from "../telemetry/machine-capacity.ts";
@@ -1909,6 +1910,21 @@ export function createEngine(deps: EngineDeps): Engine {
         if (repo?.review !== undefined) {
           if (pr === null || pr.headSha !== a.sha) return;
           const verdict = repoBotVerdict(repo.review, pr);
+          // a misnamed check never reports: say so rather than wait on it for ever
+          const missing = verdict === "pending" ? repoBotCheckMissing(repo.review, pr, at) : null;
+          if (missing !== null) {
+            out.parked = true;
+            cur.phase = "parked";
+            cur.hold = parkHold(cur.hold, REVIEW_CHECK_MISSING_PARK, missing, false);
+            store.addLoopEvent(
+              `${run.id}:${cur.epoch}:parked:review-check:${a.sha}`,
+              run.id,
+              parkedEventText(missing),
+              at,
+            );
+            out.again = true;
+            return;
+          }
           if (verdict === "pending") return;
           const round =
             1 +

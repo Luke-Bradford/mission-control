@@ -1062,7 +1062,9 @@ Setup's board action also creates the board's fields and the repo's type labels,
   `check` names the bot workflow check. `verdict: comment` requires the named `actor`'s review,
   or verdict comment naming the current head; `verdict: check` treats a passing check as approval. The bot check is not also a CI gate: a failed
   check becomes an Important finding for the author, and approval plus the remaining green CI skips
-  the crew reviewer. The bot gets at most three blocking rounds before FLIGHT decides. Add these
+  the crew reviewer. The bot gets at most three blocking rounds before FLIGHT decides. A PR whose
+  checks have run for 30 minutes without one named `check` parks the run for FLIGHT with "The
+  review check '<name>' is not on this PR. Its checks are: ...": fix the name, then Resume. Add these
   live-config settings for the current repositories:
 
   ```yaml

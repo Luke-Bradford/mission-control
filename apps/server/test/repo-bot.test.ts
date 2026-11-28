@@ -1,6 +1,10 @@
-import type { PullRequestView } from "@mc/core";
+import { type PullRequestView, REVIEW_STATUS_CONTEXT } from "@mc/core";
 import { describe, expect, it } from "vitest";
-import { repoBotVerdict } from "../src/review/repo-bot.ts";
+import {
+  REPO_BOT_CHECK_MISSING_MS,
+  repoBotCheckMissing,
+  repoBotVerdict,
+} from "../src/review/repo-bot.ts";
 
 const policy = {
   kind: "repo-bot" as const,
@@ -54,6 +58,25 @@ describe("repoBotVerdict", () => {
         }),
       ),
     ).toBe("pending");
+  });
+
+  it("names the checks that are there once CI has run 30 minutes without the configured one", () => {
+    const at = 1_000_000;
+    const checks = ["review", "lint", REVIEW_STATUS_CONTEXT].map((name) => ({
+      name,
+      state: "passing" as const,
+      kind: "check" as const,
+      conclusion: "success",
+      attempt: 1,
+      url: null,
+      startedAt: at,
+    }));
+    expect(repoBotCheckMissing(policy, { checks }, at + REPO_BOT_CHECK_MISSING_MS - 1)).toBeNull();
+    expect(repoBotCheckMissing(policy, { checks }, at + REPO_BOT_CHECK_MISSING_MS)).toBe(
+      "The review check 'Claude Code Review' is not on this PR. Its checks are: review, lint.",
+    );
+    expect(repoBotCheckMissing(policy, pr(), at + REPO_BOT_CHECK_MISSING_MS)).toBeNull();
+    expect(repoBotCheckMissing(policy, { checks: [] }, at + REPO_BOT_CHECK_MISSING_MS)).toBeNull();
   });
 
   it("turns a bot change request or failed bot check into changes", () => {
