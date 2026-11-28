@@ -1056,18 +1056,22 @@ Setup's board action also creates the board's fields and the repo's type labels,
 - **`repos[].review`** is optional. Set it when the repository's own bot is the review gate:
 
   ```yaml
-  review: { kind: repo-bot, check: review, verdict: comment, actor: "github-actions[bot]" }
+  review: { kind: repo-bot, check: review, verdict: check }
   ```
 
-  `check` names the bot workflow check. `verdict: comment` requires the named `actor`'s review,
-  or verdict comment naming the current head; `verdict: check` treats a passing check as approval. The bot check is not also a CI gate: a failed
+  `check` is the check-run name as `gh pr checks` lists it: the job's `name`, or its id when it
+  has none, not the workflow name or the comment heading. A name that matches nothing leaves the
+  review pending. `verdict: check` treats a passing check as approval; use it when the workflow
+  fails unless the bot approves. `verdict: comment` needs a review, or a verdict comment naming the
+  current head, from `actor`; GitHub reports bot logins without the `[bot]` suffix
+  (`github-actions`). The bot check is not also a CI gate: a failed
   check becomes an Important finding for the author, and approval plus the remaining green CI skips
   the crew reviewer. The bot gets at most three blocking rounds before FLIGHT decides. Add these
   live-config settings for the current repositories:
 
   ```yaml
   # eBull
-  review: { kind: repo-bot, check: review, verdict: comment, actor: "github-actions[bot]" }
+  review: { kind: repo-bot, check: review, verdict: check }
   # autonomy-engine
   review: { kind: repo-bot, check: review, verdict: check }
   ```
