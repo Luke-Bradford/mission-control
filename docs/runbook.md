@@ -1056,7 +1056,7 @@ Setup's board action also creates the board's fields and the repo's type labels,
 - **`repos[].review`** is optional. Set it when the repository's own bot is the review gate:
 
   ```yaml
-  review: { kind: repo-bot, check: Claude Code Review, verdict: comment, actor: "github-actions[bot]" }
+  review: { kind: repo-bot, check: review, verdict: comment, actor: "github-actions[bot]" }
   ```
 
   `check` names the bot workflow check. `verdict: comment` requires the named `actor`'s review,
@@ -1067,7 +1067,7 @@ Setup's board action also creates the board's fields and the repo's type labels,
 
   ```yaml
   # eBull
-  review: { kind: repo-bot, check: Claude Code Review, verdict: comment, actor: "github-actions[bot]" }
+  review: { kind: repo-bot, check: review, verdict: comment, actor: "github-actions[bot]" }
   # autonomy-engine
   review: { kind: repo-bot, check: review, verdict: check }
   ```
