@@ -136,6 +136,7 @@ CREATE TABLE IF NOT EXISTS reviews (
   pr_number INTEGER NOT NULL, sha TEXT NOT NULL, epoch INTEGER NOT NULL, attempt INTEGER NOT NULL,
   round INTEGER NOT NULL, state TEXT NOT NULL, run_id TEXT, verdict TEXT, summary TEXT,
   blocking INTEGER NOT NULL DEFAULT 0, minor INTEGER NOT NULL DEFAULT 0, failure TEXT,
+  comment_problem TEXT, comment_body_hash TEXT,
   created_at INTEGER NOT NULL, started_at INTEGER, ended_at INTEGER,
   UNIQUE (author_run_id, sha, epoch, attempt)
 );

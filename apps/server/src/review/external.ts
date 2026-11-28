@@ -1,4 +1,5 @@
 /** Reviews for same-repository PRs with no unfinished crew run. No build run is invented. */
+import { createHash } from "node:crypto";
 import {
   type EvidenceManifest,
   evidenceSectionText,
@@ -130,6 +131,8 @@ export interface ExternalReviews {
   wanted(row: ReviewRow): boolean;
 }
 
+type ExternalReviewCommentProblem = NonNullable<ReviewRow["commentProblem"]>;
+
 export function createExternalReviews(deps: {
   config: CcConfig;
   store: Store;
@@ -142,8 +145,18 @@ export function createExternalReviews(deps: {
   evidence?: PrEvidence;
   reportBaseUrl?: string;
   evidenceManifest?(repo: string, pr: number, sha: string): EvidenceManifest | null;
-  /** Refuses secrets/mentions before any new GitHub comment; failures stay private. */
-  textAllowed(text: string, repo: string, pr: number): Promise<boolean>;
+  /** The withheld rule before any new GitHub comment; matched text never leaves this check. */
+  textAllowed(
+    text: string,
+    repo: string,
+    pr: number,
+  ): Promise<ExternalReviewCommentProblem | null | boolean>;
+  /** Tells FLIGHT about one withheld row, with its rule but never its matched text. */
+  tellFlight?(
+    repoId: string,
+    prNumber: number,
+    problem: ExternalReviewCommentProblem,
+  ): Promise<void> | void;
   now(): number;
   log(text: string): void;
   enabled?(): boolean;
@@ -264,10 +277,18 @@ export function createExternalReviews(deps: {
           : "No before/after screenshot pairs were captured for this review head.",
         "This verdict records a scratch review. It does not waive CI, acceptance or repository merge rules.",
       ].join("\n\n");
-      if (body.length > 60_000 || !(await deps.textAllowed(body, repo.github, pr.number)))
-        throw new ExternalReviewPublicationError(
-          "external review comment was withheld by the text check",
-        );
+      const bodyHash = createHash("sha256").update(body).digest("hex");
+      if (row.commentBodyHash === bodyHash && row.commentProblem !== undefined) return;
+      const checked =
+        body.length > 60_000 ? "length" : await deps.textAllowed(body, repo.github, pr.number);
+      const problem =
+        checked === false ? "unknown" : checked === true || checked === null ? null : checked;
+      if (problem !== null) {
+        store.setReviewCommentProblem(row.id, problem, bodyHash);
+        await deps.tellFlight?.(row.repoId, row.prNumber, problem);
+        return;
+      }
+      if (row.commentProblem !== undefined) store.clearReviewCommentProblem(row.id);
       const endpoint = `repos/${repo.github}/issues/${pr.number}/comments`;
       const existing = await deps.gh(["api", `${endpoint}?per_page=100`, "--paginate", "--slurp"], {
         cwd: deps.cwd,

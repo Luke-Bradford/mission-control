@@ -97,6 +97,7 @@ function harness() {
     cwd: "/fixture",
     reviewer: () => "retro",
     textAllowed: async () => true,
+    tellFlight: vi.fn(),
     now: () => 100,
     log: vi.fn(),
   };
@@ -887,7 +888,7 @@ describe("external PR review subjects", () => {
     expect(current[0]).toMatchObject({ sha: SHA, attempt: 2 });
   });
 
-  it("withholds a report containing disallowed text and never posts a clean status", async () => {
+  it("records one refused body and tells FLIGHT once instead of retrying it", async () => {
     const h = harness();
     await createExternalReviews(h.deps).sync();
     const row = defined(store.reviewsIn(["queued"])[0]);
@@ -898,14 +899,19 @@ describe("external PR review subjects", () => {
       findings: [],
       at: 102,
     });
-    await createExternalReviews({ ...h.deps, textAllowed: async () => false }).sync();
+    const tellFlight = vi.fn();
+    const textAllowed = vi.fn(async () => "secret" as const);
+    const service = createExternalReviews({ ...h.deps, textAllowed, tellFlight });
+    await service.sync();
+    await service.sync();
     expect(h.comments).toHaveLength(0);
     expect(h.writes).toHaveLength(1);
     expect(h.writes[0]?.body.state).toBe("pending");
-    expect(h.deps.log).toHaveBeenCalledWith(expect.not.stringContaining("Sensitive content"));
-    expect(h.deps.log).toHaveBeenCalledWith(
-      expect.stringContaining("external review comment was withheld by the text check"),
-    );
+    expect(textAllowed).toHaveBeenCalledTimes(1);
+    expect(tellFlight).toHaveBeenCalledTimes(1);
+    expect(tellFlight).toHaveBeenCalledWith("sample", 7, "secret");
+    expect(store.review(row.id)).toMatchObject({ commentProblem: "secret" });
+    expect(h.deps.log).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -944,7 +950,7 @@ describe("external PR review subjects", () => {
     expect(h.comments).toEqual([]);
     expect(h.writes).toHaveLength(1);
     expect(h.writes[0]?.body.state).toBe("pending");
-    expect(h.deps.log).toHaveBeenCalledWith(expect.not.stringContaining(summary));
+    expect(h.deps.log).not.toHaveBeenCalled();
   });
 
   it("keeps an unexpected publication exception out of the log", async () => {

@@ -30,6 +30,7 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import {
+  COMMS_MC,
   evidenceSectionText,
   LOOPBACK_HOST,
   QA_RETENTION_DAYS,
@@ -53,7 +54,7 @@ import {
   githubToken,
   makeGql,
 } from "./collectors/github.ts";
-import { commsInboxContext } from "./comms/index.ts";
+import { commsInboxContext, sendComms } from "./comms/index.ts";
 import {
   messageUnpausedSeat,
   pauseAwareSupervisor,
@@ -96,6 +97,7 @@ import { hudShotStore } from "./flight/hud-store.ts";
 import { MergeConflicts } from "./flight/merge-conflicts.ts";
 import { deliversToFlight, readFlightMode } from "./flight/mode.ts";
 import { operatorCall } from "./flight/operator-call.ts";
+import { flightSeat } from "./flight/seat.ts";
 import { createCrewTidy } from "./flight/tidy.ts";
 import { createFlightTools } from "./flight/tools.ts";
 import { createFlightWatch } from "./flight/watch.ts";
@@ -985,14 +987,37 @@ export async function main(): Promise<void> {
       enabled: () => engine.status().on,
       now: Date.now,
       log: (text) => log(text),
-      textAllowed: async (text, repo, pr) =>
-        prTextProblem(text, {
+      textAllowed: async (text, repo, pr) => {
+        const problem = prTextProblem(text, {
           repo,
           issue: pr,
           known: await readKnown(mcDeps, "external_review"),
           label: "QA review",
           allowOwnRepoRefs: true,
-        }) === null,
+        });
+        return problem?.problem ?? null;
+      },
+      tellFlight: async (repoId, prNumber, problem) => {
+        const flight = flightSeat(config);
+        if (flight === null) return;
+        await sendComms(
+          {
+            store,
+            crew: () => agentIds(config),
+            knownSecrets: () => readKnown(mcDeps, "external_review_notification"),
+            now: Date.now,
+            notify: deliverComms,
+            senderKind: "hub",
+          },
+          COMMS_MC,
+          {
+            to: flight.seat.id,
+            label: "none",
+            ref: `PR ${prNumber}`,
+            text: `External review for ${repoId} PR ${prNumber} was withheld by the GitHub text check: ${problem}. Post a cleaned summary from Mission Control.`,
+          },
+        );
+      },
     }),
     ...(prEvidence === undefined ? {} : { evidence: prEvidence }),
     board: engineBoard,
