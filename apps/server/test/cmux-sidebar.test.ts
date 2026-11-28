@@ -441,7 +441,9 @@ describe("cmux sidebar", () => {
       setStatus: vi.fn(async () => {}),
       clearStatus: vi.fn(async () => {}),
       linkPr: vi.fn(async () => {
-        throw new Error("cmux pr failed: the pull request does not belong to the detected repository");
+        throw new Error(
+          "cmux pr failed: the pull request does not belong to the detected repository",
+        );
       }),
       clearPr: vi.fn(async () => {}),
       notify: vi.fn(async () => {}),

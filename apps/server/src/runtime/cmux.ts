@@ -142,12 +142,7 @@ interface Ran {
   stderr: string;
 }
 
-function run(
-  file: string,
-  args: string[],
-  timeout = CALL_TIMEOUT_MS,
-  cwd?: string,
-): Promise<Ran> {
+function run(file: string, args: string[], timeout = CALL_TIMEOUT_MS, cwd?: string): Promise<Ran> {
   return new Promise((resolve) => {
     execFile(
       file,
