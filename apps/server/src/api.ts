@@ -4966,10 +4966,12 @@ export function buildApp(deps: AppDeps): FastifyInstance {
                       interrupt: b.interrupt === true,
                       questions: "none",
                       commsIds: [messageId],
-                      // a queued line closes its named question only once the prompt types it
+                      // a queued line closes its named question only once the prompt types it, and
+                      // Comms hears its receipt is delivered (the supervisor marked it just before)
                       onTyped: (ok) => {
                         if (!ok || !queued) return;
                         closeNamed();
+                        bus.emit("agents");
                         bus.emit("attention");
                       },
                     });

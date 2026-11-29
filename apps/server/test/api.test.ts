@@ -6852,6 +6852,25 @@ describe("crew routes", () => {
     expect(store.commsWakeFailed(id)).toBe(false);
   });
 
+  it("refreshes Comms when a queued message is typed later (#2342)", async () => {
+    messageOutcome = "queued";
+    const r = await post5("message", { text: "Run terminal_run again." });
+    expect(r.json()).toMatchObject({ state: "stored" });
+    const id = store.commsInbox("guido-1").find((c) => c.text === "Run terminal_run again.")
+      ?.id as string;
+    const opts = supervisorCalls.find((c) => c[0] === "message")?.[3] as {
+      onTyped?: (ok: boolean) => void;
+    };
+    const seen: string[] = [];
+    bus.subscribe((t) => seen.push(t));
+    // the supervisor marks the line delivered once typed, then tells the route
+    store.markCommsInboxRead("guido-1", [id], NOW + 1);
+    opts.onTyped?.(true);
+    expect(seen).toContain("agents");
+    const again = await post5("message", { text: "Run terminal_run again." });
+    expect(again.json()).toMatchObject({ state: "delivered", alreadySent: true });
+  });
+
   it("wakes the seat on a retry when the first wake failed, storing the message once", async () => {
     supervisorFail = new SupervisorError(409, "GUIDO-1 is busy");
     expect((await post5("message", { text: "stop now", interrupt: true })).statusCode).toBe(409);
