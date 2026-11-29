@@ -8899,9 +8899,23 @@ describe("the engine runs reviews", () => {
       expect(store.offSeatRuns().map((r) => r.id)).toContain(RUN);
     });
 
-    // #2371: the supervisor leaves a run whose Claude exited after its report and push on its seat, idle
-    it("a run whose Claude exited after its report and push is set aside, not ended, and its PR marked ready", async () => {
-      await setAside();
+    // #2371: the supervisor leaves a post-push Claude exit open on its seat and emits idle.
+    it("a post-push Claude exit is set aside, keeps its PR owned, and reaches ready", async () => {
+      h.asideOn = true;
+      seatIdle(RUN);
+      store.setSeatSession({ ...need(store.seatSession(SEAT)), worktree: WT });
+      // This is the supervisor/engine boundary: an exit after report and push stays active and idle.
+      report();
+      emit({ kind: "idle", seatId: SEAT, runId: RUN, resumed: false });
+      await h.engine.reconcileRun(RUN);
+      setPr({ ci: "passing" });
+      await h.engine.reconcileRun(RUN);
+      await vi.waitFor(() => expect(h.asides).toEqual([RUN]));
+      expect(store.run(RUN)?.endedAt).toBeNull();
+      expect(h.ended).toEqual([]);
+      expect(store.seatSession(SEAT)?.runId).toBeNull();
+      expect(loopOf().hold?.worktree).toBe(WT);
+      expect(first().state).toBe("running");
       expect(store.run(RUN)?.endedAt).toBeNull();
       expect(h.ended).toEqual([]);
       reported(first().id, []);

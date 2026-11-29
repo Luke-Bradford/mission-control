@@ -21,7 +21,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, constants as osConstants } from "node:os";
 import { dirname, join } from "node:path";
 import { isObj, type SessionEvent } from "@mc/core";
 import { parseJson, rethrowJson } from "../json.ts";
@@ -68,6 +68,8 @@ export const CMUX_TRUST_STUCK =
   "Claude waited at its folder-trust prompt and the hub could not answer it";
 /** The file in the run's folder the launcher writes Claude's pid to. */
 export const CMUX_PID_FILE = "claude.pid";
+/** The launcher's record of Claude's exit status, before it returns to the seat shell. */
+export const CMUX_EXIT_FILE = "claude.exit";
 /** The launcher script, and FLIGHT's secret environment it sources and removes, in the run's folder. */
 export const CMUX_LAUNCHER_FILE = "launch.zsh";
 export const CMUX_ENV_FILE = "env";
@@ -436,7 +438,8 @@ const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /**
  * The script a workspace runs: the seat's environment (not PATH, which keeps cmux's shim first), then
  * `claude` by name so cmux's shim wraps it with its hooks. A secret environment file is sourced and
- * deleted before the exec.
+ * deleted before Claude runs. The launcher waits for Claude so it can preserve its exit outcome
+ * before the workspace shell resumes.
  */
 export function launcherScript(i: {
   command: string;
@@ -444,8 +447,10 @@ export function launcherScript(i: {
   env: Record<string, string>;
   nodeDir: string;
   envFile: string | null;
-  /** Where the launcher writes its own pid, which the exec makes Claude's: the hub sees Claude quit before its record. */
+  /** Where the launcher writes Claude's pid for the hub to watch. */
   pidFile?: string | null;
+  /** Where the launcher records Claude's status before returning to the seat shell. */
+  exitFile?: string | null;
 }): string {
   const lines = ["#!/bin/zsh"];
   for (const [k, v] of Object.entries(i.env)) {
@@ -461,8 +466,19 @@ export function launcherScript(i: {
     // a start the hub has given up on removes the file first: this launcher then runs no Claude
     lines.push(`. ${quote(i.envFile)} || exit 1`, `rm -f ${quote(i.envFile)}`);
   }
-  if (i.pidFile != null) lines.push(`echo $$ > ${quote(i.pidFile)}`);
-  lines.push(`exec ${[i.command, ...i.args].map(quote).join(" ")}`, "");
+  if (i.pidFile != null) {
+    lines.push(
+      `${[i.command, ...i.args].map(quote).join(" ")} &`,
+      "claude_pid=$!",
+      `echo $claude_pid > ${quote(i.pidFile)}`,
+      "wait $claude_pid",
+      "claude_status=$?",
+    );
+  } else {
+    lines.push(`${[i.command, ...i.args].map(quote).join(" ")}`, "claude_status=$?");
+  }
+  if (i.exitFile != null) lines.push(`echo $claude_status > ${quote(i.exitFile)}`);
+  lines.push("exit $claude_status", "");
   return lines.join("\n");
 }
 
@@ -635,6 +651,7 @@ function createCmuxDriver(
     reason?: string;
     retake?: true;
     code?: number | null;
+    signal?: string | null;
     startFailed?: true;
   }): void {
     if (finished) return;
@@ -646,7 +663,7 @@ function createCmuxDriver(
     emit({
       kind: "exit",
       code: info.code ?? null,
-      signal: null,
+      signal: info.signal ?? null,
       ...(info.reason === undefined ? {} : { reason: info.reason }),
       ...(info.retake ? { retake: true as const } : {}),
       ...(info.startFailed ? { startFailed: true as const } : {}),
@@ -698,11 +715,33 @@ function createCmuxDriver(
         .map((l) => l.trim())
         .filter((l) => l !== "");
     }
+    const outcome = launchExit();
+    const cause =
+      outcome === null
+        ? "exit outcome unavailable"
+        : outcome.signal !== null
+          ? `signal ${outcome.signal}`
+          : outcome.code === 0
+            ? "normal exit"
+            : `exit status ${outcome.code}`;
     log(
-      `${i.name}: Claude exited${i.seatWorkspace === undefined ? "" : " in the seat's workspace"} (${found})${tail.length > 0 ? `; its screen: ${tail.join(" | ")}` : ""}`,
+      `${i.name}: Claude ${cause}${i.seatWorkspace === undefined ? "" : " in the seat's workspace"}; detected because ${found}${tail.length > 0 ? `; its screen: ${tail.join(" | ")}` : ""}`,
     );
     await closeWorkspace();
-    end({ reason });
+    end({ reason, ...(outcome ?? {}) });
+  }
+
+  function launchExit(): { code: number | null; signal: string | null } | null {
+    try {
+      const status = Number.parseInt(readFileSync(join(i.dir, CMUX_EXIT_FILE), "utf8"), 10);
+      if (!Number.isInteger(status) || status < 0) return null;
+      if (status < 128) return { code: status, signal: null };
+      const signal =
+        Object.entries(osConstants.signals).find(([, n]) => n === status - 128)?.[0] ?? null;
+      return { code: null, signal };
+    } catch {
+      return null;
+    }
   }
 
   /** Takes in the complete lines of the source transcript past where it was read. */
@@ -1384,7 +1423,9 @@ export function startCmuxSession(i: CmuxSessionInput): CrewSession {
         writeFileSync(envFile, envFileText(i.privateEnv), { mode: 0o600 });
       }
       const pidFile = join(i.dir, CMUX_PID_FILE);
+      const exitFile = join(i.dir, CMUX_EXIT_FILE);
       rmSync(pidFile, { force: true });
+      rmSync(exitFile, { force: true });
       writeFileSync(
         script,
         launcherScript({
@@ -1394,6 +1435,7 @@ export function startCmuxSession(i: CmuxSessionInput): CrewSession {
           nodeDir: i.nodeDir ?? dirname(process.execPath),
           envFile,
           pidFile,
+          exitFile,
         }),
         { mode: 0o700 },
       );

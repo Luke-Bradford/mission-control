@@ -32,6 +32,7 @@ import {
   CMUX_DIALOG_PERMISSION,
   CMUX_ENDED,
   CMUX_ENV_FILE,
+  CMUX_EXIT_FILE,
   CMUX_LAUNCHER_FILE,
   CMUX_PID_FILE,
   CMUX_QUIT_EARLY,
@@ -105,9 +106,8 @@ describe("launcherScript", () => {
       nodeDir: "/node/bin",
       envFile: null,
     });
-    expect(text).toContain(
-      "exec 'claude' '--settings' '{\"a\":\"it'\\''s\"}' '--session-id' 'abc'",
-    );
+    expect(text).toContain("'claude' '--settings' '{\"a\":\"it'\\''s\"}' '--session-id' 'abc'");
+    expect(text).toContain("claude_status=$?");
     expect(text).toContain(
       `export PATH="\${CMUX_CLAUDE_WRAPPER_SHIM_ROOT:+$CMUX_CLAUDE_WRAPPER_SHIM_ROOT:}"'/node/bin'":$PATH"`,
     );
@@ -141,7 +141,7 @@ describe("launcherScript", () => {
     },
   );
 
-  it("sources an env file and removes it before the exec", () => {
+  it("sources an env file and removes it before Claude runs", () => {
     const text = launcherScript({
       command: "claude",
       args: [],
@@ -153,7 +153,7 @@ describe("launcherScript", () => {
     // a start the hub gave up on has removed the file: the launcher then starts nothing
     expect(text).toContain(". '/run/env' || exit 1");
     expect(text.indexOf("rm -f '/run/env'")).toBeGreaterThan(text.indexOf(". '/run/env'"));
-    expect(text.indexOf("exec ")).toBeGreaterThan(text.indexOf("rm -f"));
+    expect(text.indexOf("'claude'")).toBeGreaterThan(text.indexOf("rm -f"));
     expect(envFileText({ TOKEN: "a'b", "bad name": "x" })).toBe("export TOKEN='a'\\''b'\n");
   });
 });
@@ -244,6 +244,7 @@ interface Harness {
   claudeLines: (...lines: unknown[]) => void;
   sessionId: string;
   saved: unknown[];
+  logs: string[];
 }
 
 function start(overrides: Partial<Parameters<typeof startCmuxSession>[0]> = {}): Harness {
@@ -252,6 +253,7 @@ function start(overrides: Partial<Parameters<typeof startCmuxSession>[0]> = {}):
   // the fake reads the launcher for its session id, so give it the id in the args
   const transcript = join(root, "run.jsonl");
   const saved: unknown[] = [];
+  const logs: string[] = [];
   const session = startCmuxSession({
     cmux: fake({ findWaitMs: 2000 }),
     name: "writer-1 · repo#1",
@@ -265,6 +267,7 @@ function start(overrides: Partial<Parameters<typeof startCmuxSession>[0]> = {}):
     messageDir: join(root, "messages"),
     nodeDir: "/node/bin",
     save: (v) => saved.push(v),
+    log: (message) => logs.push(message),
     pollMs: 20,
     startWaitMs: 3000,
     ...overrides,
@@ -289,6 +292,7 @@ function start(overrides: Partial<Parameters<typeof startCmuxSession>[0]> = {}):
       ),
     sessionId,
     saved,
+    logs,
   };
 }
 
@@ -361,7 +365,7 @@ describe("trustMenu", () => {
     expect(trustMenu(" Quick safety check: Is this a project you trust?\n%")).toBeNull();
   });
 
-  it("the launcher writes its pid, which its exec makes Claude's", () => {
+  it("the launcher writes Claude's pid and waits for its outcome", () => {
     const text = launcherScript({
       command: "claude",
       args: [],
@@ -370,8 +374,8 @@ describe("trustMenu", () => {
       envFile: null,
       pidFile: "/run/claude.pid",
     });
-    expect(text).toContain("echo $$ > '/run/claude.pid'");
-    expect(text.indexOf("exec ")).toBeGreaterThan(text.indexOf("echo $$"));
+    expect(text).toContain("echo $claude_pid > '/run/claude.pid'");
+    expect(text.indexOf("wait $claude_pid")).toBeGreaterThan(text.indexOf("echo $claude_pid"));
   });
 });
 
@@ -388,7 +392,7 @@ describe("startCmuxSession", () => {
     expect(statSync(join(root, "run", "launch.zsh")).mode & 0o777).toBe(0o700);
     expect(statSync(join(root, "run", "env")).mode & 0o777).toBe(0o600);
     expect(readFileSync(join(root, "run", "launch.zsh"), "utf8")).toContain(
-      "exec 'claude' '--session-id'",
+      "'claude' '--session-id'",
     );
     expect(h.session.pid).toBe(ALIVE);
     expect(h.saved).toEqual([
@@ -688,23 +692,49 @@ describe("startCmuxSession", () => {
     h.setLifecycle("idle", ALIVE + 1);
     await wait(() => h.events.some((e) => e.kind === "exit"));
     expect(h.events.find((e) => e.kind === "exit")).toMatchObject({ retake: true });
+    expect(h.logs).toContain(
+      "writer-1 · repo#1: cmux restored Claude under a new process; closing it",
+    );
     expect(state().closed).toHaveLength(1);
     expect(h.saved.at(-1)).toBeNull();
   });
 
   it("ends when the Claude process is gone", async () => {
+    const claude = launched();
     patch((s) => {
-      s.claudePid = ALIVE;
+      s.claudePid = claude;
     });
     const h = start();
     await h.session.ready;
-    h.setLifecycle("idle", 2 ** 22 + 12345);
-    // a pid that is not ours and not alive: cmux's record changed, the process is not there
+    writeFileSync(join(root, "run", CMUX_EXIT_FILE), "0\n");
+    process.kill(claude, "SIGKILL");
     await wait(() => h.events.some((e) => e.kind === "exit"));
-    expect(h.events.find((e) => e.kind === "exit")).toBeDefined();
+    expect(h.events.find((e) => e.kind === "exit")).toMatchObject({ code: 0, signal: null });
+    expect(h.logs).toContain(
+      `writer-1 · repo#1: Claude normal exit; detected because its process ${claude} is gone`,
+    );
     patch((s) => {
       s.sessions = [];
     });
+  });
+
+  it("records a signal that ended Claude, not only the detector", async () => {
+    const claude = launched();
+    patch((s) => {
+      s.claudePid = claude;
+    });
+    const h = start();
+    await h.session.ready;
+    writeFileSync(join(root, "run", CMUX_EXIT_FILE), "137\n");
+    process.kill(claude, "SIGKILL");
+    await wait(() => h.events.some((e) => e.kind === "exit"));
+    expect(h.events.find((e) => e.kind === "exit")).toMatchObject({
+      code: null,
+      signal: "SIGKILL",
+    });
+    expect(h.logs).toContain(
+      `writer-1 · repo#1: Claude signal SIGKILL; detected because its process ${claude} is gone`,
+    );
   });
 
   it("keeps the workspace saved when Claude has exited and cmux will not close it", async () => {
