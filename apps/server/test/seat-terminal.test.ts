@@ -147,6 +147,27 @@ describe("seat terminal", () => {
   );
 
   it.skipIf(process.platform !== "darwin" || seatbeltBlocked)(
+    "writes terminal runner output into a scratch directory under the temporary directory",
+    () => {
+      const scratch = mkdtempSync(join(tmpdir(), "mc-seat-terminal-scratch-"));
+      const output = join(scratch, "output");
+      try {
+        const profile = terminalSandboxProfile({ worktree, scratch, denyRead: [] });
+        expect(() =>
+          execFileSync(
+            "/usr/bin/sandbox-exec",
+            ["-p", profile, "/bin/zsh", "-fc", `echo ok > ${JSON.stringify(output)}`],
+            { stdio: "pipe" },
+          ),
+        ).not.toThrow();
+        expect(existsSync(output)).toBe(true);
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform !== "darwin" || seatbeltBlocked)(
     "runs a terminal runner outside the default hub data directory",
     () => {
       const dataDir = join(homedir(), ".local", "share", "mission-control");
@@ -300,6 +321,16 @@ describe("seat terminal", () => {
     expect(scratch.startsWith(`${dataDir}/`)).toBe(false);
     expect(profile).toContain(`(allow file-write* (subpath "${scratch}"))`);
     expect(profile).toContain(`(deny file-read* (subpath "${dataDir}"))`);
+  });
+
+  it("uses the physical scratch path in the sandbox profile", () => {
+    const realScratch = join(dir, "real-scratch");
+    const scratch = join(dir, "scratch-link");
+    mkdirSync(realScratch);
+    symlinkSync(realScratch, scratch);
+    const profile = terminalSandboxProfile({ worktree, scratch, denyRead: [] });
+    expect(profile).toContain(`(allow file-write* (subpath "${realScratch}"))`);
+    expect(profile).not.toContain(`(allow file-write* (subpath "${scratch}"))`);
   });
 
   it("names only hosts sandbox-exec accepts in its network rules", () => {

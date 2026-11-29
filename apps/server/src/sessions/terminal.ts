@@ -5,10 +5,10 @@
  * go to files the hub reads; the pane stays open for the operator to watch.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   CHECK_BASH_TIMEOUT_MS,
   guardDecision,
@@ -89,6 +89,25 @@ const sandboxPath = (path: string) => {
   return `"${path}"`;
 };
 
+/** Seatbelt matches physical paths, so resolve temporary-directory symlinks before writing rules. */
+const sandboxRealpath = (path: string) => {
+  let existing = resolve(path);
+  const missing: string[] = [];
+  while (!existsSync(existing)) {
+    missing.unshift(basename(existing));
+    const parent = dirname(existing);
+    if (parent === existing) break;
+    existing = parent;
+  }
+  try {
+    return join(realpathSync(existing), ...missing);
+  } catch {
+    // A credential directory may already be unreadable to the hub process. Keep its lexical path
+    // in the deny rule rather than preventing every terminal from starting.
+    return resolve(path);
+  }
+};
+
 /**
  * Seatbelt confines every process the terminal pane starts. Unlike command inspection, this
  * resolves shell expansions, symlinks and interpreter-controlled file access at execution time.
@@ -129,9 +148,9 @@ export function terminalSandboxProfile(input: {
     '(deny process-exec (literal "/usr/bin/open"))',
     '(deny process-exec (literal "/usr/bin/osascript"))',
     "(deny file-write*)",
-    `(allow file-write* (subpath ${sandboxPath(resolve(input.worktree))}))`,
-    `(allow file-write* (subpath ${sandboxPath(resolve(input.scratch))}))`,
-    ...denied.map((path) => `(deny file-read* (subpath ${sandboxPath(resolve(path))}))`),
+    `(allow file-write* (subpath ${sandboxPath(sandboxRealpath(input.worktree))}))`,
+    `(allow file-write* (subpath ${sandboxPath(sandboxRealpath(input.scratch))}))`,
+    ...denied.map((path) => `(deny file-read* (subpath ${sandboxPath(sandboxRealpath(path))}))`),
   ].join("\n");
 }
 
