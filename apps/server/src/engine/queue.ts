@@ -556,11 +556,7 @@ export async function takeNext(deps: TakeDeps, seatId: string, continuing = fals
     deps.log?.(`${seatId}: could not read ${ref} from GitHub: ${takeReason(e)}`);
     return;
   }
-  if (
-    latest === null ||
-    !takeable(latest) ||
-    claimedByOther(latest, deps.login)
-  ) {
+  if (latest === null || !takeable(latest) || claimedByOther(latest, deps.login)) {
     store.untake(seatId, repoId, issue);
     deps.log?.(`${seatId}: ${ref} is no longer Ready and unclaimed on GitHub`);
     return;
