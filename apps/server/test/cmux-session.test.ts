@@ -48,6 +48,7 @@ import {
   isPermissionPrompt,
   launcherScript,
   startCmuxSession,
+  stopSeatClaude,
   trustMenu,
   withKeeperFallback,
 } from "../src/runtime/cmux-session.ts";
@@ -1790,6 +1791,19 @@ describe("with no cmux record of the session", () => {
     expect(state().closed ?? []).not.toContain(seat);
     expect(state().workspaces.map((w: { id: string }) => w.id)).toContain(seat);
     expect(h.saved.at(-1)).toBeNull();
+  });
+
+  it("stopSeatClaude types /exit, then kills a Claude that will not quit", async () => {
+    const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    patch((s) => {
+      s.workspaces = [{ id: seat, ref: "workspace:1", name: "writer-1", cwd: root }];
+    });
+    const c = sleeper();
+    expect(await stopSeatClaude(fake(), seat, c.pid as number, { graceMs: 100 })).toBe(true);
+    expect(gonePid(c.pid as number)).toBe(true);
+    expect(state().sent.map((m) => [m.ws, m.text])).toEqual([[seat, "/exit"]]);
+    // never the hub itself
+    expect(await stopSeatClaude(fake(), seat, process.pid, { graceMs: 100 })).toBe(true);
   });
 
   it("ends when Claude's process ends", async () => {

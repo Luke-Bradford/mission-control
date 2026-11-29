@@ -83,6 +83,49 @@ const PENDING_QUIET_MS = 10_000;
 /** How long a failed start waits for its Claude to stop after SIGTERM, then after SIGKILL. */
 const STOP_WAIT_MS = 3000;
 
+/** How long a Claude in a seat's own workspace has to quit after `/exit` before it is signalled. */
+export const CMUX_EXIT_GRACE_MS = 5000;
+
+/**
+ * Stops a Claude in a seat's own workspace, so the shell is free for the next run: Escape and
+ * `/exit`, then SIGTERM and SIGKILL once the grace is up. True once it is gone, so the shell has its
+ * prompt back. The hub's own pid is never signalled.
+ */
+export async function stopSeatClaude(
+  cmux: Cmux,
+  workspace: string,
+  pid: number | null,
+  opts: { graceMs?: number; log?: (m: string) => void } = {},
+): Promise<boolean> {
+  const log = opts.log ?? (() => {});
+  if (pid === null || pid === process.pid || !pidAlive(pid)) return true;
+  const waitGone = async (ms: number) => {
+    for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(50)) {
+      if (!pidAlive(pid)) return true;
+    }
+    return !pidAlive(pid);
+  };
+  try {
+    await cmux.sendKey(workspace, "escape", true);
+    await cmux.send(workspace, "/exit");
+  } catch (e) {
+    log(`could not type /exit into ${workspace}: ${e instanceof Error ? e.message : e}`);
+  }
+  let stopped = await waitGone(opts.graceMs ?? CMUX_EXIT_GRACE_MS);
+  for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+    if (stopped) break;
+    log(`Claude (pid ${pid}) did not quit at /exit; sending ${signal}`);
+    try {
+      process.kill(pid, signal);
+    } catch {
+      // gone already, or not ours
+    }
+    stopped = await waitGone(STOP_WAIT_MS);
+  }
+  // Claude ran in the foreground of the seat's shell: with it gone, the shell has its prompt back
+  return stopped;
+}
+
 /**
  * Claude's own transcript for a session: `<config>/projects/<folder>/<id>.jsonl`. The folder name is
  * Claude's to choose, so every one is looked in; the session id is unique. Null until Claude writes it.
@@ -474,6 +517,8 @@ export interface CmuxSessionInput {
   pollMs?: number;
   /** Default 60000. */
   startWaitMs?: number;
+  /** How long Claude in the seat's own workspace has to quit at `/exit` (default CMUX_EXIT_GRACE_MS). */
+  exitGraceMs?: number;
 }
 
 interface Core {
@@ -639,6 +684,18 @@ function createCmuxDriver(
 
   /** The Claude process is gone: a per-run workspace is closed (if cmux still has it) and forgotten, then the exit. */
   async function gone(reason: string): Promise<void> {
+    // the seat's shell stays: what Claude printed last says why it quit
+    if (i.seatWorkspace !== undefined && workspace !== "") {
+      const said = await i.cmux.readScreen(workspace, 8).catch(() => "");
+      const tail = said
+        .trim()
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l !== "");
+      log(
+        `${i.name}: Claude exited in the seat's workspace${tail.length > 0 ? `; its screen: ${tail.join(" | ")}` : ""}`,
+      );
+    }
     await closeWorkspace();
     end({ reason });
   }
@@ -1236,7 +1293,16 @@ function createCmuxDriver(
         await pumpingPromise;
         // closed before Claude was up: its launcher may be mid-start, so it is stopped, then its files go.
         // In the seat's own workspace Claude is always stopped: the workspace stays for the next run.
-        if (!readyYet || i.seatWorkspace !== undefined) {
+        if (i.seatWorkspace !== undefined) {
+          // the pid the hub knows (an attach's), else the launcher's: a resume removed its pid file
+          const stopped = await stopSeatClaude(i.cmux, workspace, pid ?? launcherPid(), {
+            ...(i.exitGraceMs === undefined ? {} : { graceMs: i.exitGraceMs }),
+            log: (m) => log(`${i.name}: ${m}`),
+          });
+          if (!stopped)
+            log(`${i.name}: its Claude would not stop; the seat's workspace still runs it`);
+          removeLaunchFiles();
+        } else if (!readyYet) {
           await stopLaunched();
           removeLaunchFiles();
         }
