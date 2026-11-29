@@ -807,7 +807,9 @@ describe("a Claude run in cmux", () => {
     );
     await until(() =>
       expect(log).toHaveBeenCalledWith(
-        expect.stringContaining(`run ${runId}'s CLI exited, as part of its pending account transfer`),
+        expect.stringContaining(
+          `run ${runId}'s CLI exited, as part of its pending account transfer`,
+        ),
       ),
     );
   });
