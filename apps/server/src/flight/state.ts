@@ -79,6 +79,7 @@ import {
   priorityRank,
   questionsWaiting,
   READY_LABEL,
+  REVIEW_CHECK_MISSING_PARK,
   RULING_PARK,
   type Run,
   seatCallSign,
@@ -1850,8 +1851,9 @@ const stoppedSeats = (s: FlightState): string[] =>
     .map((x) => x.id)
     .sort();
 
-/** A park FLIGHT acts on: a CI ruling or a failed review it may settle. */
-const flightParkKind = (kind: string): boolean => kind === RULING_PARK || kind === "review-failed";
+/** A park FLIGHT acts on: a CI ruling, a failed review, or a review-bot check that never came. */
+const flightParkKind = (kind: string): boolean =>
+  kind === RULING_PARK || kind === "review-failed" || kind === REVIEW_CHECK_MISSING_PARK;
 
 /** Something still waits on FLIGHT: a question, an item to brief, a stopped build seat, or a park it may settle. */
 export function pending(s: FlightState & TeamsDigestState): boolean {

@@ -4063,6 +4063,35 @@ export class Store {
     return reviewsStore.review(this.db, id);
   }
 
+  /** Records a withheld external GitHub comment without retaining its sensitive text. */
+  setReviewCommentProblem(
+    id: number,
+    problem: NonNullable<ReviewRow["commentProblem"]>,
+    bodyHash: string,
+  ): void {
+    this.db
+      .prepare(
+        `UPDATE reviews
+         SET comment_problem = ?, comment_notified_at = CASE
+           WHEN comment_body_hash IS NOT ? THEN NULL ELSE comment_notified_at END,
+           comment_body_hash = ?
+         WHERE id = ?`,
+      )
+      .run(problem, bodyHash, bodyHash, id);
+  }
+
+  markReviewCommentNotified(id: number, at: number): void {
+    this.db.prepare("UPDATE reviews SET comment_notified_at = ? WHERE id = ?").run(at, id);
+  }
+
+  clearReviewCommentProblem(id: number): void {
+    this.db
+      .prepare(
+        "UPDATE reviews SET comment_problem = NULL, comment_body_hash = NULL, comment_notified_at = NULL WHERE id = ?",
+      )
+      .run(id);
+  }
+
   /** Moves a queued review to another review seat; true only when it was still queued. */
   moveQueuedReview(id: number, seatId: string, at: number): boolean {
     return reviewsStore.moveQueuedReview(

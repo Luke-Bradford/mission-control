@@ -121,8 +121,9 @@ export interface Cmux {
   close(ws: string): Promise<void>;
   setStatus(ws: string, key: string, value: string): Promise<void>;
   clearStatus(ws: string, key: string): Promise<void>;
-  linkPr(ws: string, url: string): Promise<void>;
-  clearPr(ws: string): Promise<void>;
+  /** `cmux pr` takes the repository from its working directory: `cwd` is the workspace's checkout. */
+  linkPr(ws: string, url: string, cwd: string | null): Promise<void>;
+  clearPr(ws: string, cwd: string | null): Promise<void>;
   notify(ws: string, title: string, body: string): Promise<void>;
   events(
     cursorFile: string,
@@ -144,12 +145,12 @@ interface Ran {
   stderr: string;
 }
 
-function run(file: string, args: string[], timeout = CALL_TIMEOUT_MS): Promise<Ran> {
+function run(file: string, args: string[], timeout = CALL_TIMEOUT_MS, cwd?: string): Promise<Ran> {
   return new Promise((resolve) => {
     execFile(
       file,
       args,
-      { timeout, maxBuffer: 32 * 1024 * 1024, encoding: "utf8" },
+      { timeout, maxBuffer: 32 * 1024 * 1024, encoding: "utf8", cwd },
       (error, stdout, stderr) => {
         const code = error === null ? 0 : typeof error.code === "number" ? error.code : null;
         resolve({ code, stdout, stderr });
@@ -389,7 +390,8 @@ export function createCmux(
 ): Cmux {
   const [file, ...base] = command;
   if (file === undefined) throw new Error("cmux command is empty");
-  const cmux = (args: string[]) => run(file, [...base, ...args]);
+  const cmux = (args: string[], cwd?: string | null) =>
+    run(file, [...base, ...args], CALL_TIMEOUT_MS, cwd ?? undefined);
   const failed = (what: string, r: Ran) =>
     new CmuxError(`cmux ${what} failed: ${(r.stderr || r.stdout).trim().slice(0, 300)}`);
   let agentsAt = 0;
@@ -634,12 +636,12 @@ export function createCmux(
       const r = await cmux(["clear-status", key, "--workspace", ws]);
       if (r.code !== 0) throw failed("clear-status", r);
     },
-    async linkPr(ws, url) {
-      const r = await cmux(["pr", url, "--workspace", ws]);
+    async linkPr(ws, url, cwd) {
+      const r = await cmux(["pr", url, "--workspace", ws], cwd);
       if (r.code !== 0) throw failed("pr", r);
     },
-    async clearPr(ws) {
-      const r = await cmux(["pr", "clear", "--workspace", ws]);
+    async clearPr(ws, cwd) {
+      const r = await cmux(["pr", "clear", "--workspace", ws], cwd);
       if (r.code !== 0) throw failed("pr clear", r);
     },
     async notify(ws, title, body) {

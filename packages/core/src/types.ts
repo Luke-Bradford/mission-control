@@ -327,6 +327,11 @@ export interface RunLoop {
    */
   uat?: { sha: string; from: LoopPhase; accepted: boolean } | null;
   /**
+   * When the engine first saw CI results on `sha` while waiting for the repo's review bot: the age
+   * of CI made only of commit statuses, which carry no times. A new head starts it again.
+   */
+  ciSeen?: { sha: string; at: number } | null;
+  /**
    * A hold on the run's merge by FLIGHT or the controller (CAPCOM): the engine does not merge
    * while it stands. `from` is the phase the run left when it parked on the hold.
    */
