@@ -27,6 +27,7 @@ import {
 } from "@mc/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  adminDirOf,
   CheckoutError,
   COMMIT_ADD_PATHSPEC,
   existingCheckout,
@@ -39,6 +40,7 @@ import {
   installEnv,
   MC_FALLBACK_EMAIL,
   MC_MERGE_AUTHOR,
+  ORPHANED_WORKTREES_DIR,
   prepareCheckout,
   prepareDetachedCheckout,
   preparePlanCheckout,
@@ -891,6 +893,31 @@ describe("prepareCheckout", () => {
     // a worktree of another branch at that path
     git(clone, "worktree", "add", "-q", "-b", "other", wtPath());
     expect((await fail(prepareCheckout(input()))).code).toBe("path");
+  });
+
+  it("sets aside a leftover folder whose worktree git pruned, and starts afresh", async () => {
+    const first = await prepareCheckout(input());
+    writeFileSync(join(first.path, "left.txt"), "keep\n");
+    const admin = await adminDirOf(join(clone, ".git"), first.path);
+    if (admin === null) throw new Error("no admin dir");
+    rmSync(admin, { recursive: true });
+    git(clone, "worktree", "prune");
+
+    const again = await prepareCheckout(input());
+    expect(again).toMatchObject({ path: wtPath(), branch: BRANCH, created: true });
+    expect(existsSync(join(wtPath(), "left.txt"))).toBe(false);
+    // the seat's files are kept, out of the worktrees root
+    const aside = join(clone, ".git", ORPHANED_WORKTREES_DIR);
+    const [kept] = readdirSync(aside);
+    expect(kept).toMatch(/^guido-42-\d+$/);
+    expect(readFileSync(join(aside, kept ?? "", "left.txt"), "utf8")).toBe("keep\n");
+  });
+
+  it("refuses a folder whose .git points outside this clone's worktrees", async () => {
+    mkdirSync(wtPath(), { recursive: true });
+    writeFileSync(join(wtPath(), ".git"), `gitdir: ${join(dir, "elsewhere", ".git")}\n`);
+    expect((await fail(prepareCheckout(input()))).code).toBe("path");
+    expect(existsSync(join(wtPath(), ".git"))).toBe(true);
   });
 
   it("refuses a dirty, missing or non-top-level checkout", async () => {

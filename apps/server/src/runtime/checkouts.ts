@@ -8,7 +8,7 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import {
@@ -508,6 +508,40 @@ async function removePending(
   await rm(path, { recursive: true, force: true });
   for (const admin of admins) await rm(admin, { recursive: true, force: true });
   await inClone(["worktree", "prune"]);
+}
+
+/** Where, in a session clone's git dir, a leftover folder whose worktree git pruned is set aside. */
+export const ORPHANED_WORKTREES_DIR = "mc-orphaned-worktrees";
+
+/**
+ * A folder at a run's worktree path whose `.git` names an admin dir in this clone that is gone (git
+ * pruned the worktree; the folder stayed): it is no checkout, and would block the next run there.
+ * It moves to the clone's ORPHANED_WORKTREES_DIR with its files kept. Anything else stays put.
+ */
+async function setAsideOrphan(common: string, path: string, root: string): Promise<void> {
+  const rootPath = realish(root);
+  const parent = realish(dirname(path));
+  const expectedParent =
+    resolve(dirname(path)) === resolve(root) ? rootPath : join(rootPath, basename(dirname(path)));
+  if (parent !== expectedParent) return;
+  const disk = await lstat(path).catch(() => null);
+  if (disk === null || !disk.isDirectory()) return;
+  const dotGit = join(path, ".git");
+  const pointer = await lstat(dotGit).catch(() => null);
+  if (pointer === null || !pointer.isFile()) return;
+  const text = (await readFile(dotGit, "utf8")).trim();
+  if (!text.startsWith("gitdir: ")) return;
+  const admin = resolve(path, text.slice("gitdir: ".length));
+  if (dirname(admin) !== join(common, "worktrees") || (await succeeds(lstat(admin)))) return;
+  if ((await adminDirOf(common, path)) !== null) return;
+  const aside = join(common, ORPHANED_WORKTREES_DIR);
+  await mkdir(aside, { recursive: true });
+  await rename(path, join(aside, `${basename(path)}-${Date.now()}`)).catch((e) => {
+    throw new CheckoutError("path", "could not set aside a leftover folder at the worktree path", {
+      cause: e,
+      detail: path,
+    });
+  });
 }
 
 /**
@@ -1766,6 +1800,8 @@ export async function prepareCheckout(
       throw cannotAdd(e);
     });
   }
+  // a folder left after git pruned its worktree is no checkout: set it aside, then add afresh
+  if (path === own) await setAsideOrphan(common, path, i.worktreesRoot);
   if (await succeeds(lstat(path))) {
     const gitDir = await adminDirOf(common, path);
     const head = gitDir
