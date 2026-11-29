@@ -522,7 +522,10 @@ describe("seat terminal", () => {
       },
     );
     cmux.sendPane.mockRejectedValueOnce(new Error("cmux pane not ready"));
-    const t = terminal(cmux, { sandboxProfile: () => "(version 1)" });
+    const t = terminal(cmux, {
+      sandboxProfile: () => "(version 1)",
+      paneShell: (profile) => `sandbox -f '${profile}'`,
+    });
 
     await expect(
       t.run({ seatId: SEAT, runId: RUN, worktree, command: "echo back", timeoutMs: 5_000 }),
