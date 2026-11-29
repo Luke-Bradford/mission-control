@@ -1406,8 +1406,12 @@ export function withKeeperFallback(
   });
   return {
     send(text) {
-      current.send(text);
-      if (current === first && !up) early.push(text);
+      const typed = current.send(text);
+      // the caller learns when the prompt took the line: delivered only then
+      if (current !== first || up) return typed;
+      early.push(text);
+      // a start that failed hands its early lines to the keeper, which takes them as it starts
+      return typed?.then((ok) => ok || current !== first);
     },
     control: (subtype, opts) => current.control(subtype, opts),
     close() {

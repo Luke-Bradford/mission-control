@@ -1881,6 +1881,39 @@ describe("withKeeperFallback", () => {
     expect(events).toMatchObject([{ kind: "exit", reason: CMUX_ENDED }]);
   });
 
+  it("says when cmux's prompt took a line, and an early line the keeper took counts as taken (#2342)", async () => {
+    const cmux = handSession();
+    const taken: ((ok: boolean) => void)[] = [];
+    cmux.session.send = (t) => {
+      cmux.sent.push(t);
+      return new Promise<boolean>((r) => taken.push(r));
+    };
+    const s = withKeeperFallback(cmux.session, () => handSession().session);
+    const early = s.send("the brief");
+    expect(early).toBeInstanceOf(Promise);
+    cmux.emit({
+      kind: "exit",
+      code: null,
+      signal: null,
+      reason: CMUX_START_FAILED,
+      startFailed: true,
+    });
+    taken[0]?.(false); // the failed start drops its queue
+    expect(await early).toBe(true);
+
+    const up = handSession();
+    up.session.send = (t) => {
+      up.sent.push(t);
+      return new Promise<boolean>((r) => taken.push(r));
+    };
+    const s2 = withKeeperFallback(up.session, () => handSession().session);
+    up.up();
+    await s2.ready;
+    const line = s2.send("next");
+    taken[1]?.(false);
+    expect(await line).toBe(false);
+  });
+
   it("a keeper that will not start ends the run with both reasons", async () => {
     const cmux = handSession();
     const s = withKeeperFallback(cmux.session, () => {
