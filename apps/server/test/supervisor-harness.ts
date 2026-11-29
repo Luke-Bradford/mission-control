@@ -509,11 +509,9 @@ const until = (fn: () => unknown) => vi.waitFor(fn, { timeout: 5000, interval: 1
  * the 15 s test timeout so a real cleanup failure reports here.
  */
 const CLEANUP_WAIT_MS = 8000;
-const untilGone = (path: string) =>
-  vi.waitFor(() => expect(existsSync(path)).toBe(false), {
-    timeout: CLEANUP_WAIT_MS,
-    interval: 25,
-  });
+/** `timeout` longer than CLEANUP_WAIT_MS only in a describe whose own test timeout allows it. */
+const untilGone = (path: string, timeout = CLEANUP_WAIT_MS) =>
+  vi.waitFor(() => expect(existsSync(path)).toBe(false), { timeout, interval: 25 });
 
 async function refusal(p: Promise<unknown> | (() => unknown)): Promise<SupervisorError> {
   try {
@@ -538,6 +536,11 @@ afterAll(async () => {
   }
 });
 
+/**
+ * Each test's setup runs six git processes in turn. Under CI load they took past vitest's 10 s hook
+ * default (#2302), so the setup has a timeout of its own; the tests keep theirs.
+ */
+const SETUP_TIMEOUT_MS = 30_000;
 beforeEach(() => {
   prep.failRemove = false;
   prep.resumeGate = null;
@@ -576,7 +579,7 @@ beforeEach(() => {
     [7, 42, 43, 44].map((n) => boardCard(n)),
   );
   bus = new ChangeBus();
-});
+}, SETUP_TIMEOUT_MS);
 
 /**
  * Ends every keeper (and its CLI) left in the crew folder, and removes their folders: what a reboot

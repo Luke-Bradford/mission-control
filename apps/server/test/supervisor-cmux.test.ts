@@ -9,7 +9,6 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -19,6 +18,7 @@ import { agentViews } from "../src/hud/hud.ts";
 import { cmuxSeatWorkspaceKey } from "../src/runtime/cmux-seat-workspaces.ts";
 import { cmuxKeeperKey, cmuxSourceKey, cmuxWorkspaceKey } from "../src/runtime/cmux-session.ts";
 import { crewKeeperDir } from "../src/store/crew-paths.ts";
+import { patchCmuxState } from "./fake-cmux-lock.ts";
 import { blockedHere, skipTestsIf } from "./sandbox-gaps.ts";
 import {
   BRANCH,
@@ -57,13 +57,7 @@ const fakeCmux = (over: Record<string, unknown> = {}) =>
     JSON.stringify({ autoClaude: true, transcriptDir: dir, claudePid: process.pid, ...over }),
   );
 const cmuxState = (): FakeCmux => JSON.parse(readFileSync(stateFile(), "utf8"));
-const patch = (fn: (s: FakeCmux) => void) => {
-  const s = cmuxState();
-  fn(s);
-  // whole, then renamed: the fake never reads it half written
-  writeFileSync(`${stateFile()}.t`, JSON.stringify(s));
-  renameSync(`${stateFile()}.t`, stateFile());
-};
+const patch = (fn: (s: FakeCmux) => void) => patchCmuxState(stateFile(), fn);
 const lifecycle = (l: string) =>
   patch((s) => {
     for (const r of s.sessions) r.lifecycle = l;
@@ -570,7 +564,8 @@ describe("a Claude run in cmux", () => {
     expect(seatWs()).toBe(ws);
     expect(cmuxState().workspaces).toHaveLength(GROUP_WORKSPACES);
     expect(cmuxState().sameName ?? []).toEqual([]);
-  }, 30_000);
+    // ten keeper runs: 12 s on an idle Mac, past 20 s under load (#2302)
+  }, 60_000);
 
   it.each([
     ["refuses the hub", { denied: true }],

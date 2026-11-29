@@ -4134,8 +4134,9 @@ import(${JSON.stringify(fixture)});
     expect(existsSync(join(crewCodexDir(dbPath, runId), CODEX_OUTBOX_FILE))).toBe(false);
     expect(recorded().some((m) => m.method === "turn/start")).toBe(false);
     expect(log).toHaveBeenCalledWith(expect.stringContaining("did not confirm the seat floor"));
-    // Keeper cleanup can finish after the refusal is recorded on a loaded runner.
-    await untilGone(crewKeeperDir(dbPath, runId));
+    // Keeper cleanup can finish after the refusal is recorded on a loaded runner: on CI it ran past
+    // the harness's 8 s (#2302), so wait as long as the Codex handshakes do.
+    await untilGone(crewKeeperDir(dbPath, runId), 20_000);
   });
 
   it.each(["codex-cli 0.153.9", "unreadable"])(

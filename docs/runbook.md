@@ -2966,6 +2966,24 @@ Set `TEST_NAME_PATTERN` for a particular test. Local results are written to
 `.mc-tmp/repeat-tests/`; copy any evidence you want to retain before the next invocation.
 A dirty checkout's result is not proof of an unchanged commit.
 
+The script always passes `--maxWorkers=1`. With `CI=1` set, each run's log still prints
+`vitest: N CPUs, maxWorkers 2`: that line is the config's CI cap, not the run's worker count.
+A worker cap alone does not reproduce CI load either: Vitest spreads work across files, so a
+one-file run uses one worker whatever the cap. To run tests under load, give Vitest several files
+at once and filter to the cases you are checking:
+
+```sh
+for i in $(seq 20); do
+  CI=1 pnpm -s exec vitest run apps/server/test/supervisor-cmux.test.ts \
+    apps/server/test/cmux-session.test.ts apps/server/test/supervisor-start.test.ts \
+    --maxWorkers=2 --reporter=json --outputFile=.mc-tmp/loaded/run-$i.json \
+    --testNamePattern="retries closing a workspace|looks again on every waiting poll" || break
+done
+```
+
+Process tests (those gated by `blockedHere("crew-run")`) are skipped inside a seat's sandbox; a
+seat runs them through `mc terminal_run`.
+
 ## Affected tests before a crew push
 
 This repo requires `pnpm -s lint` and `pnpm -s typecheck` before `mc push`; CI runs the tests. The existing hub check recorder counts
