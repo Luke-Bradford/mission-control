@@ -742,12 +742,19 @@ describe("a message to a cmux seat (#2342)", () => {
       s.busy = true;
     });
     const id = stored("Run terminal_run again.");
-    const outcome = await sup.message("guido-1", "Run terminal_run again.", {
+    const outcome = sup.message("guido-1", "Run terminal_run again.", {
       interrupt: false,
       questions: "none",
       commsIds: [id],
     });
-    expect(outcome).toBe("queued");
+    // Wait for the fake cmux to reject this line before freeing the prompt.  A fixed delay can
+    // free it before a loaded CI worker has started the fake command, masking the queued state.
+    await until(() =>
+      expect(
+        cmuxState().calls.some((call) => call[0] === "send" && call.at(-1) === "Run terminal_run again."),
+      ).toBe(true),
+    );
+    expect(await outcome).toBe("queued");
     expect(cmuxState().sent).toHaveLength(1);
     expect(deliveredAt(id)).toBeNull();
     // the prompt frees: the line is typed, and only then is the message delivered
