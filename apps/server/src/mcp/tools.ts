@@ -276,6 +276,7 @@ import {
   COMMIT_ADD_PATHSPEC,
   CREW_GIT_SLOW_MS,
   gitIdentity,
+  nextStageBranch,
   readBaseEntry,
 } from "../runtime/checkouts.ts";
 import { crewGit, overflowed, timedOut } from "../runtime/git.ts";
@@ -924,7 +925,8 @@ export async function pushRun(deps: McToolsDeps, runId: string): Promise<Result>
     // an aside run is off its seat; its branch is still the clone's to push
     const run = liveRunOf(store, runId) ?? asideRunOf(store, runId);
     if (run === null || run.branch === null) return ENDED;
-    const branch = run.branch;
+    // let: a run started on a branch whose PR has merged moves to the next stage (moveOffMerged)
+    let branch = run.branch;
     try {
       const common = await realpath(join(session.checkout, ".git"));
       const g = (a: string[], o: { maxBuffer?: number } = {}) =>
@@ -978,6 +980,33 @@ export async function pushRun(deps: McToolsDeps, runId: string): Promise<Result>
     }
 
     /**
+     * Renames the run's branch to the first stage no branch, origin's or a merged PR's, has used.
+     * `git branch -m` moves the seat's worktree with it, uncommitted files and all.
+     */
+    async function moveOffMerged(
+      run: Run,
+      g: (a: string[], o?: { maxBuffer?: number }) => Promise<string>,
+    ): Promise<Run> {
+      const from = branch;
+      const issue = issueOf(run);
+      const prefix = `refs/heads/feature/${issue}`;
+      const listed = [
+        await g(["for-each-ref", "--format=%(refname)", prefix, `${prefix}-*`]),
+        await g(["ls-remote", "--heads", "origin", `feature/${issue}`, `feature/${issue}-*`]),
+      ].join("\n");
+      const taken = new Set([
+        ...(listed.match(/refs\/heads\/\S+/g) ?? []).map((ref) => ref.slice("refs/heads/".length)),
+        ...store.mergedPullRequestBranches(run.repoId),
+      ]);
+      const to = nextStageBranch(from, taken);
+      await g(["branch", "-m", "--", from, to]);
+      store.moveRunBranch(run.id, from, to);
+      branch = to;
+      deps.log?.(`mc push: ${run.id} moved from merged ${from} to ${to}`);
+      return { ...run, branch: to };
+    }
+
+    /**
      * The run's PR (the one its loop records) when it has merged or closed; "unreadable" when gh
      * cannot say. A run with no PR yet has none to check.
      */
@@ -991,8 +1020,12 @@ export async function pushRun(deps: McToolsDeps, runId: string): Promise<Result>
         // no PR of this run yet: a branch whose last PR merged (a new run reusing it) stays closed
         const onBranch = deps.store.pullRequests(run.repoId).filter((p) => p.branch === branch);
         const newest = onBranch.sort((a, b) => b.number - a.number)[0];
-        return newest?.state === "merged" && !onBranch.some((p) => p.state === "open")
-          ? { number: newest.number, word: "merged" }
+        if (newest?.state === "merged" && !onBranch.some((p) => p.state === "open"))
+          return { number: newest.number, word: "merged" };
+        // the engine merged it and the poll has not yet turned the cached PR from open to merged,
+        // or the cache has dropped the PR and only its history is left (the move never names it)
+        return deps.store.mergedPullRequestBranches(run.repoId).includes(branch)
+          ? { number: newest?.number ?? 0, word: "merged" }
           : null;
       }
       const viewed = await deps.gh(
@@ -1098,6 +1131,10 @@ export async function pushRun(deps: McToolsDeps, runId: string): Promise<Result>
       // push would bring it back
       const done = await donePr(run);
       if (done === "unreadable") return { text: MC_PUSH_FAILED, isError: true };
+      // a run with no PR yet that started on a branch an earlier slice merged: its work is new, so
+      // it goes on to the next stage branch instead of parking
+      if (done !== null && done.word === "merged" && (run.loop?.prNumber ?? null) === null)
+        return steps(await moveOffMerged(run, g), g);
       if (done !== null)
         return { text: pushPrDoneText(branch, done.number, done.word), isError: true };
 
