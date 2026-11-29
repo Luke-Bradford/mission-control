@@ -454,18 +454,21 @@ describe("seat terminal", () => {
     expect(cmux.closePane).not.toHaveBeenCalled();
   });
 
-  it("starts a sandboxed pane from a profile file", async () => {
-    const cmux = paneCmux();
-    const t = terminal(cmux, { sandboxProfile: () => "(version 1)" });
-    await expect(
-      t.run({ seatId: SEAT, runId: RUN, worktree, command: "echo ok", timeoutMs: 5_000 }),
-    ).resolves.toMatchObject({ output: "ok\n", exitCode: 0 });
-    expect(cmux.newPane).toHaveBeenCalledWith(
-      "ws-eb",
-      worktree,
-      expect.stringMatching(/(?=.* -f )(?=.*\.sb)(?!.* -p )(?!.*-f\s+[^ ]+\s+exec\s)/),
-    );
-  });
+  it.skipIf(!existsSync("/usr/bin/sandbox-exec"))(
+    "starts a sandboxed pane from a profile file",
+    async () => {
+      const cmux = paneCmux();
+      const t = terminal(cmux, { sandboxProfile: () => "(version 1)" });
+      await expect(
+        t.run({ seatId: SEAT, runId: RUN, worktree, command: "echo ok", timeoutMs: 5_000 }),
+      ).resolves.toMatchObject({ output: "ok\n", exitCode: 0 });
+      expect(cmux.newPane).toHaveBeenCalledWith(
+        "ws-eb",
+        worktree,
+        expect.stringMatching(/(?=.* -f )(?=.*\.sb)(?!.* -p )(?!.*-f\s+[^ ]+\s+exec\s)/),
+      );
+    },
+  );
 
   it("replaces a seat's pane when its active worktree changes", async () => {
     const nextWorktree = join(dir, "next-worktree");
