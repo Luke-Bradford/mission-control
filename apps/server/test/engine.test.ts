@@ -9590,6 +9590,61 @@ describe("the engine runs reviews", () => {
       await vi.waitFor(() => expect(sentKeys()).toContain(messageLineKey(RUN, need(waiting).id)));
     });
 
+    it("an ordinary message from another seat about its ticket starts a run freed at CI", async () => {
+      await inCi();
+      clock += MIN;
+      store.addComms({
+        at: clock,
+        from: "retro-cx",
+        to: SEAT,
+        ticket: `${REPO}#7`,
+        ref: null,
+        text: "Findings are in.",
+        label: "none",
+        mentions: [],
+      });
+      clock += MIN;
+      await h.engine.reconcileRun(RUN);
+      expect(h.wakes).toEqual([RUN]);
+    });
+
+    it("a ticketless message sent to the run starts it; one sent to another run does not", async () => {
+      await inCi();
+      store.upsertRun(
+        run({ id: "guido-1:other", startedAt: START - MIN, seq: 0, ticket: `${REPO}#6` }),
+      );
+      expect(store.run("guido-1:other")).not.toBeNull();
+      clock += MIN;
+      store.addComms({
+        at: clock,
+        from: "flight-1",
+        to: SEAT,
+        ticket: null,
+        ref: null,
+        text: "Not for this run.",
+        label: "none",
+        mentions: [],
+        targetRunId: "guido-1:other",
+      });
+      clock += MIN;
+      await h.engine.reconcileRun(RUN);
+      expect(h.wakes).toEqual([]);
+      store.addComms({
+        at: clock,
+        from: "flight-1",
+        to: SEAT,
+        ticket: null,
+        ref: null,
+        text: "Check the hung step.",
+        label: "none",
+        mentions: [],
+        targetRunId: RUN,
+      });
+      clock += MIN;
+      await h.engine.reconcileRun(RUN);
+      expect(h.wakes).toEqual([RUN]);
+    });
+
     it("freed in CI: the seat takes its next ticket", async () => {
       await inCi();
       expect(h.asides).toEqual([RUN]);

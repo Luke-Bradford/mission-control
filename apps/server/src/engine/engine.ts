@@ -38,8 +38,6 @@ import {
   CI_RELAY_RECOVER_MS,
   CI_RERUN_FAILED_EVENT_PREFIX,
   CI_RERUN_FAILED_TEXT,
-  COMMS_CAPCOM,
-  COMMS_CONTROLLER,
   COMMS_MC,
   CONTROLLER_CHECK_PARK,
   CONTROLLER_CHECK_USE_ROUTE,
@@ -1184,23 +1182,18 @@ export function createEngine(deps: EngineDeps): Engine {
 
   /**
    * The oldest message a run waiting in ci or review has not read, which no live turn may take to it:
-   * to its seat or tagging it, about its ticket, and one that wakes a seat (labelled, or the
-   * operator's own); null when none waits.
+   * to its seat or tagging it, from anyone but the hub or the seat itself, and either sent to this
+   * run or, sent to no run, about its ticket; null when none waits. Any label wakes it.
    */
   function waitingMessage(run: Run): string | null {
-    if (run.ticket === null) return null;
-    const found = store
-      .commsInboxRun(run.agentId, run.id)
-      .find(
-        (m) =>
-          m.ticket === run.ticket &&
-          m.from !== run.agentId &&
-          (m.to === run.agentId || m.mentions.includes(run.agentId)) &&
-          ((m.label !== null && m.label !== "none") ||
-            m.from === COMMS_CAPCOM ||
-            m.from === COMMS_CONTROLLER) &&
-          !store.commsInboxRead(run.agentId, m.id),
-      );
+    const found = store.commsInboxRun(run.agentId, run.id).find((m) => {
+      if (m.from === run.agentId || m.from === COMMS_MC || m.senderKind === "hub") return false;
+      if (m.to !== run.agentId && !m.mentions.includes(run.agentId)) return false;
+      if (store.commsInboxRead(run.agentId, m.id)) return false;
+      const target = store.commsRun(m.id, false);
+      if (target !== null) return target.id === run.id;
+      return run.ticket !== null && m.ticket === run.ticket;
+    });
     return found?.id ?? null;
   }
 

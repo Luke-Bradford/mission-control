@@ -271,13 +271,13 @@ describe("Store", () => {
       url: "u",
       branch: `b${number}`,
       ticket: null,
-      state: "merged" as const,
+      state: "merged" as "merged" | "open",
       isDraft: false,
       review: null,
       ci: "passing" as const,
       createdAt: 1,
       updatedAt: 1,
-      mergedAt: number,
+      mergedAt: number as number | null,
       headSha: `sha${number}`,
       mergeCommitSha: null,
       mergeable: null,
@@ -300,6 +300,20 @@ describe("Store", () => {
       1,
     );
     expect(store.ciRunMedianMs("r")).toBe(30 * min);
+    // more than a page of newer PRs with no usable run does not hide 20 older timed passing runs,
+    // and an open PR's passing run counts
+    const fresh: ReturnType<typeof pr>[] = [];
+    for (let n = 100; n < 120; n++) fresh.push(pr(n, [check("lint", 0, 60)]));
+    fresh.push({
+      ...pr(120, [check("lint", 0, 60)]),
+      state: "open",
+      mergedAt: null,
+      updatedAt: 120,
+    });
+    for (let n = 200; n < 250; n++)
+      fresh.push(pr(n, [check("lint", 0, 900, { startedAt: undefined })]));
+    store.upsertPullRequests("r", fresh, 1);
+    expect(store.ciRunMedianMs("r")).toBe(60 * min);
   });
 
   it("reads a branch's newest PR as a number and a state only", () => {

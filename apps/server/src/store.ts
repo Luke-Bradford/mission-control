@@ -341,7 +341,7 @@ const _toTokenCall = (r: Row): TokenCall => ({
 const CI_P90_PRS = 40;
 /** A job needs this many timed runs before its p90 stands in for the fixed limit. */
 const CI_P90_MIN_SAMPLES = 5;
-/** How many of a repo's latest merged PRs with passing, timed CI feed its median CI time. */
+/** How many of a repo's latest PRs with passing, timed CI feed its median CI time. */
 const CI_MEDIAN_RUNS = 20;
 
 const CLOSED_ASKS_RECONCILED_SETTING = "comms.closed-asks-reconciled";
@@ -3054,22 +3054,27 @@ export class Store {
   }
 
   /**
-   * The median time (ms) of the repo's last CI_MEDIAN_RUNS passing CI runs: on each merged PR, from
-   * its first check run's start to its last one's end. Null when none kept check timings.
+   * The median time (ms) of the repo's last CI_MEDIAN_RUNS passing CI runs: on each PR, open, closed
+   * or merged, newest first, from its first check run's start to its last one's end. PRs without a
+   * passing, timed run are passed over, however many. Null when none kept check timings.
    */
   ciRunMedianMs(repoId: RepoId): number | null {
-    const rows = this.statement(
-      "SELECT checks FROM pull_requests WHERE repo_id = ? AND state = 'merged' ORDER BY merged_at DESC LIMIT ?",
-    ).all(repoId, CI_P90_PRS) as Row[];
+    const page = this.statement(
+      "SELECT checks FROM pull_requests WHERE repo_id = ? ORDER BY COALESCE(merged_at, updated_at) DESC, number DESC LIMIT ? OFFSET ?",
+    );
     const spans: number[] = [];
-    for (const r of rows) {
-      const runs = parseJson<PrCheck[]>(r.checks, []).filter((c) => c.kind === "check");
-      if (runs.length === 0 || runs.some((c) => c.state !== "passing")) continue;
-      if (runs.some((c) => c.startedAt === undefined || c.completedAt === undefined)) continue;
-      const start = Math.min(...runs.map((c) => c.startedAt as number));
-      const end = Math.max(...runs.map((c) => c.completedAt as number));
-      if (end > start) spans.push(end - start);
-      if (spans.length === CI_MEDIAN_RUNS) break;
+    for (let offset = 0; spans.length < CI_MEDIAN_RUNS; offset += CI_P90_PRS) {
+      const rows = page.all(repoId, CI_P90_PRS, offset) as Row[];
+      for (const r of rows) {
+        const runs = parseJson<PrCheck[]>(r.checks, []).filter((c) => c.kind === "check");
+        if (runs.length === 0 || runs.some((c) => c.state !== "passing")) continue;
+        if (runs.some((c) => c.startedAt === undefined || c.completedAt === undefined)) continue;
+        const start = Math.min(...runs.map((c) => c.startedAt as number));
+        const end = Math.max(...runs.map((c) => c.completedAt as number));
+        if (end > start) spans.push(end - start);
+        if (spans.length === CI_MEDIAN_RUNS) break;
+      }
+      if (rows.length < CI_P90_PRS) break;
     }
     if (spans.length === 0) return null;
     spans.sort((a, b) => a - b);

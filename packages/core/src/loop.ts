@@ -965,7 +965,8 @@ const minutes = (ms: number): number => Math.round(ms / 60_000);
 
 /**
  * The pushed head whose CI has stayed pending past the repo's limit, with what is still running;
- * null when there is none. The wait counts from the push, an un-park or a re-run, the latest.
+ * null when there is none. The wait counts from when CI on the head was first seen pending, an
+ * un-park or a re-run, the latest.
  */
 function ciStuck(
   s: LoopSnapshot,
@@ -980,11 +981,12 @@ function ciStuck(
     pr.state !== "open" ||
     pr.ci !== "pending" ||
     pr.headSha !== pushed.sha ||
-    s.headCommit !== pushed.sha
+    s.headCommit !== pushed.sha ||
+    loop.ciPending?.sha !== pushed.sha
   )
     return null;
   const since = Math.max(
-    pushed.at,
+    loop.ciPending.at,
     loop.unparkedAt ?? 0,
     loop.rerun?.sha === pushed.sha ? loop.rerun.at : 0,
   );
@@ -2192,11 +2194,27 @@ function watchHead(s: LoopSnapshot): LoopSnapshot {
   return { ...s, loop: { ...s.loop, headSeenSha: sha, headSeenAt: at } };
 }
 
+/**
+ * Notes when CI on the pushed head was first seen pending, the stuck-CI clock's start. A finished
+ * CI or a moved push drops it; a poll that sees no PR or no CI keeps it.
+ */
+function watchPending(s: LoopSnapshot): LoopSnapshot {
+  const sha = s.pushed?.sha ?? null;
+  const prev = s.loop.ciPending ?? null;
+  const onHead = sha !== null && s.pr !== null && s.pr.headSha === sha;
+  let next = prev !== null && prev.sha === sha ? prev : null;
+  if (onHead && s.pr?.ci === "pending") next ??= { sha, at: s.now };
+  else if (onHead && (s.pr?.ci === "passing" || s.pr?.ci === "failing")) next = null;
+  if (next === prev) return s;
+  return { ...s, loop: { ...s.loop, ciPending: next } };
+}
+
 export function reconcile(input: LoopSnapshot): { loop: RunLoop; actions: LoopAction[] } {
-  const s = watchHead(input);
+  const s = watchPending(watchHead(input));
   const step = stateStep(s);
   // a fresh loop sharing nothing with the input: the engine changes it after running the actions
-  const { hold, touches, gate, merging, mainMerge, carry, rerun, rulingRerun } = step.loop;
+  const { hold, touches, gate, merging, mainMerge, carry, rerun, rulingRerun, ciPending } =
+    step.loop;
   const loop: RunLoop = {
     ...step.loop,
     hold: hold ? { ...hold } : null,
@@ -2205,6 +2223,7 @@ export function reconcile(input: LoopSnapshot): { loop: RunLoop; actions: LoopAc
     ...(merging ? { merging: { ...merging, done: [...merging.done] } } : {}),
     ...(mainMerge ? { mainMerge: { ...mainMerge, files: [...mainMerge.files] } } : {}),
     ...(carry ? { carry: { ...carry } } : {}),
+    ...(ciPending ? { ciPending: { ...ciPending } } : {}),
     ...(rerun ? { rerun: { ...rerun, runs: rerun.runs.map((r) => ({ ...r })) } } : {}),
     ...(rulingRerun
       ? { rulingRerun: { ...rulingRerun, runs: rulingRerun.runs.map((r) => ({ ...r })) } }

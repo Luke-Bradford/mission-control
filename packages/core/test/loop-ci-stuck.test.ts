@@ -19,7 +19,10 @@ const MIN = 60_000;
 const NOW = 1000 * MIN;
 const WT = "/w/r1";
 
-/** In ci on its seat, idle: pushed `pushedAgo` ago, PR 12 open on the sha with `build` pending. */
+/**
+ * In ci on its seat, idle: pushed `pushedAgo` ago, PR 12 open on the sha with `build` pending,
+ * and pending since the push.
+ */
 function inCi(pushedAgo: number, over: Partial<LoopSnapshot> = {}, loop: Partial<RunLoop> = {}) {
   const s: LoopSnapshot = {
     runId: "r1",
@@ -30,6 +33,7 @@ function inCi(pushedAgo: number, over: Partial<LoopSnapshot> = {}, loop: Partial
       reportedEvidenceId: 1,
       pushStartedAt: NOW - pushedAgo,
       cardFor: "ci:0",
+      ciPending: { sha: SHA, at: NOW - pushedAgo },
       ...loop,
     },
     ticket: { ref: REF, title: "T", issue: 7 },
@@ -125,6 +129,35 @@ describe("CI pending past the repo's limit", () => {
     });
     expect(stuckLines(later.actions)).toEqual([]);
     expect(later.actions.filter((x) => x.kind === "clear-note")).toEqual([]);
+  });
+
+  it("counts from when CI was first seen pending, not from the push", () => {
+    // pushed an hour ago, but CI shows up pending only now (PR or checks were slow to start)
+    const first = reconcile(inCi(60 * MIN, {}, { ciPending: null }));
+    expect(stuckLines(first.actions)).toEqual([]);
+    expect(first.loop.ciPending).toEqual({ sha: SHA, at: NOW });
+    // just short of the limit from that first sighting: still quiet
+    const before = reconcile({ ...inCi(60 * MIN), now: NOW + 30 * MIN, loop: first.loop });
+    expect(stuckLines(before.actions)).toEqual([]);
+    expect(before.loop.ciPending).toEqual({ sha: SHA, at: NOW });
+    // past it: the author is woken, with the wait counted from the first sighting
+    const after = reconcile({ ...inCi(60 * MIN), now: NOW + 31 * MIN, loop: before.loop });
+    expect(stuckLines(after.actions)).toMatchObject([{ waitedMin: 31, limitMin: 30 }]);
+  });
+
+  it("drops the pending mark once CI finishes, and a new push starts it afresh", () => {
+    const pending = inCi(10 * MIN);
+    if (pending.pr === null) throw new Error("no PR");
+    const done = reconcile({ ...pending, pr: { ...pending.pr, ci: "passing" } });
+    expect(done.loop.ciPending ?? null).toBeNull();
+    const NEW = "bbbbbbb2222";
+    const moved = reconcile({
+      ...pending,
+      headCommit: NEW,
+      pushed: { sha: NEW, at: NOW },
+      pr: { ...pending.pr, headSha: NEW },
+    });
+    expect(moved.loop.ciPending).toEqual({ sha: NEW, at: NOW });
   });
 
   it("clears the flag once CI finishes", () => {
