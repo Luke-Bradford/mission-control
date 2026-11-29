@@ -42,6 +42,7 @@ export const cmuxKeeperKey = (runId: string) => `cmux.keeper:${runId}`;
 
 export const CMUX_START_FAILED = "cmux did not start Claude";
 export const CMUX_ENDED = "the Claude process in cmux ended";
+export const CMUX_RESTORED_WITHOUT_SETTINGS = "cmux restored the agent without the hub's settings";
 /** What the seat is told when a message is too long to type: it reads the file. */
 export const cmuxMessageText = (path: string) =>
   `Mission Control sent you a message. Read ${path} and act on it.`;
@@ -1003,7 +1004,7 @@ function createCmuxDriver(
         // cmux restored the agent without the hub's settings: closed, and resumed with the hub's command
         log(`${i.name}: cmux restored Claude under a new process; closing it`);
         await closeWorkspace(true);
-        return end({ retake: true, reason: "cmux restored the agent without the hub's settings" });
+        return end({ retake: true, reason: CMUX_RESTORED_WITHOUT_SETTINGS });
       }
       if (pid !== null && !pidAlive(pid))
         return await gone(CMUX_ENDED, `its process ${pid} is gone`);

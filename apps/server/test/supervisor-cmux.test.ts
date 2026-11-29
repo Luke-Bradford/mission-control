@@ -449,7 +449,7 @@ describe("a Claude run in cmux", () => {
   });
 
   it("a restored agent with a new pid is closed and resumed with the hub's command", async () => {
-    const { runId } = await started();
+    const { runId, log } = await started();
     claudeLines("1", "2");
     await until(() => expect(copiedTs(runId)).toEqual(["1", "2"]));
     // a Claude the hub did not start runs in the seat's workspace: it goes, and the seat gets a new one
@@ -458,6 +458,11 @@ describe("a Claude run in cmux", () => {
       for (const r of s.sessions) r.pid = process.pid + 1;
     });
     await until(() => expect(cmuxState().closed).toEqual([first]));
+    await until(() =>
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining(`run ${runId}'s CLI exited, ended by the hub's cmux restore`),
+      ),
+    );
     await untilStarted(() => expect(seatWs()).not.toBe(first));
     await untilStarted(() => expect(launches().at(-1)?.ws).toBe(seatWs()));
     expect(cmuxState().workspaces.map((w) => w.id)).not.toContain(first);

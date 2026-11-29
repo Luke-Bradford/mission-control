@@ -280,6 +280,7 @@ import {
   attachCmuxSession,
   CMUX_DIALOG_NOT_WAITING,
   CMUX_DIALOG_REPORT_MS,
+  CMUX_RESTORED_WITHOUT_SETTINGS,
   CMUX_WORKSPACE_PREFIX,
   type CmuxDialog,
   type CmuxSaved,
@@ -1573,7 +1574,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       e.reason ?? null,
     ].filter((p) => p !== null);
     log(
-      `${seatId}: run ${l.run.id}'s CLI exited, ${transferPending ? "as part of its pending account transfer" : l.ending !== null ? `ended by ${l.endedBy ?? "the hub"}` : stopping ? "as the hub stops" : "on its own"}${how.length > 0 ? ` (${how.join(", ")})` : ""}`,
+      `${seatId}: run ${l.run.id}'s CLI exited, ${transferPending ? "as part of its pending account transfer" : e.reason === CMUX_RESTORED_WITHOUT_SETTINGS ? "ended by the hub's cmux restore" : l.ending !== null ? `ended by ${l.endedBy ?? "the hub"}` : stopping ? "as the hub stops" : "on its own"}${how.length > 0 ? ` (${how.join(", ")})` : ""}`,
     );
     if (transferPending) return;
     clearDialog(l);
