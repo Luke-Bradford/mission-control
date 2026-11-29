@@ -75,6 +75,14 @@ export const terminalScratchDir = (dbPath: string) =>
     createHash("sha256").update(resolve(dbPath)).digest("hex").slice(0, 16),
   );
 
+/** Hub-owned Seatbelt profiles stay outside every terminal pane's writable scratch directory. */
+export const terminalProfileDir = (dbPath: string) =>
+  join(
+    tmpdir(),
+    "mission-control-seat-terminal-profiles",
+    createHash("sha256").update(resolve(dbPath)).digest("hex").slice(0, 16),
+  );
+
 const sandboxPath = (path: string) => {
   if (
     [...path].some(
@@ -254,6 +262,8 @@ interface SeatTerminalDeps {
   cmux: Pick<Cmux, "workspaces" | "newPane" | "sendPane" | "closePane" | "paneAlive">;
   /** Where the hub keeps each command's script, output and exit code. */
   dir: string;
+  /** Where the hub keeps Seatbelt profiles, outside terminal-writable scratch space. */
+  profileDir?: string;
   /** The push gate's recorder: a configured check that passes here counts at push. */
   checks?: Pick<CheckRecorder, "admit" | "release" | "begin" | "end">;
   /** The shared test lock: a full suite typed here waits its turn like one run in the sandbox. */
@@ -325,6 +335,7 @@ export function terminalSuite(
 
 export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
   const pollMs = deps.pollMs ?? 500;
+  const profileDir = deps.profileDir ?? `${deps.dir}-profiles`;
   const panes = new Map<string, { surface: string; worktree: string; workspace: string }>();
   /** The command each seat has running, until it ends or its run is torn down. */
   const busy = new Map<string, { command: string; cancel: () => Promise<void> }>();
@@ -338,6 +349,7 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
     const workspace = await seatWorkspace(deps.cmux, seatId);
     if (workspace === null) throw new Error("No live cmux workspace for this seat.");
     const surface = await deps.cmux.newPane(workspace, worktree, terminalPaneShell(profileFile));
+    if (profileFile !== undefined) await rm(profileFile, { force: true });
     panes.set(seatId, { surface, worktree, workspace });
     return surface;
   };
@@ -395,7 +407,7 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
       const files = {
         command: `${base}.command.sh`,
         runner: `${base}.sh`,
-        profile: `${base}.sb`,
+        profile: join(profileDir, `${key.toolUseId}.sb`),
         out: `${base}.out`,
         exit: `${base}.exit`,
       };
@@ -418,8 +430,11 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
       try {
         await mkdir(deps.dir, { recursive: true, mode: 0o700 });
         await chmod(deps.dir, 0o700);
-        if (deps.sandboxProfile !== undefined)
+        if (deps.sandboxProfile !== undefined) {
+          await mkdir(profileDir, { recursive: true, mode: 0o700 });
+          await chmod(profileDir, 0o700);
           await writeFile(files.profile, deps.sandboxProfile(worktree), { mode: 0o600 });
+        }
         await writeFile(files.command, `cd ${shellQuote(worktree)} || exit 1\n${command}\n`);
         // bash, whatever the pane's shell: PIPESTATUS keeps the command's own exit code past tee
         await writeFile(

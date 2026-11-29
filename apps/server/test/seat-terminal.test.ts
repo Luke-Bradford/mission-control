@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -143,6 +144,37 @@ describe("seat terminal", () => {
         execFileSync("/usr/bin/sandbox-exec", ["-p", profile, "/usr/bin/true"], {
           stdio: "pipe",
         }),
+      ).not.toThrow();
+    },
+  );
+
+  it.skipIf(process.platform !== "darwin" || seatbeltBlocked)(
+    "keeps another pane from replacing a hub-owned profile before it launches",
+    () => {
+      const scratch = join(dir, "scratch");
+      const profiles = join(dir, "profiles");
+      const target = join(profiles, "next.sb");
+      mkdirSync(scratch);
+      mkdirSync(profiles);
+      const nextProfile = terminalSandboxProfile({ worktree, scratch, denyRead: [] });
+      writeFileSync(target, nextProfile, { mode: 0o600 });
+      const attackerProfile = terminalSandboxProfile({ worktree, scratch, denyRead: [] });
+      expect(() =>
+        execFileSync(
+          "/usr/bin/sandbox-exec",
+          [
+            "-p",
+            attackerProfile,
+            "/bin/zsh",
+            "-fc",
+            `echo '(version 1)(allow default)' > ${JSON.stringify(target)}`,
+          ],
+          { stdio: "pipe" },
+        ),
+      ).toThrow();
+      expect(readFileSync(target, "utf8")).toBe(nextProfile);
+      expect(() =>
+        execFileSync("/usr/bin/sandbox-exec", ["-f", target, "/usr/bin/true"]),
       ).not.toThrow();
     },
   );

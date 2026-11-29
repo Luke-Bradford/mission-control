@@ -181,6 +181,7 @@ import {
   createSeatTerminal,
   type SeatTerminal,
   terminalCommandPolicy,
+  terminalProfileDir,
   terminalSandboxProfile,
   terminalScratchDir,
   terminalSuite,
@@ -1147,6 +1148,7 @@ export async function main(): Promise<void> {
   seatTerminal = createSeatTerminal({
     cmux,
     dir: terminalDir,
+    profileDir: terminalProfileDir(dbPath),
     checks: checkRecorder,
     lock,
     suiteOf: ({ seatId, worktree, command }) => {
