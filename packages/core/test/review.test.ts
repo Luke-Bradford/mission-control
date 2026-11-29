@@ -16,10 +16,10 @@ import {
   parseMinorFindings,
   REVIEW_NUDGE_TEXT,
   REVIEW_RESUME_TEXT,
-  REVIEW_TOOL_READY_TEXT,
   REVIEW_RUN_MAX_MS,
   REVIEW_STATUS_PASSED_NOT_INSTALLED,
   REVIEW_TOKEN_BUDGET,
+  REVIEW_TOOL_READY_TEXT,
   type ReviewFact,
   type ReviewFinding,
   type ReviewRunSnapshot,
@@ -322,10 +322,7 @@ describe("reviewRunStep", () => {
     });
     expect(
       reviewRunStep(
-        base(
-          { claimed: { "rv-nudge:v1": 9_700_000 } },
-          { ...ready, lastTurnEndedAt: 9_800_000 },
-        ),
+        base({ claimed: { "rv-nudge:v1": 9_700_000 } }, { ...ready, lastTurnEndedAt: 9_800_000 }),
       ),
     ).toEqual(fail("stopped twice without reporting findings"));
   });
