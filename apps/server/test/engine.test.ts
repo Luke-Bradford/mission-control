@@ -14,11 +14,14 @@ import {
   awayBugDecisionAbout,
   type BoardItem,
   CI_EXCERPT_MAX,
+  type CiStuckStep,
   CODEX_REVIEW_TOKEN_BUDGET,
   COMMS_MESSAGE_MAX,
   COMMS_TEXT_MAX,
   CONTROLLER_CHECK_HEADING,
   CONTROLLER_CHECK_PARK,
+  ciStuckKey,
+  ciStuckNoteKey,
   cleanupBranchNoteKey,
   closedIssueText,
   conflictKey,
@@ -58,6 +61,7 @@ import {
   mergedMainText,
   mergedText,
   mergeStepFailedText,
+  messageLineKey,
   minorNotPostedText,
   NEW_LOOP,
   NO_CI_AFTER_MS,
@@ -378,6 +382,8 @@ interface Harness {
   openCalls: number;
   /** The next answers of ciExcerpt, oldest first; empty: a real excerpt. */
   excerptTexts: string[];
+  /** What ciRunningSteps answers: the jobs still running and their steps. */
+  runningSteps: CiStuckStep[];
   /** The shas whose failed runs were re-run, and what rerunFailed answers. */
   reruns: string[];
   /** Runs inside rerunFailed (a poll landing mid-call). */
@@ -496,6 +502,7 @@ function harness(): Harness {
     duringOpenPr: null,
     openCalls: 0,
     excerptTexts: [],
+    runningSteps: [],
     reruns: [],
     duringRerun: null,
     rerunRuns: [{ id: 77, name: "CI" }],
@@ -600,6 +607,9 @@ function harness(): Harness {
         async ciExcerpt(_repo, sha) {
           x.excerpts.push(sha);
           return x.excerptTexts.shift() ?? "EXCERPT";
+        },
+        async ciRunningSteps() {
+          return x.runningSteps;
         },
         async rerunFailed(_repo, sha) {
           x.reruns.push(sha);
@@ -1966,6 +1976,42 @@ describe("CI and review", () => {
     await h.engine.reconcileRun(RUN);
     expect(h.sent).toEqual([]);
     expect(h.excerpts).toEqual([]);
+  });
+
+  describe("CI that hangs", () => {
+    const lint = (startedAt: number): PullRequestView["checks"] => [
+      {
+        name: "lint",
+        kind: "check",
+        state: "pending",
+        conclusion: "IN_PROGRESS",
+        attempt: 1,
+        url: null,
+        startedAt,
+      },
+    ];
+
+    it("a head pending past the limit wakes its author once, with the job and step named", async () => {
+      h.runningSteps = [{ job: "lint", step: "Fast-tier pytest (#3613)" }];
+      await inCi();
+      const pushedAt = clock;
+      setPr({ ci: "pending", checks: lint(pushedAt) });
+      await h.engine.reconcileRun(RUN);
+      clock = pushedAt + 29 * MIN;
+      setPr({ ci: "pending", checks: lint(pushedAt) });
+      await h.engine.reconcileRun(RUN);
+      expect(sentKeys()).not.toContain(ciStuckKey(RUN, SHA));
+      clock = pushedAt + 31 * MIN;
+      setPr({ ci: "pending", checks: lint(pushedAt) });
+      await h.engine.reconcileRun(RUN);
+      clock += 5 * MIN;
+      await h.engine.reconcileRun(RUN);
+      const lines = h.sent.filter((x) => x.key === ciStuckKey(RUN, SHA));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]?.text).toContain('lint at step "Fast-tier pytest (#3613)"');
+      expect(noteKeys()).toContain(ciStuckNoteKey(RUN, SHA));
+      expect(loopOf().phase).toBe("ci");
+    });
   });
 });
 
@@ -9518,6 +9564,85 @@ describe("the engine runs reviews", () => {
       });
       await vi.waitFor(() => expect(h.taken).toContain(SEAT));
       expect(store.offSeatRuns().map((r) => r.id)).toContain(RUN);
+    });
+
+    it("a message to a run freed at CI starts it", async () => {
+      await inCi();
+      expect(h.asides).toEqual([RUN]);
+      expect(loopOf().hold?.worktree).toBeTruthy();
+      clock += MIN;
+      await h.engine.reconcileRun(RUN);
+      expect(h.wakes).toEqual([]);
+      const waiting = store.addComms({
+        at: clock,
+        from: "CAPCOM",
+        to: SEAT,
+        ticket: `${REPO}#7`,
+        ref: `${REPO}#7`,
+        text: "lint hangs in the fast-tier pytest step; look at the new test",
+        label: "blocker",
+        mentions: [],
+      });
+      clock += MIN;
+      await h.engine.reconcileRun(RUN);
+      expect(h.wakes).toEqual([RUN]);
+      // back on its seat, it is told to read the message (the line carries the inbox)
+      await vi.waitFor(() => expect(sentKeys()).toContain(messageLineKey(RUN, need(waiting).id)));
+    });
+
+    it("an ordinary message from another seat about its ticket starts a run freed at CI", async () => {
+      await inCi();
+      clock += MIN;
+      store.addComms({
+        at: clock,
+        from: "retro-cx",
+        to: SEAT,
+        ticket: `${REPO}#7`,
+        ref: null,
+        text: "Findings are in.",
+        label: "none",
+        mentions: [],
+      });
+      clock += MIN;
+      await h.engine.reconcileRun(RUN);
+      expect(h.wakes).toEqual([RUN]);
+    });
+
+    it("a ticketless message sent to the run starts it; one sent to another run does not", async () => {
+      await inCi();
+      store.upsertRun(
+        run({ id: "guido-1:other", startedAt: START - MIN, seq: 0, ticket: `${REPO}#6` }),
+      );
+      expect(store.run("guido-1:other")).not.toBeNull();
+      clock += MIN;
+      store.addComms({
+        at: clock,
+        from: "flight-1",
+        to: SEAT,
+        ticket: null,
+        ref: null,
+        text: "Not for this run.",
+        label: "none",
+        mentions: [],
+        targetRunId: "guido-1:other",
+      });
+      clock += MIN;
+      await h.engine.reconcileRun(RUN);
+      expect(h.wakes).toEqual([]);
+      store.addComms({
+        at: clock,
+        from: "flight-1",
+        to: SEAT,
+        ticket: null,
+        ref: null,
+        text: "Check the hung step.",
+        label: "none",
+        mentions: [],
+        targetRunId: RUN,
+      });
+      clock += MIN;
+      await h.engine.reconcileRun(RUN);
+      expect(h.wakes).toEqual([RUN]);
     });
 
     it("freed in CI: the seat takes its next ticket", async () => {

@@ -13,6 +13,7 @@ import {
   CI_EXCERPT_LINES,
   CI_EXCERPT_MAX,
   type CiRerun,
+  type CiStuckStep,
   EVIDENCE_HEADING,
   globMatches,
   grantedPath,
@@ -178,6 +179,27 @@ export type RerunStateResult =
   | { ok: false; text: string; transient: boolean };
 /** A completed run with one of these conclusions did not fail. */
 const NOT_FAILED_CONCLUSIONS = ["success", "skipped", "neutral"];
+/**
+ * The jobs still running in a `gh run view --json=jobs` answer, each with the step it is in (null
+ * when no step is marked in progress).
+ */
+export function runningStepsOf(viewed: unknown): CiStuckStep[] {
+  const jobs = (viewed as { jobs?: unknown } | null)?.jobs;
+  if (!Array.isArray(jobs)) return [];
+  return jobs.flatMap((j: unknown) => {
+    const x = j as { name?: unknown; status?: unknown; steps?: unknown } | null;
+    if (x === null || x.status !== "in_progress") return [];
+    const steps = Array.isArray(x.steps) ? (x.steps as { name?: unknown; status?: unknown }[]) : [];
+    const step = steps.find((st) => st?.status === "in_progress")?.name;
+    return [
+      {
+        job: cleanLog(String(x.name ?? "job")).replace(/[\t\r\n]+/g, " "),
+        step: typeof step === "string" ? cleanLog(step).replace(/[\t\r\n]+/g, " ") : null,
+      },
+    ];
+  });
+}
+
 /** A run that failed, timed out or was cancelled has jobs to re-run. */
 const needsRerun = (conclusion: unknown): boolean =>
   conclusion === "failure" || conclusion === "timed_out" || conclusion === "cancelled";
@@ -245,6 +267,8 @@ export interface Publisher {
   ): Promise<PublishResult>;
   /** The tail of the failed Actions logs for `sha`, as one line-safe text. */
   ciExcerpt(repo: string, sha: string): Promise<string>;
+  /** The Actions jobs still running on `sha`, each with the step it is in; none when gh cannot say. */
+  ciRunningSteps(repo: string, sha: string): Promise<CiStuckStep[]>;
   /**
    * Re-runs the failed jobs of every failed, timed-out or cancelled Actions run on `sha`; the runs
    * re-run (none: nothing to re-run), "running" when a run on `sha` has not completed (nothing is
@@ -1347,6 +1371,33 @@ export function createPublisher(deps: McToolsDeps): Publisher {
         };
       }
       return { ok: true };
+    },
+
+    async ciRunningSteps(repo, sha) {
+      try {
+        const listed = await deps.gh(
+          ["run", "list", `--repo=${repo}`, `--commit=${sha}`, "--json=databaseId,status"],
+          { cwd: cwd() },
+        );
+        if (listed.code !== 0) return [];
+        const runs = parseJson<unknown>(listed.stdout, null);
+        if (!Array.isArray(runs)) return [];
+        const out: CiStuckStep[] = [];
+        for (const r of runs) {
+          const x = r as { databaseId?: unknown; status?: unknown } | null;
+          if (x === null || x.status === "completed" || typeof x.databaseId !== "number") continue;
+          if (!Number.isSafeInteger(x.databaseId)) continue;
+          const viewed = await deps.gh(
+            ["run", "view", `--repo=${repo}`, String(x.databaseId), "--json=jobs"],
+            { cwd: cwd() },
+          );
+          if (viewed.code !== 0) continue;
+          out.push(...runningStepsOf(parseJson<unknown>(viewed.stdout, null)));
+        }
+        return out;
+      } catch {
+        return [];
+      }
     },
 
     async ciExcerpt(repo, sha) {
