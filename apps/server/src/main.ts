@@ -1141,21 +1141,19 @@ export async function main(): Promise<void> {
         return commands?.length ? [{ id: repo.id, commands }] : [];
       }),
     seats: () =>
-      store
-        .liveSeatRuns()
-        .flatMap(({ seatId, worktree, run }) =>
-          worktree === null
-            ? []
-            : [
-                {
-                  id: seatId,
-                  runId: run.id,
-                  repoId: run.repoId,
-                  worktree,
-                  workspace: store.getSetting(cmuxSeatWorkspaceKey(seatId)),
-                },
-              ],
-        ),
+      store.liveSeatRuns().flatMap(({ seatId, worktree, run }) =>
+        worktree === null
+          ? []
+          : [
+              {
+                id: seatId,
+                runId: run.id,
+                repoId: run.repoId,
+                worktree,
+                workspace: store.getSetting(cmuxSeatWorkspaceKey(seatId)),
+              },
+            ],
+      ),
     probe: probeLocal,
     log: (m) => log(m),
     state: {

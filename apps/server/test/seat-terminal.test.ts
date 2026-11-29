@@ -70,7 +70,13 @@ function paneCmux() {
 }
 
 const terminal = (cmux: ReturnType<typeof paneCmux>, extra = {}) =>
-  createSeatTerminal({ cmux, workspace: (seatId) => `ws-${seatId.slice(6, 8)}`, dir: join(dir, "hub"), pollMs: 20, ...extra });
+  createSeatTerminal({
+    cmux,
+    workspace: (seatId) => `ws-${seatId.slice(6, 8)}`,
+    dir: join(dir, "hub"),
+    pollMs: 20,
+    ...extra,
+  });
 
 describe("seat terminal", () => {
   it.skipIf(!existsSync("/bin/zsh"))(

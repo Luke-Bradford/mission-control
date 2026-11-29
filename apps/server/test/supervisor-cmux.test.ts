@@ -772,7 +772,9 @@ describe("a message to a cmux seat (#2342)", () => {
     await turnEnds();
     expect(await sup.setAside(asideRun)).not.toBeNull();
     await until(() =>
-      expect((cmuxState().statuses as Record<string, Record<string, string>>)[seatWs()]).toMatchObject({
+      expect(
+        (cmuxState().statuses as Record<string, Record<string, string>>)[seatWs()],
+      ).toMatchObject({
         "mc-seat": "Idle · mc#42",
       }),
     );
