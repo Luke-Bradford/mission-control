@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { STATE_LOCK_WAIT_MS, patchCmuxState } from "./fake-cmux-lock.ts";
+import { patchCmuxState, STATE_LOCK_WAIT_MS } from "./fake-cmux-lock.ts";
 
 const FAKE = fileURLToPath(new URL("./fixtures/fake-cmux.mjs", import.meta.url));
 // the wait for a live owner runs out first, then the call fails
@@ -49,9 +49,13 @@ describe("the fake cmux's state lock (#2302)", () => {
     "a lock held by a live process makes a fake cmux call fail without writing",
     () => {
       writeFileSync(`${file}.lock`, String(process.pid));
-      const r = spawnSync(process.execPath, [FAKE, "--state", file, "send", "--workspace", "w", "hi"], {
-        encoding: "utf8",
-      });
+      const r = spawnSync(
+        process.execPath,
+        [FAKE, "--state", file, "send", "--workspace", "w", "hi"],
+        {
+          encoding: "utf8",
+        },
+      );
       expect(r.status).toBe(1);
       expect(r.stderr).toMatch(/still locked by process/);
       expect(state()).toEqual({ n: 0 });
@@ -71,9 +75,13 @@ describe("the fake cmux's state lock (#2302)", () => {
 
   it("a lock left by a dead process is taken over by a fake cmux call", () => {
     writeFileSync(`${file}.lock`, String(deadPid()));
-    const r = spawnSync(process.execPath, [FAKE, "--state", file, "select-workspace", "--workspace", "w"], {
-      encoding: "utf8",
-    });
+    const r = spawnSync(
+      process.execPath,
+      [FAKE, "--state", file, "select-workspace", "--workspace", "w"],
+      {
+        encoding: "utf8",
+      },
+    );
     expect(r.stderr).not.toMatch(/locked/);
     expect(state().calls).toHaveLength(1);
     expect(existsSync(`${file}.lock`)).toBe(false);
