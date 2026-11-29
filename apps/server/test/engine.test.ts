@@ -8899,6 +8899,16 @@ describe("the engine runs reviews", () => {
       expect(store.offSeatRuns().map((r) => r.id)).toContain(RUN);
     });
 
+    // #2371: the supervisor leaves a run whose Claude exited after its report and push on its seat, idle
+    it("a run whose Claude exited after its report and push is set aside, not ended, and its PR marked ready", async () => {
+      await setAside();
+      expect(store.run(RUN)?.endedAt).toBeNull();
+      expect(h.ended).toEqual([]);
+      reported(first().id, []);
+      await h.engine.reconcileRun(RUN);
+      expect(h.steps).toContain("ready");
+    });
+
     it("the operator's resume and FLIGHT's settle lift a held run that is off its seat", async () => {
       await setAside();
       const held = () =>

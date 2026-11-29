@@ -682,20 +682,24 @@ function createCmuxDriver(
     i.save?.(null);
   }
 
-  /** The Claude process is gone: a per-run workspace is closed (if cmux still has it) and forgotten, then the exit. */
-  async function gone(reason: string): Promise<void> {
+  /**
+   * The Claude process is gone: a per-run workspace is closed (if cmux still has it) and forgotten,
+   * then the exit. `found` says which check found it gone; it is logged on every exit (#2371).
+   */
+  async function gone(reason: string, found: string): Promise<void> {
     // the seat's shell stays: what Claude printed last says why it quit
+    let tail: string[] = [];
     if (i.seatWorkspace !== undefined && workspace !== "") {
       const said = await i.cmux.readScreen(workspace, 8).catch(() => "");
-      const tail = said
+      tail = said
         .trim()
         .split("\n")
         .map((l) => l.trim())
         .filter((l) => l !== "");
-      log(
-        `${i.name}: Claude exited in the seat's workspace${tail.length > 0 ? `; its screen: ${tail.join(" | ")}` : ""}`,
-      );
     }
+    log(
+      `${i.name}: Claude exited${i.seatWorkspace === undefined ? "" : " in the seat's workspace"} (${found})${tail.length > 0 ? `; its screen: ${tail.join(" | ")}` : ""}`,
+    );
     await closeWorkspace();
     end({ reason });
   }
@@ -979,7 +983,8 @@ function createCmuxDriver(
       } catch (e) {
         log(`${i.name}: cmux sessions failed: ${e instanceof Error ? e.message : e}`);
         // the process needs no cmux to be found gone
-        if (readyYet && pid !== null && !pidAlive(pid)) await gone(CMUX_ENDED);
+        if (readyYet && pid !== null && !pidAlive(pid))
+          await gone(CMUX_ENDED, `its process ${pid} is gone; cmux sessions failed`);
         return;
       }
       if (finished || detached) return;
@@ -1000,10 +1005,16 @@ function createCmuxDriver(
         await closeWorkspace(true);
         return end({ retake: true, reason: "cmux restored the agent without the hub's settings" });
       }
-      if (pid !== null && !pidAlive(pid)) return await gone(CMUX_ENDED);
+      if (pid !== null && !pidAlive(pid))
+        return await gone(CMUX_ENDED, `its process ${pid} is gone`);
       // cmux keeps no record of some sessions: Claude's pid and its open workspace stand for it
       if (seen === undefined && (pid === null || !(await workspaceOpen())))
-        return await gone(CMUX_ENDED);
+        return await gone(
+          CMUX_ENDED,
+          pid === null
+            ? "cmux lists no session for it and the hub knows no process"
+            : "cmux lists no session for it and its workspace is closed",
+        );
       if (finished || detached) return;
       grew = false;
       let path = seen?.transcriptPath ?? claudeTranscript(configDir, sessionId);

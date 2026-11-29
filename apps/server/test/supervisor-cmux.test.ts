@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { CMUX_NEEDS_INPUT_TEXT, FLIGHT_SIGNALS_SETTING, type Run } from "@mc/core";
+import { CMUX_NEEDS_INPUT_TEXT, FLIGHT_SIGNALS_SETTING, NEW_LOOP, type Run } from "@mc/core";
 import { describe, expect, it, vi } from "vitest";
 import { agentViews } from "../src/hud/hud.ts";
 import { cmuxSeatWorkspaceKey } from "../src/runtime/cmux-seat-workspaces.ts";
@@ -743,6 +743,37 @@ describe("a Claude run in cmux", () => {
     await until(() => expect(store.run(runId)?.endedAt).not.toBeNull());
     expect(store.run(runId)?.status).toBe("ok");
     expect(seatState("guido-1")).toBe("idle");
+  });
+
+  // #2371: a loop run's Claude gone just after its push left its draft PR with no run
+  it("a loop run whose Claude exits just after its report and push stays open on its seat, for the engine to set aside", async () => {
+    const claude = spawn("sleep", ["60"], { stdio: "ignore" });
+    fakeCmux({ claudePid: claude.pid });
+    const { sup, log } = make({ cmuxState: stateFile() });
+    sup.start();
+    // as the engine starts a ticket run
+    const { runId } = await sup.startRun("guido-1", 42, { loop: NEW_LOOP });
+    await untilStarted(() => expect(briefs()).toHaveLength(1));
+    store.setRunLoop(runId, { ...NEW_LOOP, phase: "ci", prNumber: 7 });
+    store.addEvidence(runId, "done", Date.now(), { tests: [], testsAdded: [], doneWhen: [] });
+    store.setRunPush({ runId, sha: "a".repeat(40), at: Date.now() });
+    const worktree = store.seatSession("guido-1")?.worktree;
+
+    claude.kill("SIGKILL");
+
+    await until(() => expect(sup.sessionAlive?.("guido-1")).toBe(false));
+    await until(() =>
+      expect(log.mock.calls.some(([m]) => /exited after its report and push/.test(m))).toBe(true),
+    );
+    // the run goes on, its PR still owned; nothing marks it failed or the seat in error
+    expect(store.run(runId)?.endedAt).toBeNull();
+    expect(store.run(runId)?.status).not.toBe("failed");
+    expect(store.seatSession("guido-1")?.runId).toBe(runId);
+    expect(seatState("guido-1")).toBe("idle");
+    // the engine's set-aside frees the seat with no Claude to close
+    expect(await sup.setAside(runId)).toEqual({ worktree });
+    expect(store.seatSession("guido-1")?.runId).toBeNull();
+    expect(store.run(runId)?.endedAt).toBeNull();
   });
 
   it("ending a run in the seat's workspace stops its Claude and leaves the shell", async () => {
