@@ -38,6 +38,7 @@ import {
   awayQuotaReserve,
   awayQuotaUnknown,
   clearBodyCache,
+  continueTicket,
   dealQueues,
   type QueueDeps,
   refillQueues,
@@ -857,6 +858,18 @@ describe("refillQueues", () => {
       expect(issues(SERVER)).toEqual([1]);
     });
 
+    it("continues the seat's own ticket before a busy peer's higher-Priority Ready card", async () => {
+      await busyServer(
+        card(1, { priority: "P1" }),
+        card(7, { priority: "P2", status: "Backlog", state: "planned" }),
+      );
+      store.replaceQueue(SERVER, [{ repoId: REPO, issue: 1 }]);
+      store.replaceQueue("guido-2", []);
+      await continueTicket(takeDeps(), "guido-2", REPO, 7);
+      expect(started).toEqual([{ seatId: "guido-2", issue: 7, loop: NEW_LOOP }]);
+      expect(issues(SERVER)).toEqual([1]);
+    });
+
     it("never moves a card outside the free seat's area labels", async () => {
       await busyServer(
         card(1, { priority: "P1", labels: ["area:web"] }),
@@ -944,6 +957,19 @@ describe("takeNext", () => {
     store.replaceBoard(REPO, cards);
     await refill();
   };
+
+  it("starts the next slice from an open ticket that is not in Ready", async () => {
+    store.replaceBoard(REPO, [card(7, { status: "Backlog", state: "planned" })]);
+    await continueTicket(takeDeps(), SERVER, REPO, 7);
+    expect(started.map((run) => [run.seatId, run.issue])).toEqual([[SERVER, 7]]);
+  });
+
+  it("does not continue a ticket GitHub shows closed", async () => {
+    store.replaceBoard(REPO, [card(7, { status: "Backlog", state: "planned" })]);
+    fresh = () => ({ status: "Backlog", state: "planned", closed: true, assignees: [] });
+    await continueTicket(takeDeps(), SERVER, REPO, 7);
+    expect(started).toEqual([]);
+  });
 
   it("does not deal another ticket after an excepted run ends while the crew pause holds", async () => {
     await queued(card(1));

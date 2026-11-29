@@ -65,10 +65,12 @@ import {
   effectiveHardRules,
   evidenceNoteKey,
   evidenceSectionText,
+  FIX_RELAY_RECOVER_MS,
   FLIGHT_ANSWER_WAIT_MS,
   FLIGHT_FLOOR_PATHS,
   fillLoopText,
   fixCommsText,
+  fixDue,
   fixKey,
   fixSentText,
   fixText,
@@ -253,7 +255,7 @@ const NOT_EXCERPTS = [NO_FAILED_RUN, CI_LOG_UNREADABLE, EMPTY_LOG];
 const RELAY_RECOVERED_TEXT: Record<RelayRecovery, (call: string) => string> = {
   owner: (call) => `${call}'s seat row named another run; set it back`,
   attach: (call) => `${call}'s attach never finished; finished it`,
-  turn: (call) => `${call}'s turn from before the failure was still open; interrupted it`,
+  turn: (call) => `${call}'s turn from before the line was owed was still open; interrupted it`,
 };
 
 /** An ended run's loop is still reconciled for this long after the end. */
@@ -298,6 +300,10 @@ export interface EngineDeps {
   refillQueues: () => Promise<void>;
   /** Starts the seat's next queued ticket; it does nothing for a seat that may not take one. */
   takeNext: (seatId: string) => Promise<void>;
+  /** Starts the next slice of a ticket the same seat's part-only PR left open. */
+  continueTicket?: (seatId: string, repoId: RepoId, issue: number) => Promise<void>;
+  /** Tells FLIGHT when a seat has no Ready work after closing a ticket. */
+  wakeFlightIfIdle?: (seatId: string, repoId: RepoId, issue: number) => void;
   /**
    * Releases tickets whose seat is at its account's stop and offers each waiting ticket to a free
    * seat on an account that can work; each tick, before Ready tickets are taken. Absent: none.
@@ -745,6 +751,50 @@ export function createEngine(deps: EngineDeps): Engine {
       )
       .reduce((n, e) => Math.max(n, e.at), 0);
     if (failedAt === 0 || at - failedAt < CI_RELAY_RECOVER_MS) return;
+    await recoverSeatFor(run, loop, at, {
+      owedAt: failedAt,
+      key: sha,
+      what: `the failure on ${sha.slice(0, 7)}`,
+    });
+  }
+
+  /**
+   * A blocking review's fix line, due to the run's seat and still unsent FIX_RELAY_RECOVER_MS after
+   * the review reported: stale seat state holds it back, as for a CI failure (see recoverCiRelay).
+   */
+  async function recoverFixRelay(
+    run: Run,
+    loop: RunLoop,
+    at: number,
+    mergeAllowed: boolean,
+  ): Promise<void> {
+    if (loop.phase !== "review" || loop.hold?.worktree) return;
+    const pushed = store.runPush(run.id);
+    const snap = snapshot(run, loop, at, mergeAllowed);
+    const review = snap?.review ?? null;
+    if (pushed === null || snap === null || review === null || !fixDue(snap, loop)) return;
+    const cur = reviewFor(
+      review.rows,
+      loop.epoch,
+      pushed.sha,
+      carriedFrom(loop.carry, loop.reviewWaivedSha, pushed.sha),
+    );
+    const reportedAt = cur === null ? null : (store.review(cur.id)?.endedAt ?? null);
+    if (cur === null || reportedAt === null || at - reportedAt < FIX_RELAY_RECOVER_MS) return;
+    await recoverSeatFor(run, loop, at, {
+      owedAt: reportedAt,
+      key: `fix:${cur.id}`,
+      what: `${review.retro}'s findings on ${cur.sha.slice(0, 7)}`,
+    });
+  }
+
+  /** Puts right the stale seat state that holds back a line owed to `run` since `owed.owedAt`. */
+  async function recoverSeatFor(
+    run: Run,
+    loop: RunLoop,
+    at: number,
+    owed: { owedAt: number; key: string; what: string },
+  ): Promise<void> {
     const row = store.seatSession(run.agentId);
     if (row === null) return;
     // a seat another live run holds is not taken from it: this run is set aside where its own
@@ -756,28 +806,28 @@ export function createEngine(deps: EngineDeps): Engine {
       loop.hold = leaveSeat(loop.hold, worktree, true);
       store.setRunLoop(run.id, loop);
       store.addLoopEvent(
-        `${run.id}:relay-aside:${sha}`,
+        `${run.id}:relay-aside:${owed.key}`,
         run.id,
-        `${seatCallSign(run.agentId)}'s seat is on ${holder.ticket ?? holder.id}; set this run aside to come back for the failure on ${sha.slice(0, 7)}`,
+        `${seatCallSign(run.agentId)}'s seat is on ${holder.ticket ?? holder.id}; set this run aside to come back for ${owed.what}`,
         at,
       );
       return;
     }
-    // a dialog is FLIGHT's to answer; a turn begun since the failure may be the seat's own work
-    if (row.state === "needs-input" || (row.lastTurnStartedAt ?? 0) >= failedAt) return;
+    // a dialog is FLIGHT's to answer; a turn begun since the line was owed may be the seat's own work
+    if (row.state === "needs-input" || (row.lastTurnStartedAt ?? 0) >= owed.owedAt) return;
     let put: RelayRecovery | null = null;
     try {
-      put = (await supervisor.recoverRelay?.(run.agentId, run.id, failedAt)) ?? null;
+      put = (await supervisor.recoverRelay?.(run.agentId, run.id, owed.owedAt)) ?? null;
     } catch (e) {
       log(
-        `${run.id}: could not recover the CI line: ${e instanceof Error ? e.message : String(e)}`,
+        `${run.id}: could not recover the line for ${owed.what}: ${e instanceof Error ? e.message : String(e)}`,
       );
     }
     if (put !== null)
       store.addLoopEvent(
-        `${run.id}:relay-${put}:${sha}`,
+        `${run.id}:relay-${put}:${owed.key}`,
         run.id,
-        `${RELAY_RECOVERED_TEXT[put](seatCallSign(run.agentId))} to send the failure on ${sha.slice(0, 7)}`,
+        `${RELAY_RECOVERED_TEXT[put](seatCallSign(run.agentId))} to send ${owed.what}`,
         at,
       );
   }
@@ -1888,11 +1938,22 @@ export function createEngine(deps: EngineDeps): Engine {
         await supervisor.endRunByEngine(run.id);
         publisher.runEnded(run.id);
         return;
-      case "take-next": {
+      case "take-next":
+      case "continue-ticket": {
         // not while the seat holds another run (a merged PR found after the run was stopped)
         const holds = supervisor.seat(run.agentId)?.runId ?? null;
-        if (!pausedSeat(store, run.agentId, null) && (holds === null || holds === run.id))
-          await deps.takeNext(run.agentId);
+        if (pausedSeat(store, run.agentId, null) || (holds !== null && holds !== run.id)) return;
+        // read at dispatch: the close step in this same pass may have just left the ticket open
+        if (cur.leftOpen === true) {
+          await deps.continueTicket?.(run.agentId, run.repoId, issue);
+          return;
+        }
+        await deps.takeNext(run.agentId);
+        if (
+          cur.merging?.done.includes("close") === true &&
+          !store.board(run.repoId).some((card) => hudColumnOf(card) === "Ready")
+        )
+          deps.wakeFlightIfIdle?.(run.agentId, run.repoId, issue);
         return;
       }
       case "event":
@@ -2663,7 +2724,10 @@ export function createEngine(deps: EngineDeps): Engine {
         log(`${runId}: moving the worktree failed: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
-    if (run.endedAt === null) await recoverCiRelay(run, input, at);
+    if (run.endedAt === null) {
+      await recoverCiRelay(run, input, at);
+      await recoverFixRelay(run, input, at, mergeAllowed);
+    }
     const snap = snapshot(run, input, at, mergeAllowed);
     // a commit on top of the seat's push (a main merge, a doc edit): the PR head follows the push
     if (

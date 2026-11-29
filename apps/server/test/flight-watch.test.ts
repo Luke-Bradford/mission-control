@@ -38,6 +38,7 @@ import {
   FLIGHT_NOTE_KEY,
   FLIGHT_NOTE_SECTIONS,
   FLIGHT_RETROSPECTIVE_SETTING,
+  FLIGHT_REWORK_UNSENT_MS,
   FLIGHT_ROTATIONS_MAX,
   FLIGHT_RUN_TOOLS_SETTING,
   FLIGHT_RUNAWAY_AUTO_LIFT_MS,
@@ -5191,6 +5192,69 @@ describe("a message an idle seat never took (#2342)", () => {
     await advanceTo(sentAt + FLIGHT_MESSAGE_UNDELIVERED_MS + step);
     expect(sendCalls).toHaveLength(3);
     expect(sendCalls[2]?.text).toContain("guido-1 run r-guido");
+  });
+});
+
+describe("a blocking review whose rework was never sent (#2357)", () => {
+  it("wakes FLIGHT once at its 10-minute deadline, with nothing else changing", async () => {
+    // no question or other work: only the review's deadline can wake FLIGHT
+    liveCrew();
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendCalls).toHaveLength(0);
+    const step = 10_000;
+    const advanceTo = async (at: number) => {
+      while (nowMs < at) {
+        nowMs += step;
+        await vi.advanceTimersByTimeAsync(step);
+      }
+    };
+    // reported between the watch's 5-minute ticks, so only the deadline's own timer is on time
+    await advanceTo(nowMs + 2 * MIN);
+    expect((2 * MIN + FLIGHT_REWORK_UNSENT_MS) % FLIGHT_TICK_MS).not.toBe(0);
+    const sha = "e".repeat(40);
+    store.upsertRun(run("r-guido", "guido-1", { ticket: "mc#7" }));
+    store.setRunPush({ runId: "r-guido", sha, at: nowMs });
+    store.setRunLoop("r-guido", { ...NEW_LOOP, phase: "review", prNumber: 7 }, nowMs);
+    const id = store.requestReview({
+      authorRunId: "r-guido",
+      repoId: "mc",
+      seatId: "retro-1",
+      prNumber: 7,
+      sha,
+      epoch: 0,
+      attempt: 1,
+      round: 1,
+      at: nowMs,
+    });
+    if (id === null) throw new Error("review not queued");
+    store.setReviewState(id, ["queued"], "running", { runId: "r-retro", at: nowMs });
+    const reportedAt = nowMs;
+    store.recordFindings(id, "r-retro", {
+      verdict: { spec: "fail", quality: "pass" },
+      summary: "s",
+      findings: [
+        {
+          severity: "Important" as const,
+          file: "a.ts",
+          line: 1,
+          summary: "x",
+          scenario: "y",
+          fix: "z",
+        },
+      ],
+      at: reportedAt,
+    });
+    await advanceTo(reportedAt + FLIGHT_REWORK_UNSENT_MS - step);
+    expect(sendCalls).toHaveLength(0);
+    await advanceTo(reportedAt + FLIGHT_REWORK_UNSENT_MS + step);
+    expect(2 * FLIGHT_REWORK_UNSENT_MS).toBeLessThan(FLIGHT_BATCH_MS);
+    expect(sendCalls).toHaveLength(1);
+    expect(sendCalls[0]?.text).toContain(`run r-guido (mc#7): review ${id} (round 1)`);
+    // told once: FLIGHT leaves it alone and is not woken for it again
+    listener?.({ kind: "idle", seatId: "flight-1", runId: "r-flight", resumed: false });
+    await advanceTo(reportedAt + 2 * FLIGHT_REWORK_UNSENT_MS);
+    expect(sendCalls).toHaveLength(1);
   });
 });
 

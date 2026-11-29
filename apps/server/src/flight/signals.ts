@@ -19,6 +19,7 @@ import {
   FLIGHT_OLD_PARK_MS,
   FLIGHT_RED_PR_IDLE_MS,
   FLIGHT_RETIRED_SIGNAL_KINDS,
+  FLIGHT_REWORK_UNSENT_MS,
   FLIGHT_SEAT_WAITING_MS,
   FLIGHT_SIGNAL_KEEP_MS,
   FLIGHT_SIGNALS_SETTING,
@@ -26,6 +27,7 @@ import {
   type FlightState,
   type FlightTriage,
   FOR_THE_CONTROLLER,
+  fixKey,
   flakeNoteKey,
   GITHUB_RATE_SETTING,
   type GithubRateState,
@@ -35,6 +37,7 @@ import {
   noReportExitReason,
   type PullRequestView,
   parkedEventText,
+  type ReviewRow,
   type Run,
   seatDef,
   WAITING_OPERATOR_LABEL,
@@ -326,6 +329,39 @@ export function idleSeatsOwed(
     if (run === null || run.endedAt !== null) continue;
     const owed = store.undeliveredCommsTo(seat.id, run.id, run.startedAt, before);
     if (owed.length > 0) out.push({ seat: seat.id, run, owed });
+  }
+  return out;
+}
+
+/**
+ * Each live run in review whose current blocking review, reported at `at`, has had no fix line sent
+ * to its seat and no reply from it: the `rework_unsent` signal's facts, and the watch's next deadlines.
+ */
+export function reworkOwed(
+  store: Store,
+  repo: string,
+  since: number,
+  now: number,
+): { run: Run; review: ReviewRow; at: number }[] {
+  const out: { run: Run; review: ReviewRow; at: number }[] = [];
+  for (const run of store.runsOverlapping(since, now + 1)) {
+    const loop = run.loop;
+    const sha = store.runPush(run.id)?.sha;
+    if (run.repoId !== repo || run.endedAt !== null || loop?.phase !== "review" || !sha) continue;
+    if (loop.reviewWaivedSha === sha) continue;
+    const review = store
+      .reviewsOfRun(run.id)
+      .filter((r) => r.sha === sha && r.epoch === loop.epoch && r.state !== "superseded")
+      .at(-1);
+    if (
+      review?.state !== "reported" ||
+      review.blocking === 0 ||
+      review.endedAt === null ||
+      loop.reviewReplyTo === review.id ||
+      fixKey(run.id, loop.epoch, review.id) in store.claimedKeys(run.id)
+    )
+      continue;
+    out.push({ run, review, at: review.endedAt });
   }
   return out;
 }
@@ -679,6 +715,17 @@ export function flightSignals(i: {
         review.endedAt ?? now,
         `${run.agentId} run ${run.id} (${run.ticket ?? "no ticket"}): review ${review.id} on ${review.sha.slice(0, 7)} counts ${review.blocking} blocking, but no finding text is stored, so the author was not woken for rework`,
       );
+  }
+
+  // a run still in review whose blocking review's fix line never reached its seat: told once
+  for (const { run, review, at } of reworkOwed(store, repo, cutoff, now)) {
+    if (now - at < FLIGHT_REWORK_UNSENT_MS) continue;
+    raise(
+      "rework_unsent",
+      `${run.id}:${review.id}`,
+      at,
+      `${run.agentId} run ${run.id} (${run.ticket ?? "no ticket"}): review ${review.id} (round ${review.round}) on ${review.sha.slice(0, 7)} reported ${review.blocking} blocking at ${new Date(at).toISOString()}; its rework was not sent to the seat`,
+    );
   }
 
   for (const parkedRun of [

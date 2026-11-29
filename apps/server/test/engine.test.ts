@@ -326,6 +326,8 @@ interface Harness {
   ended: string[];
   endedReasons: Record<string, string | undefined>;
   taken: string[];
+  continued: { seatId: string; repoId: string; issue: number }[];
+  idleFlightWakes: { seatId: string; repoId: string; issue: number }[];
   /** Calls to the queue refill, and what it saw of `taken` each time (order checks). */
   refills: number[];
   listeners: Set<(e: SupervisorEvent) => void>;
@@ -460,6 +462,8 @@ function harness(): Harness {
     ended: [],
     endedReasons: {},
     taken: [],
+    continued: [],
+    idleFlightWakes: [],
     refills: [],
     listeners: new Set(),
     pushResults: [],
@@ -833,6 +837,10 @@ function harness(): Harness {
         rules: (repoId, mainSha) => x.rules(repoId, mainSha),
         refillQueues: async () => void x.refills.push(x.taken.length),
         takeNext: async (seatId) => void x.taken.push(seatId),
+        continueTicket: async (seatId, repoId, issue) =>
+          void x.continued.push({ seatId, repoId, issue }),
+        wakeFlightIfIdle: (seatId, repoId, issue) =>
+          void x.idleFlightWakes.push({ seatId, repoId, issue }),
         pollGithub: () => void x.polls++,
         fetchTicket: async () => ticketView(""),
         enabled: true,
@@ -5456,6 +5464,52 @@ describe("the engine runs reviews", () => {
     ]);
   });
 
+  // A round-1 blocking review whose seat state went stale before it reported (a turn flag left on,
+  // its row naming no run) planned no line: the author sat at its prompt until someone sent it.
+  it.each([
+    ["a turn flag left on", "turn", SEAT],
+    ["its seat row naming no run", "owner", `owner:${SEAT}`],
+  ] as const)(
+    "%s: a blocking review's rework reaches the author within a minute",
+    async (_what, state, put) => {
+      await toReview();
+      await h.engine.tick();
+      const id = first().id;
+      store.setSeatTurnStarted(SEAT, clock - MIN);
+      if (state === "turn") h.facts = { inTurn: true, resumedAt: null, rateLimitedUntil: null };
+      else {
+        const row = need(store.seatSession(SEAT));
+        store.setSeatSession({ ...row, runId: null });
+      }
+      clock += 1000;
+      reported(id, [finding("Important"), finding("Important")]);
+      await vi.waitFor(() => expect(store.review(id)?.state).toBe("reported"));
+      const reportedAt = clock;
+      await h.engine.reconcileRun(RUN);
+      expect(sentKeys()).toEqual([]);
+      clock += MIN;
+      await h.engine.tick();
+      expect(clock - reportedAt).toBeLessThanOrEqual(MIN);
+      expect(h.staleTurns).toEqual([put]);
+      expect(sentKeys()).toEqual([`fix:${RUN}:0:${id}`]);
+      expect(h.sent[0]?.text).toContain("a Important thing");
+    },
+  );
+
+  it("leaves a turn begun after the blocking review alone", async () => {
+    await toReview();
+    await h.engine.tick();
+    const id = first().id;
+    h.facts = { inTurn: true, resumedAt: null, rateLimitedUntil: null };
+    reported(id, [finding("Important")]);
+    await vi.waitFor(() => expect(store.review(id)?.state).toBe("reported"));
+    store.setSeatTurnStarted(SEAT, clock + 1000);
+    clock += 3 * MIN;
+    await h.engine.tick();
+    expect(h.staleTurns).toEqual([]);
+    expect(sentKeys()).toEqual([]);
+  });
+
   it("stores a concise review hand-off without parking the author", async () => {
     await toReview();
     const findings = Array.from({ length: 6 }, () => ({
@@ -6396,6 +6450,9 @@ describe("the engine runs reviews", () => {
       const texts = loopTexts();
       expect(texts).toContain(leftOpenText(7));
       expect(texts).not.toContain(closedIssueText(7));
+      expect(h.continued).toEqual([{ seatId: SEAT, repoId: REPO, issue: 7 }]);
+      expect(h.taken).toEqual([]);
+      expect(h.idleFlightWakes).toEqual([]);
     });
     it("a ticket another run has open goes back to In progress", async () => {
       h.stepResults.close = [{ ok: true, left: true }];
@@ -6413,6 +6470,7 @@ describe("the engine runs reviews", () => {
       expect(h.moves).toContainEqual({ runId: RUN, repoId: REPO, issue: 7, column: "Done" });
       expect(loopTexts()).toContain(closedIssueText(7));
       expect(loopTexts()).not.toContain(leftOpenText(7));
+      expect(h.idleFlightWakes).toEqual([{ seatId: SEAT, repoId: REPO, issue: 7 }]);
     });
     it("merges without resuming the author's missing CLI", async () => {
       await toReview();

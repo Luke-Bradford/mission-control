@@ -87,7 +87,7 @@ import { cachedDiskUse } from "./disk/use.ts";
 import { releaseAtAccountStop } from "./engine/account-release.ts";
 import { createEngine, type Engine, reviewerOf } from "./engine/engine.ts";
 import { createPublisher } from "./engine/publish.ts";
-import { refillQueues, takeNext } from "./engine/queue.ts";
+import { continueTicket, refillQueues, takeNext } from "./engine/queue.ts";
 import { RepoRulesError, readRepoRules } from "./engine/rules.ts";
 import { recordingShotSaves, runSilenceCheck } from "./engine/silence.ts";
 import { seedExternalReviewAsks } from "./external-pr-control.ts";
@@ -99,6 +99,7 @@ import { MergeConflicts } from "./flight/merge-conflicts.ts";
 import { deliversToFlight, readFlightMode } from "./flight/mode.ts";
 import { operatorCall } from "./flight/operator-call.ts";
 import { flightSeat } from "./flight/seat.ts";
+import { recordSeatCall } from "./flight/signals.ts";
 import { createCrewTidy } from "./flight/tidy.ts";
 import { createFlightTools } from "./flight/tools.ts";
 import { createFlightWatch } from "./flight/watch.ts";
@@ -1071,6 +1072,39 @@ export async function main(): Promise<void> {
         },
         seatId,
       ),
+    continueTicket: (seatId, repoId, issue) =>
+      continueTicket(
+        {
+          config,
+          store,
+          supervisor,
+          login: hubLogin,
+          rules: engineRules,
+          readCard: async (cardRepoId, cardIssue) => {
+            const repo = config.repos.find((r) => r.id === cardRepoId);
+            return repo === undefined
+              ? null
+              : fetchCardNow(repo, cardIssue, makeGql(await githubToken()));
+          },
+          enabled: engineOn,
+          transientTakes,
+          now: Date.now,
+          log: (line) => log(`engine: ${line}`),
+          onNotes: () => bus.emit("attention"),
+        },
+        seatId,
+        repoId,
+        issue,
+      ),
+    wakeFlightIfIdle: (seatId, repoId, issue) => {
+      recordSeatCall(store, repoId, {
+        seat: seatId,
+        reason: `No Ready ticket after closing #${issue}; promote the next ticket.`,
+        ref: `${repoId}#${issue}`,
+        at: Date.now(),
+      });
+      bus.emit("attention");
+    },
     toolActivity: (seatId, runId) => {
       const mcp = mcpCalls.activity(runId);
       return seatTerminal === null

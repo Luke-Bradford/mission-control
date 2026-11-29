@@ -4,7 +4,7 @@ export { fillLoopText, RATE_LIMIT_RETRY_MS } from "./loop-shared.ts";
 
 /** The first loop's texts: what a seat is told when `mc report_evidence` is taken or refused. */
 import { clockHm } from "./hud.ts";
-import { COMMIT_PATHS_NAMED, REFERENCE_ADVICE } from "./mcp.ts";
+import { COMMIT_PATHS_NAMED, noteIsPartOf, REFERENCE_ADVICE } from "./mcp.ts";
 import type { MoveColumn } from "./repos.ts";
 import {
   carriedFrom,
@@ -224,6 +224,8 @@ export const CI_FLAKED_EVENT_PREFIX = "CI flaked on ";
 export const CI_RERUN_FAILED_EVENT_PREFIX = "CI failed again on the re-run of ";
 /** A CI failure owed to a seat still unsent this long after it was recorded is recovered. */
 export const CI_RELAY_RECOVER_MS = 2 * 60_000;
+/** A blocking review's fix line still unsent this long after the review reported is recovered. */
+export const FIX_RELAY_RECOVER_MS = 30_000;
 /** An attach still replaying this long, with a line owed to the seat, is finished by the hub. */
 export const RELAY_ATTACH_STUCK_MS = 60_000;
 /** How far back the recovery looks for the failure's event. */
@@ -492,10 +494,8 @@ export const leftOpenText = (issue: number): string =>
   `left #${issue} open: the PR is part of the ticket`;
 
 /**
- * Whether a merged PR's body names ticket `issue` of `repo` (`owner/name`) only as a part of it
- * ("Part of #N", "Refs #N", any case) and never with a closing keyword (Closes, Fixes, Resolves).
- * A bare `#N` is this repo's; `owner/name#N` counts only when it is this repo. A body that names
- * the ticket not at all is not part-only: the engine closes the ticket as before.
+ * Whether a merged PR's body is a stage of ticket `issue` and never closes that ticket. The stage
+ * markers are shared with PR drafting; a bare `#N` is this repo's, and `owner/name#N` must name it.
  */
 export function prIsPartOf(body: string, repo: string, issue: number): boolean {
   const mine = (words: string): boolean =>
@@ -504,7 +504,7 @@ export function prIsPartOf(body: string, repo: string, issue: number): boolean {
         new RegExp(`\\b(?:${words})\\b:?\\s+(?:([\\w.-]+/[\\w.-]+))?#${issue}(?!\\d)`, "gi"),
       ),
     ].some((m) => m[1] === undefined || m[1].toLowerCase() === repo.toLowerCase());
-  return mine("part\\s+of|refs?|references?") && !mine("close[sd]?|fix(?:e[sd])?|resolve[sd]?");
+  return noteIsPartOf(body, issue, repo) && !mine("close[sd]?|fix(?:e[sd])?|resolve[sd]?");
 }
 export const deletedRemoteText = (branch: string): string => `deleted origin's ${branch}`;
 export const deletedLocalText = (branch: string): string => `deleted the local branch ${branch}`;
@@ -885,6 +885,8 @@ export type LoopAction =
   | { kind: "clear-note"; key: string }
   | { kind: "end-run" }
   | { kind: "take-next" }
+  /** Starts the next slice of a ticket a part-only PR left open. */
+  | { kind: "continue-ticket" }
   | { kind: "event"; text: string }
   | { kind: "request-review"; sha: string; attempt: number }
   | { kind: "supersede-review"; reviewId: number }
@@ -1164,7 +1166,7 @@ function afterMerge(s: LoopSnapshot): LoopAction[] {
   }
   actions.push(...doneMove(s.loop), { kind: "end-run" });
   if (todo("delete-local")) actions.push({ kind: "delete-local-branch" });
-  actions.push({ kind: "take-next" });
+  actions.push({ kind: s.loop.leftOpen === true ? "continue-ticket" : "take-next" });
   return actions;
 }
 
@@ -1329,6 +1331,13 @@ function stateStep(s: LoopSnapshot): Step {
       return unchanged({ ...seen, phase: "working" });
     }
     if (headCommit === null) {
+      if (evidence.ruling) {
+        return park(
+          seen,
+          "close-out",
+          `${seat.call} reported a close-out with no commit; FLIGHT should close or reopen the ticket`,
+        );
+      }
       return park(
         seen,
         "nothing",
@@ -1555,7 +1564,7 @@ type DesiredNote = { noteKind: LoopNoteKind; text: string };
 /** The note keys the loop wants open, with their kind and text. */
 function desiredNotes(s: LoopSnapshot, loop: RunLoop): Map<string, DesiredNote> {
   const notes = new Map<string, DesiredNote>();
-  const { ticket, runId, pushed, seat } = s;
+  const { ticket, runId, pushed, seat, evidence } = s;
   if (loop.rerun?.flaked === true) {
     notes.set(flakeNoteKey(runId, loop.rerun.sha), {
       noteKind: "flag",
@@ -1565,7 +1574,10 @@ function desiredNotes(s: LoopSnapshot, loop: RunLoop): Map<string, DesiredNote> 
   if (loop.phase === "parked") {
     notes.set(blockedNoteKey(runId, loop.epoch), {
       noteKind: "blocked",
-      text: `${ticket.ref} parked: ${loop.hold?.reason ?? "parked"}${budgetDecisionText(loop.hold)}`,
+      text:
+        loop.hold?.kind === "close-out"
+          ? `${ticket.ref}: ${seat.call} reported a close-out with no commit. Close or reopen the ticket.\n\n${evidence?.note ?? "No report was stored."}`
+          : `${ticket.ref} parked: ${loop.hold?.reason ?? "parked"}${budgetDecisionText(loop.hold)}`,
     });
   }
   // an ended run keeps only its blocked note: the seat's rate limit belongs to its next run

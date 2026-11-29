@@ -465,18 +465,42 @@ describe("state step", () => {
     }
   });
 
-  it("6: a report with no commit at all parks at once, saying nothing was committed", () => {
-    for (const ruling of [false, true]) {
-      const r = reconcile(snap({ evidence: { id: 1, at: 1, ruling } }));
-      expect(r.loop.phase).toBe("parked");
-      expect(r.loop.hold).toMatchObject({
-        kind: "nothing",
-        reason: "SULU reported, but nothing was committed, so there is nothing to push",
-        ended: true,
-      });
-      expect(r.loop.reportedEvidenceId).toBe(1);
-      expect(r.actions.some((a) => a.kind === "push")).toBe(false);
-    }
+  it("6: a ruling with no commit closes out, tells FLIGHT once, and frees the seat", () => {
+    const s = snap({
+      evidence: { id: 1, at: 1, ruling: true, note: "Ruling: the ticket is already met." },
+    });
+    const r = reconcile(s);
+    expect(r.loop).toMatchObject({
+      phase: "parked",
+      reportedEvidenceId: 1,
+      hold: { kind: "close-out", ended: true },
+    });
+    expect(r.actions).toEqual(
+      expect.arrayContaining([
+        { kind: "end-run" },
+        { kind: "take-next" },
+        {
+          kind: "note",
+          key: "blocked:r1:0",
+          noteKind: "blocked",
+          text: "owner/repo#7: SULU reported a close-out with no commit. Close or reopen the ticket.\n\nRuling: the ticket is already met.",
+        },
+      ]),
+    );
+    expect(r.actions.filter((a) => a.kind === "note")).toHaveLength(1);
+    expect(r.actions.some((a) => a.kind === "push")).toBe(false);
+  });
+
+  it("6: a report without a ruling and no commit still parks", () => {
+    const r = reconcile(snap({ evidence: { id: 1, at: 1, ruling: false } }));
+    expect(r.loop.phase).toBe("parked");
+    expect(r.loop.hold).toMatchObject({
+      kind: "nothing",
+      reason: "SULU reported, but nothing was committed, so there is nothing to push",
+      ended: true,
+    });
+    expect(r.loop.reportedEvidenceId).toBe(1);
+    expect(r.actions.some((a) => a.kind === "push")).toBe(false);
   });
 
   it("6: a report starts the push clock for the newest commit", () => {
@@ -3763,6 +3787,22 @@ describe("merge workspace", () => {
       ),
     );
     expect(after(r)).toEqual(["end-run", "delete-local-branch", "take-next", "event:merged"]);
+  });
+
+  it("continues the same ticket after a part-only PR leaves it open", () => {
+    const r = reconcile(
+      merge(
+        {},
+        {
+          leftOpen: true,
+          merging: {
+            sha: SHA,
+            done: ["ready", "merge", "close", "file-minor", "delete-remote"],
+          },
+        },
+      ),
+    );
+    expect(after(r)).toEqual(["end-run", "delete-local-branch", "continue-ticket", "event:merged"]);
   });
 
   it("a PR merged by hand gets the same sequence", () => {

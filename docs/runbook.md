@@ -971,7 +971,10 @@ hub holding the crew lock) carries a loop. A writer run started without one cann
   back by the usual wake. A seat waiting on a dialog and a turn begun since the failure are left
   alone; the 30-minute `red_pr_idle` signal still wakes FLIGHT. Each recovery is a loop event
   ("…; set it back", "…; finished it", "…; interrupted it", "…; set this run aside"). A pass raises "Ready for review" in Needs you. Review fixes go to the seat by message: it
-  commits and reports again, and the engine pushes to the same PR.
+  commits and reports again, and the engine pushes to the same PR. A blocking review's fix line
+  still unsent 30 seconds after the review reported is held back the same way, and the hub puts
+  it right the same way, so the findings reach the author within a minute; the 10-minute
+  `rework_unsent` signal wakes FLIGHT if they still have not.
 - **Parked.** Any limit parks the run with a Blocked note (and, in a `merge` repo, the card in
   *Blocked*). Your next message to the seat resumes it; the seat then needs a new commit, or a
   note starting `Ruling:`, before it can report again. A run parked because its PR was closed
@@ -1469,6 +1472,7 @@ never counts.
 | `idle_seat` | a seat is idle 10 minutes with startable work queued |
 | `wake_stuck` | a set-aside run's wake met the same hub error (a 502, such as its dependencies not reinstalling) on two passes in a row; the hub keeps trying every pass. The evidence names the run and the error. Once per run |
 | `red_pr_idle` | a live run's PR is still red on its pushed sha 30 minutes after CI failed again on the hub's re-run, and its seat has started no turn, made no commit and sent no report since. The evidence names the run, the PR, the sha and whether the failure reached the seat. Once per run and sha |
+| `rework_unsent` | a live run is still in review 10 minutes after a blocking review of its pushed sha reported, and no fix line went to its seat (and the seat has not replied to that review). It wakes FLIGHT at once, even within the minimum gap after another wake, and the watch looks again at each such review's 10-minute mark. The evidence names the seat, run, ticket, review, round, sha and blocking count. Once per run and review |
 | `message_undelivered` | a seat idle on its open run has not taken a message sent to it (to the seat, for no other run) since the run started, 5 minutes after it was sent. It wakes FLIGHT at once, even within the minimum gap after another wake, and the watch looks again at each such message's 5-minute mark. The evidence names the seat, run, ticket and each message not taken, with its sender and time. Once per run and oldest such message |
 | `seat_waiting` | a seat has sat idle at its prompt 30 minutes with its build run still in `working` and unreported (no report, push or error reason) and no open question to FLIGHT. The evidence names the seat, run and ticket, and what it waits on (`waiting on FLIGHT`, `the operator` or a ticket) with its whole last message. Once per run and turn end |
 | `old_park` | a run has been parked for 15 minutes |

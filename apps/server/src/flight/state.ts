@@ -1900,10 +1900,14 @@ const URGENT_CATEGORIES: readonly string[] = [
   "unheld",
 ];
 
-/** Signals that wake FLIGHT at once: a seat's call, and a message an idle seat never took (#2342). */
+/**
+ * Signals that wake FLIGHT at once: a seat's call, a message an idle seat never took (#2342), and
+ * a blocking review whose rework never reached its author.
+ */
 const URGENT_SIGNALS: readonly (typeof FLIGHT_SIGNAL_KINDS)[number][] = [
   "seat_call",
   "message_undelivered",
+  "rework_unsent",
 ];
 
 /** Whether a changed fact set adds an urgent fact: one of the categories above, or an urgent signal. */
