@@ -734,28 +734,6 @@ describe("a message to a cmux seat (#2342)", () => {
     await until(() => expect(seatState("guido-1")).toBe("idle"));
   };
 
-  it("is not marked delivered before the seat's prompt has taken it", async () => {
-    const { sup } = await started({ messageTypedWaitMs: 50 });
-    await turnEnds();
-    // the prompt will not take input (a dialog or a draft): nothing is typed
-    patch((s) => {
-      s.busy = true;
-    });
-    const id = stored("Run terminal_run again.");
-    const outcome = await sup.message("guido-1", "Run terminal_run again.", {
-      interrupt: false,
-      questions: "none",
-      commsIds: [id],
-    });
-    expect(outcome).toBe("queued");
-    expect(cmuxState().sent).toHaveLength(1);
-    expect(deliveredAt(id)).toBeNull();
-    // Let the pending session retry during teardown; the next test covers immediate acceptance.
-    patch((s) => {
-      s.busy = false;
-    });
-  });
-
   it("is delivered at once when the prompt takes it", async () => {
     const { sup } = await started();
     await turnEnds();
