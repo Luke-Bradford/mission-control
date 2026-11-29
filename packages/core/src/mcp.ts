@@ -584,9 +584,10 @@ export const isPrRefsLine = (line: string, issue: number): boolean =>
   line.trim() === prRefsLine(issue) || line.trim() === `Part of #${issue}.`;
 /** Whether a report note says the PR is a stage of ticket `issue`. */
 export const noteIsPartOf = (note: string, issue: number): boolean =>
-  new RegExp(`\\b(?:part\\s+of|refs?)\\s+#${issue}(?!\\d)|\\bslice\\s+\\d+\\s+of\\s+\\d+\\b|\\brefs?\\s*,?\\s+not\\s+closes?\\b`, "i").test(
-    note,
-  );
+  new RegExp(
+    `\\b(?:part\\s+of|refs?)\\s+#${issue}(?!\\d)|\\bslice\\s+\\d+\\s+of\\s+\\d+\\b|\\brefs?\\s*,?\\s+not\\s+closes?\\b`,
+    "i",
+  ).test(note);
 /**
  * Whether a run's report leaves ticket `issue` open: its note says the PR is part of it, or it
  * leaves a Done-when line not met. Its PR then says "Refs #n.", never "Closes #n.".

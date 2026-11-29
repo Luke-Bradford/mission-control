@@ -722,8 +722,7 @@ export async function fetchBoard(
       const mapped = boardItem(repo, { ...card, content: issue }, now);
       if (mapped === "unmapped") {
         if (!wasListed) unmapped++;
-      }
-      else if (mapped !== null) {
+      } else if (mapped !== null) {
         if (prior === -1) {
           recovered.push(mapped);
           if (!wasListed) raw++;

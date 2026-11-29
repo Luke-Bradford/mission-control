@@ -4002,15 +4002,15 @@ describe("push and draft_pr", () => {
     it("adds no closing line to a body that names a slice", async () => {
       await pushed();
       await pr("feat: x", "Slice 1 of 4.");
-      expect(ghCalls()[1]?.body).toBe(
-        "Slice 1 of 4.\n\nOpened by GUIDO-1 (Mission Control).\n",
-      );
+      expect(ghCalls()[1]?.body).toBe("Slice 1 of 4.\n\nOpened by GUIDO-1 (Mission Control).\n");
     });
 
     it("adds no closing line to a body that says Refs, not Closes", async () => {
       await pushed();
       await pr("feat: x", "Refs, not Closes.");
-      expect(ghCalls()[1]?.body).toBe("Refs, not Closes.\n\nOpened by GUIDO-1 (Mission Control).\n");
+      expect(ghCalls()[1]?.body).toBe(
+        "Refs, not Closes.\n\nOpened by GUIDO-1 (Mission Control).\n",
+      );
     });
 
     it("refuses a staged body that also closes the run's issue", async () => {
