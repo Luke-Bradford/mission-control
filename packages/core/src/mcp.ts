@@ -582,10 +582,14 @@ export const prRefsLine = (issue: number): string => `Refs #${issue}.`;
 /** Whether `line` is the hub's non-closing line for `issue`: "Refs #n.", or "Part of #n." in older PRs. */
 export const isPrRefsLine = (line: string, issue: number): boolean =>
   line.trim() === prRefsLine(issue) || line.trim() === `Part of #${issue}.`;
-/** Whether a report note says the PR is a stage of ticket `issue`. */
-export const noteIsPartOf = (note: string, issue: number): boolean =>
+/** Whether a report note says the PR is a stage of ticket `issue`, optionally in `repo`. */
+export const noteIsPartOf = (note: string, issue: number, repo?: string): boolean =>
   new RegExp(
-    `\\b(?:part\\s+of|refs?)\\s+#${issue}(?!\\d)|\\bslice\\s+\\d+\\s+of\\s+\\d+\\b|\\brefs?\\s*,?\\s+not\\s+closes?\\b`,
+    `\\b(?:part\\s+of|refs?)\\s+(?:#${issue}(?!\\d)${
+      repo === undefined
+        ? ""
+        : `|${repo.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&")}#${issue}(?!\\d)`
+    })|\\bslice\\s+\\d+\\s+of\\s+\\d+\\b|\\brefs?\\s*,?\\s+not\\s+closes?\\b`,
     "i",
   ).test(note);
 /**

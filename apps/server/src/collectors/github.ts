@@ -716,9 +716,9 @@ export async function fetchBoard(
       if (!isObj(card)) continue;
       const wasListed = listed.has(issue.number);
       const prior = items.findIndex((item) => item.issueNumber === issue.number);
-      // The project item list can keep a closed snapshot after GitHub has reopened the issue.
+      // The project item list can retain a closed or Done snapshot after GitHub has reopened it.
       // The open-issues read is authoritative for that card on this refresh.
-      if (prior !== -1 && !items[prior]?.closed) continue;
+      if (prior !== -1 && !items[prior]?.closed && items[prior]?.state !== "done") continue;
       const mapped = boardItem(repo, { ...card, content: issue }, now);
       if (mapped === "unmapped") {
         if (!wasListed) unmapped++;
