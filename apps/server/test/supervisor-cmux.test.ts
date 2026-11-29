@@ -795,7 +795,9 @@ describe("a Claude run in cmux", () => {
 
     await until(() =>
       expect(log).toHaveBeenCalledWith(
-        expect.stringContaining(`Claude exited in the seat's workspace (its process ${claude.pid} is gone)`),
+        expect.stringContaining(
+          `Claude exited in the seat's workspace (its process ${claude.pid} is gone)`,
+        ),
       ),
     );
     expect(log).toHaveBeenCalledWith(
@@ -804,10 +806,14 @@ describe("a Claude run in cmux", () => {
   });
 
   it.each([
-    ["operator", (sup: Awaited<ReturnType<typeof make>>["sup"], _runId: string) =>
-      sup.endRun("guido-1")],
-    ["engine", (sup: Awaited<ReturnType<typeof make>>["sup"], runId: string) =>
-      sup.endRunByEngine(runId)],
+    [
+      "operator",
+      (sup: Awaited<ReturnType<typeof make>>["sup"], _runId: string) => sup.endRun("guido-1"),
+    ],
+    [
+      "engine",
+      (sup: Awaited<ReturnType<typeof make>>["sup"], runId: string) => sup.endRunByEngine(runId),
+    ],
   ])("logs when the %s ends a Claude run", async (owner, end) => {
     const claude = spawn("sleep", ["60"], { stdio: "ignore" });
     fakeCmux({ claudePid: claude.pid });
