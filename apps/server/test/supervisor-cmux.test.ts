@@ -500,10 +500,14 @@ describe("a Claude run in cmux", () => {
     claude.kill("SIGKILL");
 
     await until(() => expect(store.run(runId)?.endedAt).not.toBeNull());
-    await until(() =>
-      expect(cmuxState().closeAttempts?.filter((id) => id === workspace)).toHaveLength(2),
-    );
-    expect(store.getSetting(cmuxWorkspaceKey(runId))).not.toBeNull();
+    // Each refused close is two calls (--force, then plain), so count the forced ones: the session's
+    // try and the supervisor's retry. A poll can land between them or after both (#2302).
+    const forcedCloses = () =>
+      cmuxState().calls.filter(
+        (c) =>
+          c.includes("close-workspace") && c.includes("--force") && c.includes(workspace ?? ""),
+      );
+    await until(() => expect(forcedCloses().length).toBeGreaterThanOrEqual(2));    expect(store.getSetting(cmuxWorkspaceKey(runId))).not.toBeNull();
   });
 
   it("a workspace cmux will not close after Claude exits keeps the seat's next start until it closes", async () => {
