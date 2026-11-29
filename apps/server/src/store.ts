@@ -5892,7 +5892,9 @@ export class Store {
   /** Moves a run, and the commits it made on its old branch, to a renamed branch. */
   moveRunBranch(runId: string, from: string, to: string): void {
     this.transaction(() => {
-      this.db.prepare("UPDATE runs SET branch = ? WHERE id = ? AND branch = ?").run(to, runId, from);
+      this.db
+        .prepare("UPDATE runs SET branch = ? WHERE id = ? AND branch = ?")
+        .run(to, runId, from);
       this.db
         .prepare("UPDATE run_commits SET branch = ? WHERE run_id = ? AND branch = ?")
         .run(to, runId, from);
