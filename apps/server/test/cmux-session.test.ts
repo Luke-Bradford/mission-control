@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SessionEvent } from "@mc/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -365,7 +365,7 @@ describe("trustMenu", () => {
     expect(trustMenu(" Quick safety check: Is this a project you trust?\n%")).toBeNull();
   });
 
-  it("the launcher writes Claude's pid and waits for its outcome", () => {
+  it("the foreground launch parent writes Claude's pid and outcome", () => {
     const text = launcherScript({
       command: "claude",
       args: [],
@@ -373,10 +373,84 @@ describe("trustMenu", () => {
       nodeDir: "/n",
       envFile: null,
       pidFile: "/run/claude.pid",
+      exitFile: "/run/claude.exit",
     });
-    expect(text).toContain("echo $claude_pid > '/run/claude.pid'");
-    expect(text.indexOf("wait $claude_pid")).toBeGreaterThan(text.indexOf("echo $claude_pid"));
+    expect(text).toContain('spawn(command,args,{stdio:"inherit"})');
+    expect(text).toContain("'/run/claude.pid'");
+    expect(text).toContain("'/run/claude.exit'");
+    expect(text).not.toContain(" &\n");
   });
+
+  // cmux owns a macOS PTY. A background zsh job receives /dev/null instead of that terminal.
+  it.skipIf(process.platform !== "darwin")(
+    "keeps Claude's terminal input open while recording its pid and outcome",
+    async () => {
+      const input = join(root, "received");
+      const pidFile = join(root, "claude.pid");
+      const exitFile = join(root, "claude.exit");
+      const reader = join(root, "read-claude.zsh");
+      writeFileSync(
+        reader,
+        `#!/bin/zsh\nread value\nprint -r -- $value > ${JSON.stringify(input)}\n`,
+        { mode: 0o700 },
+      );
+      const launcher = join(root, "launch.zsh");
+      writeFileSync(
+        launcher,
+        launcherScript({
+          command: reader,
+          args: [],
+          env: {},
+          nodeDir: dirname(process.execPath),
+          envFile: null,
+          pidFile,
+          exitFile,
+        }),
+        { mode: 0o700 },
+      );
+      const ptyProxy = [
+        "import os,select,sys",
+        "pid,fd=os.forkpty()",
+        "if pid==0: os.execv('/bin/zsh',['zsh','-f',sys.argv[1]])",
+        "stdin_open=True",
+        "while True:",
+        " ready,_,_=select.select([fd]+([sys.stdin.fileno()] if stdin_open else []),[],[])",
+        " if fd in ready:",
+        "  try: data=os.read(fd,1024)",
+        "  except OSError: break",
+        "  if not data: break",
+        "  os.write(sys.stdout.fileno(),data)",
+        " if stdin_open and sys.stdin.fileno() in ready:",
+        "  data=os.read(sys.stdin.fileno(),1024)",
+        "  if data: os.write(fd,data)",
+        "  else: stdin_open=False",
+        "_,status=os.waitpid(pid,0)",
+        "sys.exit(os.waitstatus_to_exitcode(status))",
+      ].join("\n");
+      const pty = spawn("/usr/bin/python3", ["-c", ptyProxy, launcher], {
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      let ptyOutput = "";
+      pty.stdout.on("data", (data: Buffer) => {
+        ptyOutput += data;
+      });
+      pty.stderr.on("data", (data: Buffer) => {
+        ptyOutput += data;
+      });
+      await wait(() => existsSync(pidFile) || pty.exitCode !== null);
+      expect(existsSync(pidFile), ptyOutput).toBe(true);
+      pty.stdin.write("through-the-pty\n");
+      pty.stdin.end();
+      await new Promise<void>((resolve, reject) => {
+        pty.once("error", reject);
+        pty.once("exit", (code) =>
+          code === 0 ? resolve() : reject(new Error(`launcher exited ${code}`)),
+        );
+      });
+      expect(readFileSync(input, "utf8").trim()).toBe("through-the-pty");
+      expect(JSON.parse(readFileSync(exitFile, "utf8"))).toEqual({ code: 0, signal: null });
+    },
+  );
 });
 
 describe("startCmuxSession", () => {
