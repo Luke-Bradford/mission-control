@@ -205,7 +205,9 @@ How a step runs
    work. The seat ends the step with `report_evidence`, accepted only at a node the seat works. A
    plain reply does not end a step: once the brief has been delivered and the seat has since gone
    idle with no evidence for that step, the engine nudges once; idle again with still none, the step
-   fails. Lines from the operator, answers to `ask_operator` and suite results go to the seat as today and
+   fails. A seat waiting on its own hub tool call (an mc call not yet answered, or a terminal command
+   still running) is not idle: it gets no nudge, and its nudges count again from when the call ends,
+   when the engine tells it the result is ready. Lines from the operator, answers to `ask_operator` and suite results go to the seat as today and
    change nothing in the loop.
 2. At a checks node the engine pushes the run's new hub-made commits first (Plan 6's push), then
    judges the node's `ci` checks from GitHub for that head sha and its `rule` checks from the diff.

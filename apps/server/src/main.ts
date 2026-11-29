@@ -33,6 +33,7 @@ import {
   COMMS_MC,
   evidenceSectionText,
   LOOPBACK_HOST,
+  mergeToolActivity,
   QA_RETENTION_DAYS,
   type RepoId,
   ROLE_PROMPT_DIR,
@@ -1067,6 +1068,12 @@ export async function main(): Promise<void> {
         },
         seatId,
       ),
+    toolActivity: (seatId, runId) => {
+      const mcp = mcpCalls.activity(runId);
+      return seatTerminal === null
+        ? mcp
+        : mergeToolActivity(mcp, seatTerminal.activity(seatId, runId));
+    },
     enabled: engineOn,
     crewOn: () => supervisor.status().enabled,
     hubStartedAt,

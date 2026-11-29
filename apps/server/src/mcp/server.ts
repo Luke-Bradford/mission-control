@@ -1,5 +1,7 @@
 import {
   type CrewMode,
+  type HubToolActivity,
+  type HubToolSpan,
   MC_MCP_SERVER,
   MCP_PATH,
   MCP_PROTOCOL_VERSIONS,
@@ -48,16 +50,44 @@ export interface McTool {
  */
 export class McpCalls {
   private readonly calls = new Set<Promise<unknown>>();
+  /** Each run's calls in flight, by when they started. */
+  private readonly open = new Map<string, Set<{ startedAt: number }>>();
+  /** Each run's last call that ended. */
+  private readonly last = new Map<string, HubToolSpan>();
 
-  /** Counts `p` as in flight until it settles; returns it as it is. */
-  track<T>(p: Promise<T>): Promise<T> {
+  private readonly now: () => number;
+
+  constructor(now: () => number = Date.now) {
+    this.now = now;
+  }
+
+  /** Counts `p` as in flight until it settles, as `runId`'s when given; returns it as it is. */
+  track<T>(p: Promise<T>, runId?: string): Promise<T> {
+    const span = { startedAt: this.now() };
+    if (runId !== undefined) {
+      const set = this.open.get(runId) ?? new Set();
+      set.add(span);
+      this.open.set(runId, set);
+    }
     const done = p.then(
       () => {},
       () => {},
     );
     this.calls.add(done);
-    void done.then(() => this.calls.delete(done));
+    void done.then(() => {
+      this.calls.delete(done);
+      if (runId === undefined) return;
+      const set = this.open.get(runId);
+      set?.delete(span);
+      if (set?.size === 0) this.open.delete(runId);
+      this.last.set(runId, { startedAt: span.startedAt, endedAt: this.now() });
+    });
     return p;
+  }
+
+  /** Whether `runId` has a call in flight, and its last call that ended. */
+  activity(runId: string): HubToolActivity {
+    return { busy: (this.open.get(runId)?.size ?? 0) > 0, last: this.last.get(runId) ?? null };
   }
 
   private stopped = false;
@@ -253,7 +283,7 @@ export function registerMcp(app: FastifyInstance, deps: McpDeps): void {
           };
         }
         const call = callTool(who, id, msg.params);
-        return deps.calls === undefined ? call : deps.calls.track(call);
+        return deps.calls === undefined ? call : deps.calls.track(call, who.runId);
       }
       default:
         // includes `server/discover`, which makes the CLI fall back to `initialize`
