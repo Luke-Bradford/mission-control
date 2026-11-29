@@ -5,10 +5,10 @@
  * go to files the hub reads; the pane stays open for the operator to watch.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   CHECK_BASH_TIMEOUT_MS,
   guardDecision,
@@ -77,6 +77,14 @@ export const terminalScratchDir = (dbPath: string) =>
     createHash("sha256").update(resolve(dbPath)).digest("hex").slice(0, 16),
   );
 
+/** Hub-owned Seatbelt profiles stay outside every terminal pane's writable scratch directory. */
+export const terminalProfileDir = (dbPath: string) =>
+  join(
+    tmpdir(),
+    "mission-control-seat-terminal-profiles",
+    createHash("sha256").update(resolve(dbPath)).digest("hex").slice(0, 16),
+  );
+
 const sandboxPath = (path: string) => {
   if (
     [...path].some(
@@ -89,6 +97,25 @@ const sandboxPath = (path: string) => {
   )
     throw new Error("Terminal sandbox path contains an unsafe character.");
   return `"${path}"`;
+};
+
+/** Seatbelt matches physical paths, so resolve temporary-directory symlinks before writing rules. */
+const sandboxRealpath = (path: string) => {
+  let existing = resolve(path);
+  const missing: string[] = [];
+  while (!existsSync(existing)) {
+    missing.unshift(basename(existing));
+    const parent = dirname(existing);
+    if (parent === existing) break;
+    existing = parent;
+  }
+  try {
+    return join(realpathSync(existing), ...missing);
+  } catch {
+    // A credential directory may already be unreadable to the hub process. Keep its lexical path
+    // in the deny rule rather than preventing every terminal from starting.
+    return resolve(path);
+  }
 };
 
 /**
@@ -131,9 +158,9 @@ export function terminalSandboxProfile(input: {
     '(deny process-exec (literal "/usr/bin/open"))',
     '(deny process-exec (literal "/usr/bin/osascript"))',
     "(deny file-write*)",
-    `(allow file-write* (subpath ${sandboxPath(resolve(input.worktree))}))`,
-    `(allow file-write* (subpath ${sandboxPath(resolve(input.scratch))}))`,
-    ...denied.map((path) => `(deny file-read* (subpath ${sandboxPath(resolve(path))}))`),
+    `(allow file-write* (subpath ${sandboxPath(sandboxRealpath(input.worktree))}))`,
+    `(allow file-write* (subpath ${sandboxPath(sandboxRealpath(input.scratch))}))`,
+    ...denied.map((path) => `(deny file-read* (subpath ${sandboxPath(sandboxRealpath(path))}))`),
   ].join("\n");
 }
 
@@ -237,6 +264,8 @@ interface SeatTerminalDeps {
   cmux: Pick<Cmux, "workspaces" | "newPane" | "sendPane" | "closePane" | "paneAlive">;
   /** Where the hub keeps each command's script, output and exit code. */
   dir: string;
+  /** Where the hub keeps Seatbelt profiles, outside terminal-writable scratch space. */
+  profileDir?: string;
   /** The push gate's recorder: a configured check that passes here counts at push. */
   checks?: Pick<CheckRecorder, "admit" | "release" | "begin" | "end">;
   /** The shared test lock: a full suite typed here waits its turn like one run in the sandbox. */
@@ -251,6 +280,8 @@ interface SeatTerminalDeps {
   commandGuard?: (input: TerminalRun) => string | null;
   /** Seatbelt profile for the pane; absent only in isolated unit fixtures. */
   sandboxProfile?: (worktree: string) => string;
+  /** Pane command builder; isolated fixtures can avoid requiring macOS sandbox-exec. */
+  paneShell?: (profileFile?: string) => string;
   log?(message: string): void;
 }
 
@@ -263,12 +294,20 @@ export interface SeatTerminal {
 }
 
 /** The pane keeps the operator's toolchain, but never the hub or provider credentials. */
-export function terminalPaneShell(profile?: string, command?: string): string {
+export function terminalPaneCommand(profileFile: string, command?: string): string {
   const login = `unset GH_TOKEN GITHUB_TOKEN ANTHROPIC_API_KEY; for name in \${(k)parameters}; do [[ $name == MC_* ]] && unset "$name"; done; exec "\${SHELL:-/bin/zsh}" -l${command === undefined ? "" : ` -c ${shellQuote(command)}`}`;
-  const shell = `exec /bin/zsh -fc ${shellQuote(login)}`;
-  if (profile === undefined) return shell;
+  const shell = `/bin/zsh -fc ${shellQuote(login)}`;
+  return `${shellQuote(SANDBOX_EXEC)} -f ${shellQuote(profileFile)} ${shell}`;
+}
+
+/** The pane keeps the operator's toolchain, but never the hub or provider credentials. */
+export function terminalPaneShell(profileFile?: string, command?: string): string {
+  if (profileFile === undefined) {
+    const login = `unset GH_TOKEN GITHUB_TOKEN ANTHROPIC_API_KEY; for name in \${(k)parameters}; do [[ $name == MC_* ]] && unset "$name"; done; exec "\${SHELL:-/bin/zsh}" -l${command === undefined ? "" : ` -c ${shellQuote(command)}`}`;
+    return `exec /bin/zsh -fc ${shellQuote(login)}`;
+  }
   if (!existsSync(SANDBOX_EXEC)) throw new Error("Seat terminal requires macOS sandbox-exec.");
-  return `exec ${shellQuote(SANDBOX_EXEC)} -p ${shellQuote(profile)} ${shell}`;
+  return terminalPaneCommand(profileFile, command);
 }
 
 const tail = (text: string) =>
@@ -302,6 +341,7 @@ export function terminalSuite(
 
 export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
   const pollMs = deps.pollMs ?? 500;
+  const profileDir = deps.profileDir ?? `${deps.dir}-profiles`;
   const panes = new Map<string, { surface: string; worktree: string; workspace: string }>();
   /** The command each seat has running, until it ends or its run is torn down. */
   const busy = new Map<
@@ -317,7 +357,7 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
     lastEnded.set(seatId, { runId: held.runId, startedAt: held.startedAt, endedAt: Date.now() });
   };
 
-  const paneOf = async (seatId: string, worktree: string, fresh: boolean) => {
+  const paneOf = async (seatId: string, worktree: string, fresh: boolean, profileFile?: string) => {
     const kept = panes.get(seatId);
     if (kept !== undefined && !fresh && kept.worktree === worktree) {
       if (await deps.cmux.paneAlive(kept.workspace, kept.surface)) return kept.surface;
@@ -328,20 +368,21 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
     const surface = await deps.cmux.newPane(
       workspace,
       worktree,
-      terminalPaneShell(deps.sandboxProfile?.(worktree)),
+      deps.paneShell?.(profileFile) ?? terminalPaneShell(profileFile),
     );
     panes.set(seatId, { surface, worktree, workspace });
     return surface;
   };
 
-  const type = async (seatId: string, worktree: string, text: string) => {
+  const type = async (seatId: string, worktree: string, text: string, profileFile?: string) => {
     try {
-      await deps.cmux.sendPane(await paneOf(seatId, worktree, false), text);
+      await deps.cmux.sendPane(await paneOf(seatId, worktree, false, profileFile), text);
     } catch (error) {
       if (error instanceof Error && /No live cmux workspace/.test(error.message)) throw error;
       // the operator closed the pane: open a fresh one and type once more
-      await deps.cmux.sendPane(await paneOf(seatId, worktree, true), text);
+      await deps.cmux.sendPane(await paneOf(seatId, worktree, true, profileFile), text);
     }
+    if (profileFile !== undefined) await rm(profileFile, { force: true });
   };
 
   return {
@@ -387,6 +428,7 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
       const files = {
         command: `${base}.command.sh`,
         runner: `${base}.sh`,
+        profile: join(profileDir, `${key.toolUseId}.sb`),
         out: `${base}.out`,
         exit: `${base}.exit`,
       };
@@ -411,6 +453,11 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
       try {
         await mkdir(deps.dir, { recursive: true, mode: 0o700 });
         await chmod(deps.dir, 0o700);
+        if (deps.sandboxProfile !== undefined) {
+          await mkdir(profileDir, { recursive: true, mode: 0o700 });
+          await chmod(profileDir, 0o700);
+          await writeFile(files.profile, deps.sandboxProfile(worktree), { mode: 0o600 });
+        }
         await writeFile(files.command, `cd ${shellQuote(worktree)} || exit 1\n${command}\n`);
         // bash, whatever the pane's shell: PIPESTATUS keeps the command's own exit code past tee
         await writeFile(
@@ -424,7 +471,12 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
         );
         await deps.checks?.begin(key, command, [], { timeoutMs: CHECK_BASH_TIMEOUT_MS });
         checkBegun = true;
-        await type(seatId, worktree, `bash ${shellQuote(files.runner)}`);
+        await type(
+          seatId,
+          worktree,
+          `bash ${shellQuote(files.runner)}`,
+          deps.sandboxProfile === undefined ? undefined : files.profile,
+        );
         const startedAt = Date.now();
         while (
           !existsSync(files.out) &&

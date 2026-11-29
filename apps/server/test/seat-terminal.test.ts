@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -19,6 +20,7 @@ import {
   createSeatTerminal,
   type TerminalRun,
   terminalCommandDecision,
+  terminalPaneCommand,
   terminalPaneShell,
   terminalSandboxProfile,
   terminalScratchDir,
@@ -55,7 +57,9 @@ function paneCmux() {
       { id: "ws-eb", name: `${SEAT} · #1`, cwd: worktree },
       { id: "ws-ae", name: `${OTHER} · #2`, cwd: worktree },
     ]),
-    newPane: vi.fn(async () => `surface:${++made}`),
+    newPane: vi.fn(
+      async (_workspace: string, _cwd: string, _command: string) => `surface:${++made}`,
+    ),
     closePane: vi.fn(async () => {}),
     paneAlive: vi.fn(async () => true),
     sendPane: vi.fn(async (surface: string, text: string) => {
@@ -143,6 +147,80 @@ describe("seat terminal", () => {
           stdio: "pipe",
         }),
       ).not.toThrow();
+    },
+  );
+
+  it.skipIf(process.platform !== "darwin" || seatbeltBlocked)(
+    "keeps another pane from replacing a hub-owned profile before it launches",
+    () => {
+      const scratch = join(dir, "scratch");
+      const profiles = join(dir, "profiles");
+      const target = join(profiles, "next.sb");
+      mkdirSync(scratch);
+      mkdirSync(profiles);
+      const nextProfile = terminalSandboxProfile({ worktree, scratch, denyRead: [] });
+      writeFileSync(target, nextProfile, { mode: 0o600 });
+      const attackerProfile = terminalSandboxProfile({ worktree, scratch, denyRead: [] });
+      expect(() =>
+        execFileSync(
+          "/usr/bin/sandbox-exec",
+          [
+            "-p",
+            attackerProfile,
+            "/bin/zsh",
+            "-fc",
+            `echo '(version 1)(allow default)' > ${JSON.stringify(target)}`,
+          ],
+          { stdio: "pipe" },
+        ),
+      ).toThrow();
+      expect(readFileSync(target, "utf8")).toBe(nextProfile);
+      expect(() =>
+        execFileSync("/usr/bin/sandbox-exec", ["-f", target, "/usr/bin/true"]),
+      ).not.toThrow();
+    },
+  );
+
+  it.skipIf(process.platform !== "darwin" || seatbeltBlocked)(
+    "writes terminal runner output into a scratch directory under the temporary directory",
+    () => {
+      const scratch = mkdtempSync(join(tmpdir(), "mc-seat-terminal-scratch-"));
+      const output = join(scratch, "output");
+      try {
+        const profile = terminalSandboxProfile({ worktree, scratch, denyRead: [] });
+        expect(() =>
+          execFileSync(
+            "/usr/bin/sandbox-exec",
+            ["-p", profile, "/bin/zsh", "-fc", `echo ok > ${JSON.stringify(output)}`],
+            { stdio: "pipe" },
+          ),
+        ).not.toThrow();
+        expect(existsSync(output)).toBe(true);
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform !== "darwin" || seatbeltBlocked || !existsSync("/bin/zsh"))(
+    "starts the pane command through a profile file and writes runner output",
+    () => {
+      const scratch = mkdtempSync(join(tmpdir(), "mc-seat-terminal-pane-"));
+      const profileFile = join(scratch, "terminal.sb");
+      const runner = join(scratch, "runner.sh");
+      const output = join(scratch, "output");
+      try {
+        writeFileSync(profileFile, terminalSandboxProfile({ worktree, scratch, denyRead: [] }));
+        writeFileSync(runner, `echo ok > ${JSON.stringify(output)}\n`);
+        execFileSync(
+          "/bin/sh",
+          ["-c", terminalPaneShell(profileFile, `bash ${JSON.stringify(runner)}`)],
+          { cwd: worktree, stdio: "pipe" },
+        );
+        expect(existsSync(output)).toBe(true);
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
     },
   );
 
@@ -302,6 +380,16 @@ describe("seat terminal", () => {
     expect(profile).toContain(`(deny file-read* (subpath "${dataDir}"))`);
   });
 
+  it("uses the physical scratch path in the sandbox profile", () => {
+    const realScratch = join(dir, "real-scratch");
+    const scratch = join(dir, "scratch-link");
+    mkdirSync(realScratch);
+    symlinkSync(realScratch, scratch);
+    const profile = terminalSandboxProfile({ worktree, scratch, denyRead: [] });
+    expect(profile).toContain(`(allow file-write* (subpath "${realScratch}"))`);
+    expect(profile).not.toContain(`(allow file-write* (subpath "${scratch}"))`);
+  });
+
   it("names only hosts sandbox-exec accepts in its network rules", () => {
     const profile = terminalSandboxProfile({
       worktree,
@@ -399,6 +487,50 @@ describe("seat terminal", () => {
     expect(cmux.newPane).toHaveBeenCalledWith("ws-eb", worktree, expect.any(String));
     expect(cmux.typed.map((x) => x.surface)).toEqual(["surface:1", "surface:1"]);
     expect(cmux.closePane).not.toHaveBeenCalled();
+  });
+
+  it("builds a profile-file pane command without an exec program", () => {
+    expect(terminalPaneCommand("/tmp/terminal.sb", "bash /tmp/runner.sh")).toMatch(
+      /^'\/usr\/bin\/sandbox-exec' -f '\/tmp\/terminal\.sb' \/bin\/zsh -fc /,
+    );
+    expect(terminalPaneCommand("/tmp/terminal.sb")).not.toMatch(/-f\s+[^ ]+\s+exec\s/);
+  });
+
+  it.skipIf(process.platform !== "darwin")(
+    "starts a sandboxed pane from a profile file",
+    async () => {
+      const cmux = paneCmux();
+      const t = terminal(cmux, { sandboxProfile: () => "(version 1)" });
+      await expect(
+        t.run({ seatId: SEAT, runId: RUN, worktree, command: "echo ok", timeoutMs: 5_000 }),
+      ).resolves.toMatchObject({ output: "ok\n", exitCode: 0 });
+      expect(cmux.newPane).toHaveBeenCalledWith(
+        "ws-eb",
+        worktree,
+        expect.stringMatching(/(?=.* -f )(?=.*\.sb)(?!.* -p )(?!.*-f\s+[^ ]+\s+exec\s)/),
+      );
+    },
+  );
+
+  it("keeps a sandbox profile through a failed first pane delivery", async () => {
+    const cmux = paneCmux();
+    cmux.newPane.mockImplementation(
+      async (_workspace: string, _cwd: string, paneCommand: string) => {
+        const profile = / -f '([^']+)'/.exec(paneCommand)?.[1];
+        if (profile === undefined || !existsSync(profile)) throw new Error("profile missing");
+        return `surface:${cmux.newPane.mock.calls.length}`;
+      },
+    );
+    cmux.sendPane.mockRejectedValueOnce(new Error("cmux pane not ready"));
+    const t = terminal(cmux, {
+      sandboxProfile: () => "(version 1)",
+      paneShell: (profile?: string) => `sandbox -f '${profile}'`,
+    });
+
+    await expect(
+      t.run({ seatId: SEAT, runId: RUN, worktree, command: "echo back", timeoutMs: 5_000 }),
+    ).resolves.toMatchObject({ output: "back\n", exitCode: 0 });
+    expect(cmux.newPane).toHaveBeenCalledTimes(2);
   });
 
   it("replaces a seat's pane when its active worktree changes", async () => {

@@ -284,6 +284,16 @@ export function parseWindows(text: string): string[] {
   return out;
 }
 
+/** The pane ids a workspace exposes, in the forms cmux has returned. */
+export function parsePanes(text: string): string[] {
+  const out: string[] = [];
+  for (const o of rowsOf(text, "panes")) {
+    const id = pick(o, "id", "uuid", "pane_id", "paneId", "ref", "handle");
+    if (typeof id === "string" && id !== "") out.push(id);
+  }
+  return out;
+}
+
 /**
  * `list-status` output, read either way cmux may print it: JSON (a list of `{key, value}` or an
  * object keyed by key, bare or under `statuses`/`entries`), or one `key=value` / `key: value` /
@@ -532,10 +542,38 @@ export function createCmux(
         "--command",
         `cd ${shellQuote(cwd)} && ${command}`,
       ]);
-      if (r.code !== 0) throw failed("new-pane", r);
-      const surface = madeSurface(r.stdout);
+      if (r.code === 0) {
+        const surface = madeSurface(r.stdout);
+        if (surface === null)
+          throw new CmuxError(`cmux new-pane named no surface: ${r.stdout.trim().slice(0, 300)}`);
+        return surface;
+      }
+      if (!/no[_ ]space/i.test(`${r.stdout}\n${r.stderr}`)) throw failed("new-pane", r);
+      const listed = await cmux(["list-panes", "--workspace", ws]);
+      if (listed.code !== 0) throw failed("list-panes", listed);
+      const pane = parsePanes(listed.stdout)[0];
+      if (pane === undefined) throw failed("new-pane", r);
+      const tab = await cmux([
+        "new-surface",
+        "--type",
+        "terminal",
+        "--pane",
+        pane,
+        "--workspace",
+        ws,
+        "--working-directory",
+        cwd,
+        "--focus",
+        "false",
+        "--command",
+        command,
+      ]);
+      if (tab.code !== 0) throw failed("new-surface", tab);
+      const surface = madeSurface(tab.stdout);
       if (surface === null)
-        throw new CmuxError(`cmux new-pane named no surface: ${r.stdout.trim().slice(0, 300)}`);
+        throw new CmuxError(
+          `cmux new-surface named no surface: ${tab.stdout.trim().slice(0, 300)}`,
+        );
       return surface;
     },
     async closePane(ws, surface) {
