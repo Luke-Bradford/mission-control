@@ -10,6 +10,7 @@ import {
   AWAY_QUOTA_REFUSED,
   AWAY_SETTING,
   AWAY_WRITES_REFUSED,
+  answerQueuedText,
   askerRunEndedText,
   type BoardItem,
   BRIEF_CLEARED_DECISION,
@@ -307,6 +308,9 @@ let rulesNow: RepoRules;
 let rulesFail: RepoRulesError | null;
 let startImpl: () => Promise<{ runId: string; branch: string }>;
 let messageImpl: () => Promise<void>;
+/** What the stub supervisor's `message` answers, and the `onTyped` callbacks it was handed. */
+let messageOutcome: "delivered" | "queued";
+let messageTyped: ((ok: boolean) => void)[];
 let materialsImpl: (key: string, story: { repoId: string; label: string }) => Promise<unknown>;
 let endImpl: (seatId: string) => Promise<void>;
 let asideEnds: string[];
@@ -435,6 +439,8 @@ beforeEach(() => {
   reorderImpl = async () => ({ ok: true, text: "Changed Priority on the board." });
   startImpl = async () => ({ runId: "", branch: "" });
   messageImpl = async () => {};
+  messageOutcome = "delivered";
+  messageTyped = [];
   materialsImpl = async (_key, story) => ({
     label: story.label,
     images: [{}, {}],
@@ -559,6 +565,9 @@ beforeEach(() => {
       message: async (...a) => {
         messageCalls.push(a);
         await messageImpl();
+        const onTyped = a[2].onTyped;
+        if (onTyped !== undefined) messageTyped.push(onTyped);
+        return messageOutcome;
       },
       busy: () => busyNow,
       endRun: async (seatId) => {
@@ -1989,7 +1998,11 @@ describe("answer_question", () => {
     const id = ask();
     expect(await call("answer_question", A(id))).toEqual({ text: "Answered GUIDO-1." });
     expect(messageCalls).toEqual([
-      ["guido-1", "FLIGHT answers: Lane 2", { interrupt: false, questions: "none" }],
+      [
+        "guido-1",
+        "FLIGHT answers: Lane 2",
+        { interrupt: false, questions: "none", onTyped: expect.any(Function) },
+      ],
     ]);
     expect(store.question(id)?.answeredAt).toBe(NOW);
     expect(decisions()).toEqual([
@@ -2080,6 +2093,45 @@ describe("answer_question", () => {
     expect(store.question(id)?.passedAt).toBeNull();
     expect(store.comms(0)).toEqual([]);
     expect(decisions()).toEqual([]);
+  });
+
+  it("marks an answer the seat took at once delivered, and closes its question (#2342)", async () => {
+    const id = ask();
+    expect(await call("answer_question", A(id))).toEqual({ text: "Answered GUIDO-1." });
+    const [receipt] = store.commsInbox("guido-1");
+    expect(store.commsMessage(receipt?.id ?? "")?.deliveredAt).toBe(NOW);
+    expect(store.question(id)?.answeredAt).toBe(NOW);
+  });
+
+  it("leaves a queued answer stored and its question open until the prompt types it (#2342)", async () => {
+    messageOutcome = "queued";
+    const id = ask();
+    expect(await call("answer_question", A(id))).toEqual({
+      text: answerQueuedText("GUIDO-1"),
+    });
+    const [receipt] = store.commsInbox("guido-1");
+    const receiptId = receipt?.id ?? "";
+    expect(store.commsMessage(receiptId)?.deliveredAt).toBeNull();
+    expect(store.question(id)?.answeredAt).toBeNull();
+    expect(decisions()).toEqual([]);
+    // never typed: both stay stored and open
+    messageTyped[0]?.(false);
+    await Promise.resolve();
+    expect(store.commsMessage(receiptId)?.deliveredAt).toBeNull();
+    expect(store.question(id)?.answeredAt).toBeNull();
+    // typed: delivered, closed and recorded
+    messageOutcome = "queued";
+    messageTyped = [];
+    const again = ask("inco-1", "r-inco");
+    await call("answer_question", A(again));
+    messageTyped[0]?.(true);
+    await Promise.resolve();
+    expect(store.question(again)?.answeredAt).not.toBeNull();
+    const typed = store.commsInbox("inco-1")[0];
+    expect(store.commsMessage(typed?.id ?? "")?.deliveredAt).not.toBeNull();
+    expect(decisions()).toEqual([
+      expect.objectContaining({ kind: "answer", seatId: "inco-1", questionId: again }),
+    ]);
   });
 
   it("returns a send failure and records nothing", async () => {
@@ -2244,7 +2296,7 @@ describe("answer_question", () => {
     expect(messageCalls.at(-1)).toEqual([
       "guido-1",
       "FLIGHT answers: Lane 2",
-      { interrupt: false, questions: "none" },
+      { interrupt: false, questions: "none", onTyped: expect.any(Function) },
     ]);
     expect(store.question(passed)?.answeredAt).toBeNull();
     expect(store.question(passed)?.passedAt).not.toBeNull();

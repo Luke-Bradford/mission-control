@@ -32,6 +32,7 @@ import {
   FLIGHT_MAIN_SETTING,
   FLIGHT_MAX_WAKES,
   FLIGHT_MERGE_STALL_MS,
+  FLIGHT_MESSAGE_UNDELIVERED_MS,
   FLIGHT_MIN_WAKE_GAP_MS,
   FLIGHT_MODE_SETTING,
   FLIGHT_NOTE_KEY,
@@ -5123,6 +5124,73 @@ describe("a seat's call to FLIGHT", () => {
     await watch.check();
     // not woken again
     expect(sendCalls).toHaveLength(1);
+  });
+});
+
+describe("a message an idle seat never took (#2342)", () => {
+  it("wakes FLIGHT at its 5-minute deadline, not after the 30-minute batch", async () => {
+    liveCrew();
+    ask();
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendCalls).toHaveLength(1);
+    store.addComms({
+      at: nowMs,
+      from: "flight-1",
+      to: "guido-1",
+      ticket: null,
+      text: "Your workspace was full. Run terminal_run again.",
+      label: "none",
+      mentions: [],
+    });
+    const step = 10_000;
+    for (let waited = 0; waited < FLIGHT_MESSAGE_UNDELIVERED_MS - step; waited += step) {
+      nowMs += step;
+      await vi.advanceTimersByTimeAsync(step);
+    }
+    expect(sendCalls).toHaveLength(1);
+    for (let waited = 0; waited < 2 * step; waited += step) {
+      nowMs += step;
+      await vi.advanceTimersByTimeAsync(step);
+    }
+    expect(FLIGHT_MESSAGE_UNDELIVERED_MS + step).toBeLessThan(FLIGHT_BATCH_MS);
+    expect(sendCalls).toHaveLength(2);
+    expect(sendCalls[1]?.text).toContain("guido-1 run r-guido");
+  });
+
+  it("reaches FLIGHT at five minutes even when an unrelated wake came a minute before", async () => {
+    liveCrew();
+    ask();
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendCalls).toHaveLength(1);
+    const sentAt = nowMs;
+    store.addComms({
+      at: sentAt,
+      from: "flight-1",
+      to: "guido-1",
+      ticket: null,
+      text: "Your workspace was full. Run terminal_run again.",
+      label: "none",
+      mentions: [],
+    });
+    const step = 10_000;
+    const advanceTo = async (at: number) => {
+      while (nowMs < at) {
+        nowMs += step;
+        await vi.advanceTimersByTimeAsync(step);
+      }
+    };
+    await advanceTo(sentAt + FLIGHT_MESSAGE_UNDELIVERED_MS - MIN);
+    // an unrelated question wakes FLIGHT a minute before the message falls due
+    ask("inco-1", "r-inco");
+    await watch.check();
+    expect(sendCalls).toHaveLength(2);
+    expect(sendCalls[1]?.text).not.toContain("guido-1 run r-guido");
+    expect(MIN).toBeLessThan(FLIGHT_MIN_WAKE_GAP_MS);
+    await advanceTo(sentAt + FLIGHT_MESSAGE_UNDELIVERED_MS + step);
+    expect(sendCalls).toHaveLength(3);
+    expect(sendCalls[2]?.text).toContain("guido-1 run r-guido");
   });
 });
 

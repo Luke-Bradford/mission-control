@@ -25,6 +25,7 @@ import {
   FLIGHT_HOUR_MS,
   FLIGHT_IDLE_SEAT_WAKE_MS,
   FLIGHT_MAX_WAKES,
+  FLIGHT_MESSAGE_UNDELIVERED_MS,
   FLIGHT_MIN_WAKE_GAP_MS,
   FLIGHT_NOTE_KEY,
   FLIGHT_OPERATOR_WAKE_GAP_MS,
@@ -63,7 +64,7 @@ import { wakePieces } from "../telemetry/prompt-cost.ts";
 import { operatorOnlyFacts, readFlightMode } from "./mode.ts";
 import { markRetrospectiveShown, prepareRetrospective, retrospectiveDue } from "./retrospective.ts";
 import { autoLiftRunaway } from "./runaway.ts";
-import { markFlightSignalsShown } from "./signals.ts";
+import { idleSeatsOwed, markFlightSignalsShown } from "./signals.ts";
 import {
   deliveredFacts,
   type FlightWakeSnapshot,
@@ -85,6 +86,7 @@ import {
   recordNextFlightWake,
   recordWakeReasons,
   trackIdleSeat,
+  undeliveredChange,
   unreadOperatorComms,
   urgentChange,
   wakeFacts,
@@ -734,6 +736,11 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
     for (const q of store.openQuestions())
       if (asked.has(q.id) && t - q.at < FLIGHT_QUESTION_REWAKE_MS)
         later(q.at + FLIGHT_QUESTION_REWAKE_MS - t);
+    // a message an idle seat has not taken is looked at again when its 5 minutes are up (#2342)
+    for (const { owed } of idleSeatsOwed(store, found.session, t))
+      for (const m of owed)
+        if (t - m.at < FLIGHT_MESSAGE_UNDELIVERED_MS)
+          later(m.at + FLIGHT_MESSAGE_UNDELIVERED_MS - t);
     recordNextFlightWake(store, found.session.repoId, nextWakeAt(state, t));
     // FLIGHT's writes are stopped until the operator lifts the breaker: a wake could only idle
     if (state.breaker.tripped) {
@@ -748,11 +755,13 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
     // an operator message, a seat's question and the like wake FLIGHT at once; a failure waits out the gap
     const urgent = startupNoticePending || urgentChange(lastFacts, wake);
     const since = Math.max(lastWakeAt, lastTurnEndAt);
-    const gap = urgent
-      ? (state.wake?.operator?.length ?? 0) > 0
-        ? FLIGHT_OPERATOR_WAKE_GAP_MS
-        : FLIGHT_MIN_WAKE_GAP_MS
-      : FLIGHT_BATCH_MS;
+    const gap = undeliveredChange(lastFacts, wake)
+      ? 0
+      : urgent
+        ? (state.wake?.operator?.length ?? 0) > 0
+          ? FLIGHT_OPERATOR_WAKE_GAP_MS
+          : FLIGHT_MIN_WAKE_GAP_MS
+        : FLIGHT_BATCH_MS;
     if (due && t - since < gap) {
       later(since + gap - t);
       recordNextFlightWake(store, found.session.repoId, nextWakeAt(state, t, since + gap));

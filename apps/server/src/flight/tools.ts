@@ -19,6 +19,7 @@ import {
   allowanceFileProblem,
   answeredText,
   answerMessageText,
+  answerQueuedText,
   askerRunEndedText,
   awayBugDecisionAbout,
   type BoardItem,
@@ -415,7 +416,12 @@ import { parseTicket } from "../run/view.ts";
 import { cutNoteText } from "../runtime/brief.ts";
 import { CheckoutError } from "../runtime/checkouts.ts";
 import { CMUX_DIALOG_ID, CMUX_DIALOG_NOT_WAITING } from "../runtime/cmux-session.ts";
-import { type SeatBusy, type Supervisor, SupervisorError } from "../runtime/supervisor.ts";
+import {
+  type MessageOutcome,
+  type SeatBusy,
+  type Supervisor,
+  SupervisorError,
+} from "../runtime/supervisor.ts";
 import { OpenSessionArgs } from "../sessions/open.ts";
 import { operatorAsked, type SessionsService } from "../sessions/sessions.ts";
 import { crewDir } from "../store/crew-paths.ts";
@@ -1396,21 +1402,41 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     if (unendedRun(q.agentId)?.id !== q.runId) return fail(askerRunEndedText(call));
     const at = now();
     const about = `${call}: ${q.text}`;
+    // The message closes no question: only this one, once the seat took the answer, so the seat's
+    // other open questions wait for their own answers. One passed without a brief (before #758)
+    // is handed back first. The Comms receipt is delivered only then too (#2342).
+    const taken = (commsId: string | null, when: number) => {
+      if (store.question(id)?.answeredAt != null) return;
+      if (q.passedAt !== null) store.unpassQuestion(id);
+      store.answerQuestion(id, when);
+      if (commsId !== null) store.markCommsDelivered(commsId, when);
+      bus.emit("attention");
+      bus.emit("agents");
+      record(when, {
+        kind: "answer",
+        seatId: q.agentId,
+        questionId: id,
+        about,
+        decision: answer,
+        basis,
+      });
+      bus.emit("flight");
+    };
+    let typed: (ok: boolean) => void = () => {};
+    const heard = new Promise<boolean>((r) => {
+      typed = r;
+    });
+    let outcome: MessageOutcome;
     try {
-      await deps.supervisor.message(q.agentId, answerMessageText(answer), {
+      outcome = await deps.supervisor.message(q.agentId, answerMessageText(answer), {
         interrupt: false,
         questions: "none",
+        onTyped: typed,
       });
     } catch (e) {
       return fail(notSentText(e instanceof Error ? e.message : String(e)));
     }
-    // The message closes no question: only this one, once the answer is delivered, so the seat's
-    // other open questions wait for their own answers. One passed without a brief (before #758)
-    // is handed back first.
-    if (q.passedAt !== null) store.unpassQuestion(id);
-    store.answerQuestion(id, at);
-    bus.emit("attention");
-    store.addComms({
+    const receipt = store.addComms({
       at,
       from: ctx.seatId,
       senderKind: "flight",
@@ -1418,17 +1444,20 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
       ticket: store.run(q.runId)?.ticket ?? null,
       text: Array.from(answer).length > COMMS_MESSAGE_MAX ? FLIGHT_ANSWER_COMMS_POINTER : answer,
     });
+    const commsId = receipt?.id ?? null;
+    if (outcome === "delivered") {
+      // the text itself reached the seat: nothing of it is left unread
+      if (commsId !== null) store.markCommsInboxRead(q.agentId, [commsId], at);
+      taken(null, at);
+      return { text: answeredText(call) };
+    }
+    // the seat's prompt types it when free: stored until then, and never carried a second time
+    if (commsId !== null) store.markCommsInboxRead(q.agentId, [commsId], at, false);
     bus.emit("agents");
-    record(at, {
-      kind: "answer",
-      seatId: q.agentId,
-      questionId: id,
-      about,
-      decision: answer,
-      basis,
+    void heard.then((ok) => {
+      if (ok) taken(commsId, now());
     });
-    bus.emit("flight");
-    return { text: answeredText(call) };
+    return { text: answerQueuedText(call) };
   }
 
   /** The attention item with this key, held or not; undefined when it has left Needs you. */

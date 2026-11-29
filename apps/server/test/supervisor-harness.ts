@@ -341,6 +341,8 @@ function make(
     cmuxStartWaitMs?: number;
     /** How long a cmux dialog stays open before FLIGHT is called (default 50 ms here). */
     cmuxDialogReportMs?: number;
+    /** How long `message` waits for a cmux prompt to take its line. */
+    messageTypedWaitMs?: number;
     /** The fake CLI script to run in place of fake-claude.mjs. */
     fake?: string;
     cliCheckTimeoutMs?: number;
@@ -435,6 +437,9 @@ function make(
           cmuxPollMs: 20,
           cmuxDialogReportMs: over.cmuxDialogReportMs ?? 50,
           cmuxStartWaitMs: over.cmuxStartWaitMs ?? 5000,
+          ...(over.messageTypedWaitMs === undefined
+            ? {}
+            : { messageTypedWaitMs: over.messageTypedWaitMs }),
           // never the real cmux app: a stand-in that starts nothing, and a short wait for it
           cmuxOptions: { open: ["/usr/bin/true"], startWaitMs: 300 },
         }),

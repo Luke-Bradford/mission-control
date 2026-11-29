@@ -5208,8 +5208,13 @@ export class Store {
   owedCommsFrom(from: string, to: string, since: number): string[] {
     return this.commsStore.owedCommsFrom(from, to, since);
   }
-  markCommsInboxRead(seatId: string, messageIds: readonly string[], at = Date.now()): void {
-    this.commsStore.markCommsInboxRead(seatId, messageIds, at);
+  markCommsInboxRead(
+    seatId: string,
+    messageIds: readonly string[],
+    at = Date.now(),
+    delivered = true,
+  ): void {
+    this.commsStore.markCommsInboxRead(seatId, messageIds, at, delivered);
   }
 
   /** The hand-offs at or after `since`, oldest first. */
@@ -5220,6 +5225,16 @@ export class Store {
   /** Messages to `to` at or after `since`, with their label: the times FLIGHT's callers began to wait. */
   commsTo(to: string, since: number): { at: number; from: string; label: string | null }[] {
     return this.commsStore.commsTo(to, since);
+  }
+
+  /** Messages to the seat `to` it has not taken, for its run `runId` or none, oldest first. */
+  undeliveredCommsTo(
+    to: string,
+    runId: string,
+    since: number,
+    before: number,
+  ): { id: string; at: number; from: string }[] {
+    return this.commsStore.undeliveredCommsTo(to, runId, since, before);
   }
 
   /** How many hand-offs `from` sent `to` at or after `since`. */
