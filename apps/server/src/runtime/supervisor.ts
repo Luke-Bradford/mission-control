@@ -1565,7 +1565,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     e: { code: number | null; signal: string | null; reason?: string; retake?: true },
   ): void {
     const seatId = l.info.seat.id;
-    if (transferState(l.run.id)?.pending) return;
+    const transferPending = transferState(l.run.id)?.pending === true;
     // who or what ended it, on every exit (#2371)
     const how = [
       e.code === null ? null : `code ${e.code}`,
@@ -1573,8 +1573,9 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       e.reason ?? null,
     ].filter((p) => p !== null);
     log(
-      `${seatId}: run ${l.run.id}'s CLI exited, ${l.ending !== null ? `ended by ${l.endedBy ?? "the hub"}` : stopping ? "as the hub stops" : "on its own"}${how.length > 0 ? ` (${how.join(", ")})` : ""}`,
+      `${seatId}: run ${l.run.id}'s CLI exited, ${transferPending ? "as part of its pending account transfer" : l.ending !== null ? `ended by ${l.endedBy ?? "the hub"}` : stopping ? "as the hub stops" : "on its own"}${how.length > 0 ? ` (${how.join(", ")})` : ""}`,
     );
+    if (transferPending) return;
     clearDialog(l);
     if (live.get(seatId) === l) live.delete(seatId);
     writeSeatSidebarStatus(seatId, "Idle");

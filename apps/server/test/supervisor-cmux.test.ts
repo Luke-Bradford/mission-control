@@ -765,6 +765,9 @@ describe("a Claude run in cmux", () => {
     await until(() =>
       expect(log.mock.calls.some(([m]) => /exited after its report and push/.test(m))).toBe(true),
     );
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining(`run ${runId}'s CLI exited, on its own`),
+    );
     // the run goes on, its PR still owned; nothing marks it failed or the seat in error
     expect(store.run(runId)?.endedAt).toBeNull();
     expect(store.run(runId)?.status).not.toBe("failed");
@@ -774,6 +777,52 @@ describe("a Claude run in cmux", () => {
     expect(await sup.setAside(runId)).toEqual({ worktree });
     expect(store.seatSession("guido-1")?.runId).toBeNull();
     expect(store.run(runId)?.endedAt).toBeNull();
+  });
+
+  it("logs a pending transfer exit and the dead-process cmux detector", async () => {
+    const claude = spawn("sleep", ["60"], { stdio: "ignore" });
+    fakeCmux({ claudePid: claude.pid });
+    const { sup, log } = make({ cmuxState: stateFile() });
+    sup.start();
+    const { runId } = await sup.startRun("guido-1", 42);
+    await untilStarted(() => expect(briefs()).toHaveLength(1));
+    store.setSetting(
+      `account-transfer:${runId}`,
+      JSON.stringify({ source: "source", target: "target", pending: true }),
+    );
+
+    claude.kill("SIGKILL");
+
+    await until(() =>
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining(`Claude exited in the seat's workspace (its process ${claude.pid} is gone)`),
+      ),
+    );
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining(`run ${runId}'s CLI exited, as part of its pending account transfer`),
+    );
+  });
+
+  it.each([
+    ["operator", (sup: Awaited<ReturnType<typeof make>>["sup"], _runId: string) =>
+      sup.endRun("guido-1")],
+    ["engine", (sup: Awaited<ReturnType<typeof make>>["sup"], runId: string) =>
+      sup.endRunByEngine(runId)],
+  ])("logs when the %s ends a Claude run", async (owner, end) => {
+    const claude = spawn("sleep", ["60"], { stdio: "ignore" });
+    fakeCmux({ claudePid: claude.pid });
+    const made = make({ cmuxState: stateFile() });
+    made.sup.start();
+    const { runId } = await made.sup.startRun("guido-1", 42);
+    await untilStarted(() => expect(briefs()).toHaveLength(1));
+
+    await end(made.sup, runId);
+
+    await until(() =>
+      expect(made.log).toHaveBeenCalledWith(
+        expect.stringContaining(`run ${runId}'s CLI exited, ended by ${owner}`),
+      ),
+    );
   });
 
   it("ending a run in the seat's workspace stops its Claude and leaves the shell", async () => {
