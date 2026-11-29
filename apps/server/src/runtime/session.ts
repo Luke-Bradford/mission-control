@@ -108,8 +108,13 @@ export class SessionControlError extends Error {
 }
 
 export interface CrewSession {
-  /** Writes one user line; throws `session ended` once the process is gone or closing. */
-  send(text: string): void;
+  /**
+   * Writes one user line; throws `session ended` once the process is gone or closing. A session
+   * that types the line into a prompt later (cmux) returns a promise: true once it is typed, false
+   * if the session ends first. One that returns nothing has handed the line to the CLI.
+   */
+  // biome-ignore lint/suspicious/noConfusingVoidType: the stream drivers return nothing, as before.
+  send(text: string): Promise<boolean> | void;
   /** Resolves with the response; rejects a typed SessionControlError. onSuccess runs before resolution. */
   control(subtype: ControlSubtype, opts?: { onSuccess?: () => void }): Promise<unknown>;
   /**

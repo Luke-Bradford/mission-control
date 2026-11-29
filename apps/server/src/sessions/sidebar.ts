@@ -25,6 +25,8 @@ type Deps = {
   writes?: boolean;
   costToday?: (row: CmuxSessionRow) => number | null;
   lastCheck?: (row: CmuxSessionRow) => SessionCheckResult | null;
+  /** A crew seat's `waiting on …` line while it sits idle with its run unreported; else null. */
+  seatWaiting?: (row: CmuxSessionRow) => string | null;
   log?: (line: string) => void;
 };
 
@@ -33,6 +35,8 @@ export function createSessionSidebar(deps: Deps) {
   const urls = new Map<string, string | null>();
   const states = new Map<string, CmuxSessionRow["state"]>();
   const appAnswers = new Map<string, boolean | null>();
+  /** Each live workspace's logged PR link failures (URL and cause): each is logged once. */
+  const prFailures = new Map<string, Set<string>>();
   let timer: NodeJS.Timeout | null = null;
   let inFlight = Promise.resolve();
   const writesOn = () => deps.writes !== false && cmuxWritesOn(deps.store);
@@ -54,6 +58,21 @@ export function createSessionSidebar(deps: Deps) {
     }
     values.set(id, previous);
   };
+  /** `cmux pr` reads the repository from its working directory: run it from the seat's folder. */
+  const link = async (row: CmuxSessionRow, url: string | null) => {
+    const linked = urls.get(row.id);
+    if (!urls.has(row.id)) {
+      if (url !== null && (await mutate(() => deps.cmux.linkPr(row.id, url, row.folder))))
+        urls.set(row.id, url);
+      else if (url === null) urls.set(row.id, null);
+    } else if (linked !== url) {
+      if (url === null) {
+        if (linked !== null && (await mutate(() => deps.cmux.clearPr(row.id, row.folder))))
+          urls.set(row.id, null);
+      } else if (await mutate(() => deps.cmux.linkPr(row.id, url, row.folder)))
+        urls.set(row.id, url);
+    }
+  };
   const reconcile = async () => {
     if (!writesOn()) return;
     const view = await deps.sessions.view();
@@ -63,6 +82,7 @@ export function createSessionSidebar(deps: Deps) {
     for (const id of states.keys()) if (!live.has(id)) states.delete(id);
     for (const id of appAnswers.keys()) if (!live.has(id)) appAnswers.delete(id);
     for (const id of urls.keys()) if (!live.has(id)) urls.delete(id);
+    for (const id of prFailures.keys()) if (!live.has(id)) prFailures.delete(id);
     for (const row of view.sessions) {
       try {
         if (!values.has(row.id)) {
@@ -103,17 +123,15 @@ export function createSessionSidebar(deps: Deps) {
               ),
             );
         }
+        // a failed PR link never stops the lines below; it is logged once per workspace and URL
         const url = row.pr?.url ?? null;
-        const linked = urls.get(row.id);
-        if (!urls.has(row.id)) {
-          if (url !== null && (await mutate(() => deps.cmux.linkPr(row.id, url))))
-            urls.set(row.id, url);
-          else if (url === null) urls.set(row.id, null);
-        } else if (linked !== url) {
-          if (url === null) {
-            if (linked !== null && (await mutate(() => deps.cmux.clearPr(row.id))))
-              urls.set(row.id, null);
-          } else if (await mutate(() => deps.cmux.linkPr(row.id, url))) urls.set(row.id, url);
+        try {
+          await link(row, url);
+        } catch (error) {
+          const said = `${url}: ${String(error)}`;
+          const logged = prFailures.get(row.id) ?? new Set<string>();
+          if (!logged.has(said)) deps.log?.(`cmux sidebar ${row.id} PR ${said}`);
+          prFailures.set(row.id, logged.add(said));
         }
         await set(row.id, SIDEBAR_KEYS.ci, row.pr?.ci ? SIDEBAR_CI_TEXT[row.pr.ci] : null);
         await set(
@@ -133,6 +151,7 @@ export function createSessionSidebar(deps: Deps) {
               ? "Checks passed"
               : `Checks failed: ${(check.command ?? "").slice(0, 80)}`,
         );
+        await set(row.id, SIDEBAR_KEYS.seat, deps.seatWaiting?.(row) ?? null);
       } catch (error) {
         deps.log?.(`cmux sidebar ${row.id}: ${String(error)}`);
       }

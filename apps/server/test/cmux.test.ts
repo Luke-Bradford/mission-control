@@ -1,16 +1,18 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  createCmux,
   parseAgents,
   parseCmuxEvent,
   parseInbox,
+  parsePanes,
   parseStatuses,
   parseWindows,
   parseWorkspaces,
 } from "../src/runtime/cmux.ts";
-import { fakeCmux } from "./fake-cmux-harness.ts";
+import { commandOf, fakeCmux } from "./fake-cmux-harness.ts";
 
 describe("cmux parsers", () => {
   it("reads workspace lifecycle events and rejects unrelated lines", () => {
@@ -127,6 +129,12 @@ describe("cmux parsers", () => {
     expect(parseWindows(JSON.stringify([{ uuid: "w3" }]))).toEqual(["w3"]);
     expect(parseWindows("not json")).toEqual([]);
   });
+
+  it("reads panes from cmux", () => {
+    expect(
+      parsePanes(JSON.stringify({ panes: [{ id: "pane:1" }, { pane_id: "pane:2" }] })),
+    ).toEqual(["pane:1", "pane:2"]);
+  });
 });
 
 describe("closing a workspace", () => {
@@ -157,5 +165,109 @@ describe("closing a workspace", () => {
   it("fails while cmux still lists it after the wait", async () => {
     const f = open(60_000, 300);
     await expect(f.cmux.close("old")).rejects.toThrow(/still lists workspace old/);
+  });
+});
+
+describe("terminal panes", () => {
+  let dir = "";
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "mc-cmux-pane-"));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("opens, types into, reads and closes one surface with the flags cmux takes", async () => {
+    const f = fakeCmux(dir, { screens: { "surface:9": "one\ntwo\nthree" } });
+    const surface = await f.cmux.newPane("ws-1", "/crew/it's", "pnpm dev");
+    expect(surface).toBe("surface:9");
+    await f.cmux.sendPane(surface, "bash /tmp/run.sh");
+    await expect(f.cmux.readPane(surface, 2)).resolves.toBe("two\nthree");
+    await f.cmux.closePane("ws-1", surface);
+    const calls = f.log().map((argv) => argv.slice(argv.indexOf(commandOf(argv))));
+    expect(calls).toContainEqual([
+      "new-pane",
+      "--type",
+      "terminal",
+      "--workspace",
+      "ws-1",
+      "--focus",
+      "false",
+      "--command",
+      "cd '/crew/it'\\''s' && pnpm dev",
+    ]);
+    expect(calls).toContainEqual([
+      "send",
+      "--paste",
+      "--surface",
+      "surface:9",
+      "--",
+      "bash /tmp/run.sh",
+    ]);
+    expect(calls).toContainEqual(["send-key", "--surface", "surface:9", "--", "enter"]);
+    expect(calls).toContainEqual(["read-screen", "--surface", "surface:9", "--lines", "2"]);
+    expect(calls).toContainEqual([
+      "close-surface",
+      "--workspace",
+      "ws-1",
+      "--surface",
+      "surface:9",
+      "--force",
+    ]);
+  });
+
+  it("fails when cmux names no surface for a new pane", async () => {
+    const f = fakeCmux(dir, { paneSays: "OK" });
+    await expect(f.cmux.newPane("ws-1", dir, "true")).rejects.toThrow(/named no surface/);
+  });
+
+  it("opens a terminal tab when the workspace has no split space", async () => {
+    const f = fakeCmux(dir, { noSpace: true, paneIds: ["pane:4"] });
+    await expect(f.cmux.newPane("ws-1", dir, "pnpm dev")).resolves.toBe("surface:10");
+    const calls = f.log().map((argv) => argv.slice(argv.indexOf(commandOf(argv))));
+    expect(calls).toContainEqual(["list-panes", "--workspace", "ws-1"]);
+    expect(calls).toContainEqual([
+      "new-surface",
+      "--type",
+      "terminal",
+      "--pane",
+      "pane:4",
+      "--workspace",
+      "ws-1",
+      "--working-directory",
+      dir,
+      "--focus",
+      "false",
+      "--command",
+      "pnpm dev",
+    ]);
+  });
+
+  it("reports an exited shell as an unusable terminal pane", async () => {
+    const f = fakeCmux(dir, { surfaceHealth: "surface:9 [shell_exited]" });
+    await expect(f.cmux.paneAlive("ws-1", "surface:9")).resolves.toBe(false);
+    expect(f.log().map(commandOf)).toContain("surface-health");
+  });
+
+  it("does not confuse a surface ID with a longer exited surface ID", async () => {
+    const f = fakeCmux(dir, { surfaceHealth: "surface:1 [healthy]\nsurface:10 [shell_exited]" });
+    await expect(f.cmux.paneAlive("ws-1", "surface:1")).resolves.toBe(true);
+  });
+});
+
+describe("linking a pull request", () => {
+  it("runs cmux pr and cmux pr clear from the workspace's checkout (#2343)", async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "mc-cmux-pr-")));
+    const out = join(dir, "calls");
+    try {
+      // `cmux pr` takes the repository from its working directory: the fake records it
+      const cmux = createCmux(["/bin/sh", "-c", `echo "$(pwd) $*" >> "${out}"`, "cmux"]);
+      await cmux.linkPr("ws", "https://example.test/pull/1", dir);
+      await cmux.clearPr("ws", dir);
+      expect(readFileSync(out, "utf8").trim().split("\n")).toEqual([
+        `${dir} pr https://example.test/pull/1 --workspace ws`,
+        `${dir} pr clear --workspace ws`,
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

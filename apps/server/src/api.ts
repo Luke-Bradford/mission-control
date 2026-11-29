@@ -1,6 +1,6 @@
 import { statSync } from "node:fs";
 import { readdir, realpath, rm, stat, unlink, writeFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type { Run } from "@mc/core";
 import {
   ACK_BATCH_MAX,
@@ -81,11 +81,14 @@ import {
   GUARD_CHECK_PATH,
   GUARD_HITS_LIMIT,
   GUARD_HOOK_EVENTS,
+  GUARD_PERMISSION_REFUSED_TEXT,
   GUARD_WINDOW_DAYS,
   type GuardHitsView,
   globMatches,
   guardAckKey,
   guardDenyOutput,
+  guardPermissionOutput,
+  type HealthRow,
   HUB_SETTING_KEYS,
   HUD_RENDERER_HEADER,
   type HubSettingKey,
@@ -105,12 +108,14 @@ import {
   modelsView,
   NEW_LOOP,
   needsYouAlert,
+  OPERATOR_BOOTSTRAP_CAPABILITY_HEADER,
   OPERATOR_BOOTSTRAP_PATH,
   OPERATOR_HEADER,
   OPERATOR_TOKEN_REQUIRED,
   OWNER_OPERATOR,
   PACE_SETTING,
   type PaceSettings,
+  PERMISSION_EDIT_TOOLS,
   PLAN_NO_SUCH,
   PLAN_NOTE_MAX,
   PR_LIST_DAYS,
@@ -424,6 +429,7 @@ import {
   GitFailed,
   NO_WORKTREE_NOTE,
 } from "./repo/files.ts";
+import { runPathGrants } from "./repo/path-grants.ts";
 import { reviewCheckFor } from "./review/check.ts";
 import { branchOwned, readExternalSubject } from "./review/external.ts";
 import {
@@ -447,11 +453,13 @@ import {
   removeSessionCheckout,
   validateSessionCheckout,
 } from "./runtime/checkouts.ts";
+import { codexEditAllowed, realPathOrParent } from "./runtime/codex-floor.ts";
 import { type CodexModels, codexModelsFor } from "./runtime/codex-models.ts";
 import { CrewGitError, crewGit } from "./runtime/git.ts";
 import { runSeatGrants } from "./runtime/grants.ts";
 import { CREW_ACTION_FAILED, type Supervisor, SupervisorError } from "./runtime/supervisor.ts";
 import { registerSessionRoutes } from "./sessions/api.ts";
+import type { CrewApps } from "./sessions/apps.ts";
 import type { SessionChecks } from "./sessions/checks.ts";
 import type { SessionsService } from "./sessions/sessions.ts";
 import { weeklyProjection } from "./spend/projection.ts";
@@ -581,6 +589,8 @@ export interface AppDeps {
   onSessionSidebarChange?: (on: boolean) => void;
   /** Each cmux session's repo checks (the Sessions page's Run checks and Repo checks); absent: 503. */
   sessionChecks?: SessionChecks;
+  /** Development app workspaces for crew repositories. */
+  crewApps?: CrewApps;
   /** The hub's local notifications, shared with services that raise their own (session checks); absent: built here. */
   notifications?: LocalNotifications;
   attentionMaterials?: AttentionMaterialsService;
@@ -617,6 +627,8 @@ export interface AppDeps {
   operatorToken?: string;
   /** Whether the local process behind a loopback connection (by its client port) is a seat or started by one. */
   seatPeer?: (clientPort: number | undefined) => boolean;
+  /** Consumes the one-time capability that the hub puts in the operator page's URL. */
+  consumeBootstrapCapability?: (capability: unknown) => boolean;
   /** The per-boot controller token: the controller's own key, which labels its messages. */
   controllerToken?: string;
   /** Holds new runs while FLIGHT's Update waits for running turns; without it FLIGHT's Update refuses a busy crew. */
@@ -631,6 +643,8 @@ export interface AppDeps {
   bus: ChangeBus;
   /** The latest machine sample (for `/api/machine`); default: none yet. */
   machine?: () => MachineSample | null;
+  /** The hub's own fork and descriptor check, included in `/api/health`. */
+  watchdogHealth?: () => HealthRow;
   /** Receives the number of open browser event streams. */
   onStreamCount?: (count: number) => void;
   now?: () => number;
@@ -882,6 +896,8 @@ const GuardCheckBody = z.strictObject({
       offset: z.number().optional(),
       limit: z.number().optional(),
       timeout: z.number().optional(),
+      /** Claude's Bash escape hatch: the guard must always refuse it. */
+      dangerouslyDisableSandbox: z.boolean().optional(),
     })
     .optional(),
 });
@@ -2654,6 +2670,60 @@ export function buildApp(deps: AppDeps): FastifyInstance {
               seat.kind === "crew" ? seat.seat.role : "",
               crewSeatDef(config, seat.id).loop,
             ) === "flight-full";
+          if (body.data.hook_event_name === "PermissionRequest") {
+            // Claude is about to open its permission dialog, which nobody in cmux watches (#2304):
+            // a tool call the seat's rules allow goes ahead, and anything else is refused at once.
+            const input = body.data.tool_input ?? {};
+            const worktree = store.seatSession(who.seatId)?.worktree ?? null;
+            const mode = seatMode(who.seatId);
+            const verdict = crewGuardDecision(
+              config,
+              seat.repoId,
+              mode,
+              { tool: body.data.tool_name, input },
+              deps.superuserTools,
+              deps.runGrants?.(who) ?? deps.seatGrants?.(who.seatId),
+              worktree ?? undefined,
+              body.data.cwd,
+              fullAccess,
+            );
+            // judged by its real path, as the worktree is: a link cannot lead it outside
+            const target =
+              worktree !== null && typeof input.file_path === "string" && input.file_path !== ""
+                ? realPathOrParent(resolve(body.data.cwd ?? worktree, input.file_path))
+                : null;
+            const editAllowed =
+              verdict.kind === "allow" &&
+              mode !== "read-only" &&
+              PERMISSION_EDIT_TOOLS.includes(body.data.tool_name) &&
+              worktree !== null &&
+              target !== null &&
+              codexEditAllowed(
+                target,
+                worktree,
+                seat.kind === "crew" ? seat.seat.area : [],
+                config.repos.find((r) => r.id === seat.repoId)?.protectedFiles ?? [],
+                runPathGrants(store, who.runId),
+              );
+            // In Claude's forced default mode Bash can reach PermissionRequest after PreToolUse
+            // has approved the exact command. The guard's command verdict already checks its
+            // command and worktree rules, so keep that ordinary work from stopping at a dialog.
+            const commandAllowed =
+              verdict.kind === "allow" &&
+              mode !== "read-only" &&
+              body.data.tool_name === "Bash" &&
+              worktree !== null &&
+              typeof input.command === "string" &&
+              input.command !== "" &&
+              input.dangerouslyDisableSandbox !== true;
+            return reply
+              .type("application/json")
+              .send(
+                guardPermissionOutput(
+                  editAllowed || commandAllowed ? null : GUARD_PERMISSION_REFUSED_TEXT,
+                ),
+              );
+          }
           if (body.data.hook_event_name !== "PreToolUse") {
             const failed = body.data.hook_event_name === "PostToolUseFailure";
             const command = body.data.tool_input?.command;
@@ -4180,7 +4250,9 @@ export function buildApp(deps: AppDeps): FastifyInstance {
             !LOOPBACK_ADDRESSES.has(req.socket.remoteAddress ?? "") ||
             req.headers["sec-fetch-site"] !== "same-origin" ||
             req.headers[HUD_RENDERER_HEADER] !== undefined ||
-            deps.seatPeer?.(req.socket.remotePort) === true
+            deps.seatPeer?.(req.socket.remotePort) === true ||
+            deps.consumeBootstrapCapability?.(req.headers[OPERATOR_BOOTSTRAP_CAPABILITY_HEADER]) !==
+              true
           ) {
             return reply.code(403).send({ error: BOOTSTRAP_REFUSED });
           }
@@ -4193,9 +4265,12 @@ export function buildApp(deps: AppDeps): FastifyInstance {
         const recent = ticks.recent();
         const last = recent.at(-1);
         const running = ticks.running();
-        if (recent.length === 0 && running === null) return store.status();
+        const watchdog = deps.watchdogHealth?.();
+        if (recent.length === 0 && running === null)
+          return watchdog === undefined ? store.status() : [...store.status(), watchdog];
         return [
           ...store.status(),
+          ...(watchdog === undefined ? [] : [watchdog]),
           // the engine's recent tick durations; `error` names a tick still running past its interval
           {
             collector: TICKS_COLLECTOR,
@@ -4866,6 +4941,11 @@ export function buildApp(deps: AppDeps): FastifyInstance {
                   .filter((m) => m.from === id && m.to === sender.from)
                   .at(-1)?.id;
           let stored = false;
+          // the reply names its question: that one closes, and no other, once the seat took it
+          const closeNamed = () => {
+            if (named !== null) store.answerQuestion(named.id, now());
+          };
+          let queued = false;
           try {
             let delivered = false;
             let wakeFailed = false;
@@ -4878,14 +4958,25 @@ export function buildApp(deps: AppDeps): FastifyInstance {
                 seatSender: false,
                 senderKind: sender.kind,
                 wakeUnlabelled: true,
-                notify: async (seatId, text) => {
+                notify: async (seatId, text, _from, messageId) => {
                   try {
-                    // the text answers no question by itself: only the one it names closes, below
-                    await sup.message(seatId, text, {
+                    // the text answers no question by itself: only the one it names closes, below.
+                    // A line a cmux prompt has not taken yet is stored, and delivered once typed.
+                    const outcome = await sup.message(seatId, text, {
                       interrupt: b.interrupt === true,
                       questions: "none",
+                      commsIds: [messageId],
+                      // a queued line closes its named question only once the prompt types it, and
+                      // Comms hears its receipt is delivered (the supervisor marked it just before)
+                      onTyped: (ok) => {
+                        if (!ok || !queued) return;
+                        closeNamed();
+                        bus.emit("agents");
+                        bus.emit("attention");
+                      },
                     });
-                    delivered = true;
+                    delivered = outcome === "delivered";
+                    queued = outcome === "queued";
                   } catch (e) {
                     // a plain message stays stored for the seat's next turn; only an interrupt must land
                     if (b.interrupt === true) throw e;
@@ -4909,10 +5000,9 @@ export function buildApp(deps: AppDeps): FastifyInstance {
             if (delivered) store.markCommsInboxRead(id, [sent.id], now());
             // a retry of the same text wakes the seat again
             if (wakeFailed) store.markCommsWakeFailed(sent.id, now());
-            // the reply names its question: that one closes, and no other
-            if (named !== null) store.answerQuestion(named.id, now());
+            if (delivered) closeNamed();
             // a closed question leaves Needs you, and a pick shows on its item
-            if (named !== null || pick != null) bus.emit("attention");
+            if ((delivered && named !== null) || pick != null) bus.emit("attention");
             return { ok: true, ...commsSendState(store, sent.id, sent.repeat === true) };
           } catch (e) {
             // nothing was stored: let the operator pick again
@@ -6109,7 +6199,11 @@ export function buildApp(deps: AppDeps): FastifyInstance {
         } catch (e) {
           captureError(reply, e);
           if (e instanceof UpdateError) {
-            return reply.code(e.status).send({ error: e.message, checkedAt: e.checkedAt ?? null });
+            return reply.code(e.status).send({
+              error: e.message,
+              checkedAt: e.checkedAt ?? null,
+              fetchError: e.fetchError ?? null,
+            });
           }
           reply.log.warn({ err: e instanceof Error ? e.name : typeof e }, "version check failed");
           return reply.code(500).send({ error: CHECK_FAILED });

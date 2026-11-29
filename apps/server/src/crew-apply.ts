@@ -11,6 +11,7 @@ import {
 import type { ChangeBus } from "./bus.ts";
 import { ConfigWriteError, noSessionText, sessionActiveText } from "./config/config-write.ts";
 import {
+  agentIds,
   type CcConfig,
   ConfigError,
   type CrewSeatConfig,
@@ -23,6 +24,11 @@ import {
   writerAreaConflict,
 } from "./config.ts";
 import type { Supervisor } from "./runtime/supervisor.ts";
+import {
+  endUnconfiguredRuns,
+  noteUnconfiguredEnd,
+  UNCONFIGURED_RUN_REASON,
+} from "./runtime/unconfigured-runs.ts";
 import type { Store } from "./store.ts";
 
 export const CONFIG_POLL_MS = 5_000;
@@ -354,6 +360,30 @@ export function createCrewReloader(deps: {
     }
   };
 
+  /**
+   * Ends the open runs of agents the new load no longer lists, loops included though removing one
+   * applies only at restart (#2332). A seat with a process keeps its run until settle retires it.
+   */
+  function endRemoved(): void {
+    if (!supervisor.holdsCrewLock?.()) return;
+    try {
+      const ended = endUnconfiguredRuns({
+        agents: new Set(agentIds(target)),
+        store,
+        at: now(),
+        busy: (id) => supervisor.seatBusy(id),
+        endAside: (id) => supervisor.endRemovedAside?.(id, "hub") ?? false,
+      });
+      for (const id of ended) log(`ended run ${id}: ${UNCONFIGURED_RUN_REASON}`);
+      if (ended.length > 0) {
+        bus.emit("attention");
+        bus.emit("agents");
+      }
+    } catch (e) {
+      log(`could not end removed agents' runs: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
   function settle(): string[] {
     if (removing || settling) return [];
     settling = true;
@@ -430,7 +460,8 @@ export function createCrewReloader(deps: {
         // A removed aside may be ended deliberately; every other open run keeps its attention.
         if (open.some((run) => !run.loop?.hold?.worktree)) continue;
         for (const run of open) {
-          if (!supervisor.endRemovedAside?.(run.id)) continue;
+          if (!supervisor.endRemovedAside?.(run.id, "hub")) continue;
+          noteUnconfiguredEnd(store, run, at);
           store.addComms({
             at,
             from: COMMS_MC,
@@ -509,6 +540,7 @@ export function createCrewReloader(deps: {
     }
     target = loaded;
     setError(null);
+    endRemoved();
     const applied = settle();
     return { ...status(), applied };
   }

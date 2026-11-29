@@ -41,8 +41,8 @@ export interface CommsServiceDeps {
   crew: () => readonly string[];
   knownSecrets: () => Promise<readonly string[]>;
   now?: () => number;
-  /** Labelled direct or tagged delivery wakes a worker; reactions never use it. */
-  notify?: (to: string, text: string, from: string) => void | Promise<void>;
+  /** Labelled direct or tagged delivery wakes a worker (`id`, the stored message); reactions never use it. */
+  notify?: (to: string, text: string, from: string, id: string) => void | Promise<void>;
   seatSender?: boolean;
   /** Internal final dispatch precondition; never accepted from message input. */
   beforeWrite?: () => void;
@@ -189,7 +189,7 @@ export async function sendComms(
   // what the operator sends does too.
   if ((sent.label !== "none" && sent.label !== null) || deps.wakeUnlabelled === true) {
     try {
-      for (const to of notify) await deps.notify?.(to, sent.text, sent.from);
+      for (const to of notify) await deps.notify?.(to, sent.text, sent.from, sent.id);
     } catch (e) {
       deps.store.markCommsWakeFailed(sent.id, now);
       throw e;

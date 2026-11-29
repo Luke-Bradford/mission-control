@@ -47,6 +47,7 @@ import { USAGE_STALE_MAX_MS } from "../collectors/usage-claude.ts";
 import { pausedSeat } from "../config/crew-pause.ts";
 import { chooseRunProfile, type ProfilesError } from "../config/profiles.ts";
 import {
+  agentIds,
   type CcConfig,
   type CrewSeatConfig,
   type CrewSessionConfig,
@@ -199,7 +200,7 @@ export async function refillQueues(deps: QueueDeps): Promise<void> {
     if (!(rules instanceof RepoRulesError)) rulesOf.set(repoId, rules);
   }
   // read after the awaits: a run that began while the rules were read is not queued again
-  const active = store.activeTickets();
+  const active = store.activeTickets(agentIds(config));
 
   // the "spans two areas" notes: one per Ready card with two area labels, gone when it has not
   const openAt = new Map(store.notes().map((n) => [n.key, n.at]));
@@ -514,7 +515,7 @@ export async function takeNext(deps: TakeDeps, seatId: string): Promise<void> {
     card === undefined ||
     !matchesConfiguredFocus(config, store, found.seat.id, card) ||
     hudColumnOf(card) !== "Ready" ||
-    store.activeTickets().has(ref)
+    store.activeTickets(agentIds(config)).has(ref)
   ) {
     store.dropQueued(seatId, repoId, issue);
     return;

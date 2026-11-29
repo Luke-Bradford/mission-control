@@ -76,6 +76,7 @@ import {
   pushReferenceText,
   pushSecretText,
   REFUSAL_TRIES,
+  RELAY_ATTACH_STUCK_MS,
   REVIEW_STATUS_BLOCKED,
   REVIEW_STATUS_PASSED,
   REVIEW_STATUS_PASSED_NOT_INSTALLED,
@@ -155,6 +156,7 @@ import type { Move } from "../src/github/board.ts";
 import { attentionItems } from "../src/hud/hud.ts";
 import { activity } from "../src/hud/views.ts";
 import { externalReviewKey } from "../src/review/external.ts";
+import { REPO_BOT_CHECK_MISSING_MS } from "../src/review/repo-bot.ts";
 import {
   type SeatBusy,
   type SeatFacts,
@@ -312,6 +314,14 @@ interface Harness {
   pushes: string[];
   prs: { title: string; note: string }[];
   excerpts: string[];
+  /** Stale states the engine had put right: a seat id for a turn, `owner:` or `attach:` before it. */
+  staleTurns: string[];
+  /** The seat's attach never finished: its lines are refused as busy until recovered. */
+  stuckAttach: boolean;
+  /** When the stuck attach began. */
+  attachStartedAt: number;
+  /** The CLI refuses (or does not answer) the stale turn's interrupt. */
+  interruptRefused: boolean;
   moves: Move[];
   ended: string[];
   endedReasons: Record<string, string | undefined>;
@@ -442,6 +452,10 @@ function harness(): Harness {
     pushes: [],
     prs: [],
     excerpts: [],
+    staleTurns: [],
+    stuckAttach: false,
+    attachStartedAt: 0,
+    interruptRefused: false,
     moves: [],
     ended: [],
     endedReasons: {},
@@ -723,6 +737,34 @@ function harness(): Harness {
             return store.seatSession(id);
           },
           seatFacts: (id) => (id === RETRO ? x.retroFacts : x.facts),
+          // like the real one, one stale state per call: the row's run, the attach, the turn
+          async recoverRelay(seatId, runId) {
+            const row = store.seatSession(seatId);
+            if (row !== null && row.runId !== runId) {
+              store.setSeatSession({ ...row, runId });
+              x.staleTurns.push(`owner:${seatId}`);
+              return "owner";
+            }
+            if (x.stuckAttach) {
+              // by how long it has gone unfinished, as the real one
+              if (clock - x.attachStartedAt < RELAY_ATTACH_STUCK_MS) return null;
+              x.stuckAttach = false;
+              x.busy = false;
+              x.staleTurns.push(`attach:${seatId}`);
+              return "attach";
+            }
+            if (x.facts?.inTurn !== true) return null;
+            if (x.interruptRefused) return null;
+            x.staleTurns.push(seatId);
+            x.facts = { ...x.facts, inTurn: false };
+            return "turn";
+          },
+          async strandedWorktree(runId) {
+            const r = store.run(runId);
+            if (r === null || store.seatSession(r.agentId)?.runId === runId) return null;
+            x.staleTurns.push(`aside:${r.agentId}`);
+            return join(dir, "wt-stranded");
+          },
           async endRunByEngine(runId, reason) {
             const r = store.run(runId);
             if (r === null || r.endedAt !== null || x.endBlocked) return;
@@ -735,7 +777,13 @@ function harness(): Harness {
             x.asides.push(runId);
             const r = store.run(runId);
             const row = r === null ? null : store.seatSession(r.agentId);
-            if (!x.asideOn || r === null || row?.runId !== runId || row.worktree === null) {
+            if (
+              !x.asideOn ||
+              x.facts?.inTurn ||
+              r === null ||
+              row?.runId !== runId ||
+              row.worktree === null
+            ) {
               return null;
             }
             store.setSeatSession({ ...row, runId: null, cliSessionId: null, worktree: null });
@@ -748,6 +796,9 @@ function harness(): Harness {
             const r = store.run(runId);
             const aside = r?.loop?.hold?.worktree;
             if (r === null || !aside) throw new SupervisorError(409, "the run is not waiting");
+            const row = store.seatSession(r.agentId);
+            if (row !== null && row.runId !== null)
+              throw new SupervisorError(409, "GUIDO-1 already has a run");
             seatIdle(runId, r.agentId);
           },
           busy: () => x.busyList,
@@ -1690,7 +1741,7 @@ describe("CI and review", () => {
     clock += 1000;
     setPr(failing);
     await h.engine.reconcileRun(RUN);
-    expect(loopTexts()).toContain("CI failed on aaaaaaa (failing: check)");
+    expect(loopTexts()).toContain("CI failed on aaaaaaa (failing: check; every check decides)");
   });
 
   it("a first CI failure is re-run once, without a word to the seat", async () => {
@@ -1742,6 +1793,138 @@ describe("CI and review", () => {
     expect(h.sent).toHaveLength(1);
     expect(h.sent[0]?.text).toMatch(/^CI failed on aaaaaaa\./);
     expect(loopOf()).toMatchObject({ ciFails: 1, ciFailedSha: SHA });
+  });
+
+  describe("a failure after the re-run, held back by stale seat state from before it", () => {
+    const EXCERPT =
+      "studio:\n1) [chromium] › e2e/board.spec.ts:12:5 › shows the board\nError: expect(locator).toBeVisible() failed";
+    type Stale = "turn" | "owner" | "attach" | "busy";
+    /** Puts the seat in one stale state that holds the engine's lines back. */
+    const goStale = (state: Stale) => {
+      store.setSeatTurnStarted(SEAT, clock - MIN);
+      if (state === "turn") h.facts = { inTurn: true, resumedAt: null, rateLimitedUntil: null };
+      if (state === "owner") {
+        const row = store.seatSession(SEAT);
+        if (row === null) throw new Error("no seat row");
+        store.setSeatSession({ ...row, runId: null });
+      }
+      // (busy: a line refused as the hub goes down, before any attach)
+      if (state === "attach" || state === "busy") h.busy = true;
+      if (state === "attach") {
+        h.stuckAttach = true;
+        h.attachStartedAt = clock;
+      }
+    };
+    /** Fail, re-run, fail, with the seat stale (`state`) from before the push. */
+    async function failWithStaleTurn(state: Stale = "turn"): Promise<number> {
+      await inCi();
+      goStale(state);
+      setPr({ ci: "failing" });
+      await h.engine.reconcileRun(RUN);
+      clock += 1000;
+      h.excerptTexts = [EXCERPT];
+      setPr({ ci: "failing" });
+      await h.engine.reconcileRun(RUN);
+      expect(h.reruns).toEqual([SHA]);
+      expect(loopOf()).toMatchObject({ phase: "working", ciFailedSha: SHA });
+      expect(h.sent).toEqual([]);
+      return clock;
+    }
+
+    /** Ticks a minute at a time until the seat has a line or 5 minutes have passed. */
+    async function untilSent(failedAt: number): Promise<void> {
+      while (h.sent.length === 0 && clock - failedAt < 5 * MIN) {
+        clock += MIN;
+        await h.engine.tick();
+      }
+    }
+
+    it.each([
+      ["a turn flag left on", "turn", SEAT],
+      ["its seat row naming no run", "owner", `owner:${SEAT}`],
+      ["an attach that never finished", "attach", `attach:${SEAT}`],
+    ] as const)(
+      "%s: goes back to the seat within 5 minutes with the failing test's name and error",
+      async (_what, state, put) => {
+        const failedAt = await failWithStaleTurn(state);
+        await untilSent(failedAt);
+        expect(clock - failedAt).toBeLessThan(5 * MIN);
+        expect(h.staleTurns).toEqual([put]);
+        expect(h.sent[0]?.key).toBe(`ci:${RUN}:${SHA}`);
+        expect(h.sent[0]?.text).toContain(
+          "1) [chromium] › e2e/board.spec.ts:12:5 › shows the board",
+        );
+        expect(h.sent[0]?.text).toContain("Error: expect(locator).toBeVisible() failed");
+        expect(loopOf().relayedSha).toBe(SHA);
+      },
+    );
+
+    it("a refused interrupt leaves the turn as it is and sends nothing", async () => {
+      h.interruptRefused = true;
+      const failedAt = await failWithStaleTurn();
+      await untilSent(failedAt);
+      expect(h.staleTurns).toEqual([]);
+      expect(h.sent).toEqual([]);
+      expect(h.facts?.inTurn).toBe(true);
+    });
+
+    it("a seat another live run holds: sets the run aside and wakes it, within 5 minutes", async () => {
+      const other = `${SEAT}:other`;
+      store.upsertRun(run({ id: other, seq: 2 }));
+      const failedAt = await failWithStaleTurn("owner");
+      const row = store.seatSession(SEAT);
+      if (row === null) throw new Error("no seat row");
+      store.setSeatSession({ ...row, runId: other });
+      h.asideOn = true;
+      // The holder is mid-turn when the red run is first due back. It must not be interrupted.
+      h.facts = { inTurn: true, resumedAt: null, rateLimitedUntil: null };
+      clock += 2 * MIN;
+      await h.engine.tick();
+      expect(h.asides).toEqual([]);
+      h.facts = { inTurn: false, resumedAt: null, rateLimitedUntil: null };
+      await untilSent(failedAt);
+      expect(clock - failedAt).toBeLessThan(5 * MIN);
+      // The occupied-seat wake is refused. The holder yields between turns, then the red run wakes.
+      expect(h.staleTurns).toEqual([`aside:${SEAT}`]);
+      expect(h.asides).toEqual([other]);
+      expect(h.wakes.filter((runId) => runId === RUN)).toHaveLength(3);
+      expect(h.wakes).toContain(other);
+      expect(store.run(other)?.loop?.hold).toMatchObject({ worktree: join(dir, "wt"), wake: true });
+      expect(h.sent[0]?.key).toBe(`ci:${RUN}:${SHA}`);
+      expect(h.sent[0]?.text).toContain("1) [chromium] › e2e/board.spec.ts:12:5 › shows the board");
+      expect(loopTexts().some((t) => t.includes("set this run aside"))).toBe(true);
+    });
+
+    it("an attach begun after the failure that never finishes: within 5 minutes", async () => {
+      const failedAt = await failWithStaleTurn("busy");
+      // the hub reattaches 2 minutes after the failure and the replay never finishes
+      clock += 2 * MIN;
+      h.stuckAttach = true;
+      h.attachStartedAt = clock;
+      await untilSent(failedAt);
+      expect(clock - failedAt).toBeLessThan(5 * MIN);
+      expect(h.staleTurns).toEqual([`attach:${SEAT}`]);
+      expect(h.sent[0]?.text).toContain("Error: expect(locator).toBeVisible() failed");
+    });
+
+    it("leaves a turn begun after the failure alone", async () => {
+      const failedAt = await failWithStaleTurn();
+      store.setSeatTurnStarted(SEAT, failedAt + 1000);
+      clock += 3 * MIN;
+      await h.engine.tick();
+      expect(h.staleTurns).toEqual([]);
+      expect(h.sent).toEqual([]);
+    });
+
+    it("leaves a seat waiting on a dialog alone", async () => {
+      await failWithStaleTurn();
+      const row = store.seatSession(SEAT);
+      if (row === null) throw new Error("no seat row");
+      store.setSeatSession({ ...row, state: "needs-input" });
+      clock += 3 * MIN;
+      await h.engine.tick();
+      expect(h.staleTurns).toEqual([]);
+    });
   });
 
   it("a re-run gh refused is not tried again; the next failure is the real one", async () => {
@@ -3620,17 +3803,14 @@ describe("FLIGHT settles a ruling", () => {
     },
   );
 
-  it.each([
-    ["pending", "still pending: lint"],
-    ["failing", "failed: lint"],
-  ] as const)("refuses a moved head with a %s non-required check", async (state, message) => {
-    await ruled();
+  // an optional check never holds a crew PR, on a moved head or on the ruled one
+  const optional = (state: "pending" | "failing", headSha?: string) => {
     const repo = config.repos[0];
     if (repo === undefined) throw new Error("missing repo");
     repo.requiredChecks = ["server"];
     setPr({
       ci: "passing",
-      headSha: SHA_B,
+      ...(headSha === undefined ? {} : { headSha }),
       checks: [
         {
           name: "server",
@@ -3640,17 +3820,27 @@ describe("FLIGHT settles a ruling", () => {
           attempt: 1,
           url: null,
         },
-        { name: "lint", kind: "check", state, conclusion: state, attempt: 1, url: null },
+        { name: "supply-chain", kind: "check", state, conclusion: state, attempt: 1, url: null },
       ],
     });
+  };
 
-    expect(await accept()).toEqual({
-      kind: "not",
-      text:
-        state === "failing"
-          ? `checks on the PR's new head ${SHA_B.slice(0, 7)} ${message}`
-          : `checks on the PR's new head ${SHA_B.slice(0, 7)} are ${message}`,
-    });
+  it.each(["pending", "failing"] as const)(
+    "accepts a moved head whose only %s check is not required",
+    async (state) => {
+      await ruled();
+      optional(state, SHA_B);
+      expect(await accept()).toEqual({ kind: "accepted", sha: SHA_B });
+      expect(loopOf()).toMatchObject({ phase: "review", ciFailedSha: null, hold: null });
+    },
+  );
+
+  it("accepts the ruled head once its required checks pass, though an optional one still fails", async () => {
+    await ruled();
+    optional("failing");
+    expect(await accept()).toEqual({ kind: "accepted", sha: SHA });
+    expect(loopOf()).toMatchObject({ phase: "review", ciFailedSha: null, hold: null });
+    expect(h.rulingReruns).toEqual([]);
   });
 
   it("accepts a ruling whose same head went green on its own, with no re-run asked for", async () => {
@@ -4729,6 +4919,116 @@ describe("the engine runs reviews", () => {
     await h.engine.reconcileRun(RUN);
     expect(reviewRows()).toMatchObject([{ seatId: "repo-bot", state: "reported", blocking: 1 }]);
     expect(h.sent[0]?.text).toContain("review bot did not approve this head");
+  });
+
+  it("parks the run when the configured bot check never appears on the PR", async () => {
+    const repo = config.repos[0];
+    if (repo === undefined) throw new Error("missing test repository");
+    repo.review = { kind: "repo-bot", check: "Claude Code Review", verdict: "check" };
+    report();
+    await h.engine.reconcileRun(RUN);
+    const check = (name: string) => ({
+      name,
+      state: "passing" as const,
+      kind: "check" as const,
+      conclusion: "success",
+      attempt: 1,
+      url: null,
+      startedAt: clock,
+      completedAt: clock + MIN,
+    });
+    setPr({ ci: "passing", checks: [check("review"), check("lint")] });
+    await h.engine.reconcileRun(RUN);
+    expect(loopOf().phase).not.toBe("parked");
+    clock += REPO_BOT_CHECK_MISSING_MS + 1000;
+    await h.engine.reconcileRun(RUN);
+    await h.engine.reconcileRun(RUN);
+    expect(loopOf().phase).toBe("parked");
+    const text =
+      "The review check 'Claude Code Review' is not on this PR. Its checks are: review, lint.";
+    expect(loopOf().hold?.reason).toBe(text);
+    expect(store.notes().find((n) => n.kind === "blocked")?.text).toContain(text);
+    expect(reviewRows()).toEqual([]);
+  });
+
+  it("ages a status-only PR from when its first status appears, not from its push", async () => {
+    const repo = config.repos[0];
+    if (repo === undefined) throw new Error("missing test repository");
+    repo.review = { kind: "repo-bot", check: "Claude Code Review", verdict: "check" };
+    report();
+    await h.engine.reconcileRun(RUN);
+    setPr({ ci: "passing", checks: [] });
+    for (let n = 0; n < 4; n++) {
+      clock += 10 * MIN;
+      await h.engine.reconcileRun(RUN);
+    }
+    expect(loopOf().phase).not.toBe("parked");
+    setPr({
+      ci: "passing",
+      checks: [
+        {
+          name: "lint",
+          state: "passing",
+          kind: "status",
+          conclusion: "success",
+          attempt: null,
+          url: null,
+        },
+      ],
+    });
+    await h.engine.reconcileRun(RUN);
+    for (let n = 0; n < 2; n++) {
+      clock += 10 * MIN;
+      await h.engine.reconcileRun(RUN);
+    }
+    expect(loopOf().phase).not.toBe("parked");
+    clock += 10 * MIN;
+    await h.engine.reconcileRun(RUN);
+    await h.engine.reconcileRun(RUN);
+    expect(loopOf().phase).toBe("parked");
+    expect(loopOf().hold?.reason).toBe(
+      "The review check 'Claude Code Review' is not on this PR. Its checks are: lint.",
+    );
+  });
+
+  it("gives a new head its own status-only CI clock", async () => {
+    const repo = config.repos[0];
+    if (repo === undefined) throw new Error("missing test repository");
+    repo.review = { kind: "repo-bot", check: "Claude Code Review", verdict: "check" };
+    const lint = {
+      name: "lint",
+      state: "passing" as const,
+      kind: "status" as const,
+      conclusion: "success",
+      attempt: null,
+      url: null,
+    };
+    report();
+    await h.engine.reconcileRun(RUN);
+    setPr({ ci: "passing", checks: [lint] });
+    await h.engine.reconcileRun(RUN);
+    expect(loopOf().ciSeen?.sha).toBe(SHA);
+    clock += 20 * MIN;
+    await h.engine.reconcileRun(RUN);
+    expect(loopOf().phase).not.toBe("parked");
+    report("Changed it again", SHA_B);
+    await h.engine.reconcileRun(RUN);
+    setPr({ ci: "passing", headSha: SHA_B, checks: [lint] });
+    await h.engine.reconcileRun(RUN);
+    await h.engine.reconcileRun(RUN);
+    expect(loopOf().ciSeen?.sha).toBe(SHA_B);
+    for (let n = 0; n < 2; n++) {
+      clock += 10 * MIN;
+      await h.engine.reconcileRun(RUN);
+    }
+    expect(loopOf().phase).not.toBe("parked");
+    clock += 10 * MIN;
+    await h.engine.reconcileRun(RUN);
+    await h.engine.reconcileRun(RUN);
+    expect(loopOf().phase).toBe("parked");
+    expect(loopOf().hold?.reason).toBe(
+      "The review check 'Claude Code Review' is not on this PR. Its checks are: lint.",
+    );
   });
 
   it("passes the configured bot's actionable findings to the author", async () => {

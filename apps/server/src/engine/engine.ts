@@ -34,6 +34,8 @@ import {
   CI_FAILED_EVENT_PREFIX,
   CI_FAILED_TEXT,
   CI_PASSED_EVENT_PREFIX,
+  CI_RELAY_LOOKBACK_MS,
+  CI_RELAY_RECOVER_MS,
   CI_RERUN_FAILED_EVENT_PREFIX,
   CI_RERUN_FAILED_TEXT,
   COMMS_MC,
@@ -71,6 +73,7 @@ import {
   fixSentText,
   fixText,
   gateView,
+  type HubToolActivity,
   hardRulesBySettingKey,
   hardRulesUnsetNoteKey,
   hardRulesUnsetText,
@@ -113,6 +116,7 @@ import {
   pendingWakeText,
   profileLimits,
   REFUSAL_TRIES,
+  REVIEW_CHECK_MISSING_PARK,
   REVIEW_NOT_WANTED,
   REVIEW_STATUS_CONTEXT,
   REVIEW_STATUS_WAIVED,
@@ -162,6 +166,7 @@ import {
 import { runAccountId } from "../accounts/bindings.ts";
 import { activeAway } from "../away.ts";
 import type { ChangeBus } from "../bus.ts";
+import { ciDecidedByText, ciDeciders, prCiVerdict } from "../collectors/github.ts";
 import { pausedSeat, reviewPausedMs } from "../config/crew-pause.ts";
 import {
   type CcConfig,
@@ -176,8 +181,8 @@ import type { Move, MoveResult } from "../github/board.ts";
 import { issueOf } from "../mcp/tools.ts";
 import type { PrEvidence } from "../pr-evidence/capture.ts";
 import { type ExternalReviews, isExternalReview } from "../review/external.ts";
-import { REPO_BOT_SEAT, repoBotVerdict } from "../review/repo-bot.ts";
-import { type Supervisor, SupervisorError } from "../runtime/supervisor.ts";
+import { REPO_BOT_SEAT, repoBotCheckMissing, repoBotVerdict } from "../review/repo-bot.ts";
+import { type RelayRecovery, type Supervisor, SupervisorError } from "../runtime/supervisor.ts";
 import type { Store } from "../store.ts";
 import { MACHINE_CAPACITY_DEFAULTS, storedMachineCapacity } from "../telemetry/machine-capacity.ts";
 import { wakeDueAsideRun } from "./aside.ts";
@@ -244,6 +249,13 @@ export function ciNoticeText(sha: string, excerpt: string, repo: string, again: 
 /** What `ciExcerpt` says when it has no excerpt to give: not kept, but asked for again. */
 const NOT_EXCERPTS = [NO_FAILED_RUN, CI_LOG_UNREADABLE, EMPTY_LOG];
 
+/** The loop event's opening for each stale state `recoverRelay` put right. */
+const RELAY_RECOVERED_TEXT: Record<RelayRecovery, (call: string) => string> = {
+  owner: (call) => `${call}'s seat row named another run; set it back`,
+  attach: (call) => `${call}'s attach never finished; finished it`,
+  turn: (call) => `${call}'s turn from before the failure was still open; interrupted it`,
+};
+
 /** An ended run's loop is still reconciled for this long after the end. */
 export const ENDED_RECONCILE_MS = 7 * 24 * 60 * 60_000;
 /** A pass that changed what the next one acts on runs again at once, up to this many times. */
@@ -261,6 +273,8 @@ export interface EngineDeps {
     | "resumeDeferredRuns"
     | "seat"
     | "seatFacts"
+    | "recoverRelay"
+    | "strandedWorktree"
     | "endRunByEngine"
     | "startReview"
     | "busy"
@@ -289,6 +303,11 @@ export interface EngineDeps {
    * seat on an account that can work; each tick, before Ready tickets are taken. Absent: none.
    */
   releaseAtAccountStop?: () => Promise<void>;
+  /**
+   * A run's hub tool calls on its seat (mc calls and terminal commands): one in flight holds off
+   * the "carry on" and the silent park. Absent: none tracked.
+   */
+  toolActivity?: (seatId: string, runId: string) => HubToolActivity;
   /** false: crew is off, or this is a preview, or loop writes are disabled. */
   enabled: boolean;
   /** Whether this process may act on crew right now (it holds the crew lock); default true. */
@@ -698,6 +717,106 @@ export function createEngine(deps: EngineDeps): Engine {
   }
 
   /**
+   * A CI failure on the run's pushed sha, owed to its seat and still unsent CI_RELAY_RECOVER_MS
+   * after it was recorded: something holds the line back. A seat another live run holds is left
+   * to it, and this run set aside with its wake due, to come back by the usual hand-back.
+   * Otherwise the supervisor puts right what is stale on the seat's live session (its row naming
+   * no run, an attach that never finished, a turn whose end was missed), so this pass plans the
+   * line as usual.
+   */
+  async function recoverCiRelay(run: Run, loop: RunLoop, at: number): Promise<void> {
+    const sha = loop.ciFailedSha;
+    if (
+      sha === null ||
+      loop.phase !== "working" ||
+      loop.hold?.worktree ||
+      loop.relayedSha === sha ||
+      store.runPush(run.id)?.sha !== sha ||
+      `ci:${run.id}:${sha}` in store.claimedKeys(run.id)
+    )
+      return;
+    const failedAt = store
+      .loopEvents(at - CI_RELAY_LOOKBACK_MS, run.repoId)
+      .filter(
+        (e) =>
+          e.runId === run.id &&
+          e.text.startsWith(`${CI_FAILED_EVENT_PREFIX}${sha.slice(0, 7)}`) &&
+          !e.key.includes(":rerun:"),
+      )
+      .reduce((n, e) => Math.max(n, e.at), 0);
+    if (failedAt === 0 || at - failedAt < CI_RELAY_RECOVER_MS) return;
+    const row = store.seatSession(run.agentId);
+    if (row === null) return;
+    // a seat another live run holds is not taken from it: this run is set aside where its own
+    // worktree is, with its wake due, and comes back by the usual hand-back
+    const holder = row.runId === null || row.runId === run.id ? null : store.run(row.runId);
+    if (holder !== null && holder.endedAt === null) {
+      const worktree = await supervisor.strandedWorktree?.(run.id).catch(() => null);
+      if (!worktree) return;
+      loop.hold = leaveSeat(loop.hold, worktree, true);
+      store.setRunLoop(run.id, loop);
+      store.addLoopEvent(
+        `${run.id}:relay-aside:${sha}`,
+        run.id,
+        `${seatCallSign(run.agentId)}'s seat is on ${holder.ticket ?? holder.id}; set this run aside to come back for the failure on ${sha.slice(0, 7)}`,
+        at,
+      );
+      return;
+    }
+    // a dialog is FLIGHT's to answer; a turn begun since the failure may be the seat's own work
+    if (row.state === "needs-input" || (row.lastTurnStartedAt ?? 0) >= failedAt) return;
+    let put: RelayRecovery | null = null;
+    try {
+      put = (await supervisor.recoverRelay?.(run.agentId, run.id, failedAt)) ?? null;
+    } catch (e) {
+      log(
+        `${run.id}: could not recover the CI line: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+    if (put !== null)
+      store.addLoopEvent(
+        `${run.id}:relay-${put}:${sha}`,
+        run.id,
+        `${RELAY_RECOVERED_TEXT[put](seatCallSign(run.agentId))} to send the failure on ${sha.slice(0, 7)}`,
+        at,
+      );
+  }
+
+  /**
+   * A red PR may need its seat back while a later run holds it. The holder only leaves between
+   * turns; its own wake stays due, behind the older CI repair, so it can carry on afterwards.
+   */
+  async function yieldCiRelayHolder(holder: Run, red: Run, at: number): Promise<boolean> {
+    const loop = holder.loop;
+    const row = supervisor.seat(holder.agentId);
+    if (
+      loop === null ||
+      loop === undefined ||
+      loop.phase !== "working" ||
+      loop.hold?.worktree ||
+      row?.runId !== holder.id ||
+      row.worktree === null ||
+      supervisor.seatFacts(holder.agentId)?.inTurn
+    )
+      return false;
+    const before = loop.hold;
+    const next = { ...loop, hold: leaveSeat(before, row.worktree, true) };
+    store.setRunLoop(holder.id, next);
+    const aside = await supervisor.setAside(holder.id);
+    if (aside === null) {
+      store.setRunLoop(holder.id, loop);
+      return false;
+    }
+    store.addLoopEvent(
+      `${holder.id}:relay-yield:${red.id}:${red.loop?.ciFailedSha ?? ""}`,
+      holder.id,
+      `${seatCallSign(holder.agentId)} yielded its seat for the CI failure on ${red.ticket ?? red.id}`,
+      at,
+    );
+    return true;
+  }
+
+  /**
    * The hub may move a run's worktree: its seat is not in a turn and not starting one (a run off
    * its seat has no turn to race). A seat with no live session counts as idle.
    */
@@ -809,6 +928,16 @@ export function createEngine(deps: EngineDeps): Engine {
         facts.rateLimitedUntil <= now()) &&
       !supervisor.busy().some((b) => b.seatId === run.agentId)
     );
+  }
+
+  /** A PR head's CI verdict, judged only by the checks that decide CI in its repo. */
+  function headVerdict(
+    repo: CcConfig["repos"][number] | undefined,
+    checks: NonNullable<ReturnType<Store["pullRequests"]>[number]["checks"]>,
+  ) {
+    return repo === undefined
+      ? ciVerdict(checks, [])
+      : prCiVerdict(repo, ciDeciders(store, repo), checks);
   }
 
   /** The run's PR: the stored number, else the PR on its branch opened since the run began. */
@@ -1016,10 +1145,15 @@ export function createEngine(deps: EngineDeps): Engine {
     const evidence = store.latestEvidence(run.id);
     const pr = findPr(run, loop);
     const repo = config.repos.find((r) => r.id === run.repoId);
-    const verdict = ciVerdict(pr?.checks ?? [], repo?.requiredChecks ?? []);
+    const deciders = repo === undefined ? null : ciDeciders(store, repo);
+    const verdict =
+      repo === undefined || deciders === null
+        ? ciVerdict(pr?.checks ?? [], [])
+        : prCiVerdict(repo, deciders, pr?.checks ?? []);
     const item = store.boardItem(run.repoId, issue) ?? undefined;
     const pushed = store.runPush(run.id);
     const turnEnded = row?.lastTurnEndedAt ?? null;
+    const tools = current ? deps.toolActivity?.(run.agentId, run.id) : undefined;
     const reviewer = reviewerFor(run);
     let review: LoopReviewFacts | null = null;
     if (reviewer !== null) {
@@ -1079,6 +1213,7 @@ export function createEngine(deps: EngineDeps): Engine {
         quietTurns: current ? (row?.quietTurns ?? 0) : 0,
         rateLimitedUntil: current ? (facts?.rateLimitedUntil ?? null) : null,
         openQuestion: store.openQuestions().some((q) => q.runId === run.id),
+        ...(tools === undefined ? {} : { toolBusy: tools.busy, lastTool: tools.last }),
       },
       evidence:
         evidence === null
@@ -1107,6 +1242,7 @@ export function createEngine(deps: EngineDeps): Engine {
                 failing: verdict.failing,
                 pending: verdict.pending,
                 missing: verdict.missing,
+                ...(deciders === null ? {} : { decidedBy: ciDecidedByText(deciders) }),
                 startedAt: Object.fromEntries(
                   (pr.checks ?? []).flatMap((c) =>
                     c.state === "pending" && c.startedAt !== undefined
@@ -1782,6 +1918,27 @@ export function createEngine(deps: EngineDeps): Engine {
         if (repo?.review !== undefined) {
           if (pr === null || pr.headSha !== a.sha) return;
           const verdict = repoBotVerdict(repo.review, pr);
+          // a misnamed check never reports: say so rather than wait on it for ever
+          // statuses carry no times: CI on this head is aged from when the hub first saw it
+          const ci = (pr.checks ?? []).some((c) => c.name !== REVIEW_STATUS_CONTEXT);
+          if (cur.ciSeen?.sha !== a.sha) cur.ciSeen = ci ? { sha: a.sha, at } : null;
+          const missing =
+            verdict === "pending"
+              ? repoBotCheckMissing(repo.review, pr, at, cur.ciSeen?.at ?? null)
+              : null;
+          if (missing !== null) {
+            out.parked = true;
+            cur.phase = "parked";
+            cur.hold = parkHold(cur.hold, REVIEW_CHECK_MISSING_PARK, missing, false);
+            store.addLoopEvent(
+              `${run.id}:${cur.epoch}:parked:review-check:${a.sha}`,
+              run.id,
+              parkedEventText(missing),
+              at,
+            );
+            out.again = true;
+            return;
+          }
           if (verdict === "pending") return;
           const round =
             1 +
@@ -1961,8 +2118,11 @@ export function createEngine(deps: EngineDeps): Engine {
               holder !== null &&
               holder !== run.id &&
               store.run(holder)?.loop?.phase === "working"
-            )
+            ) {
+              const held = store.run(holder);
+              if (held !== null && (await yieldCiRelayHolder(held, run, at))) out.again = true;
               void reconcileRun(holder);
+            }
             return;
           }
           wakeRetries.delete(run.id);
@@ -2503,6 +2663,7 @@ export function createEngine(deps: EngineDeps): Engine {
         log(`${runId}: moving the worktree failed: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
+    if (run.endedAt === null) await recoverCiRelay(run, input, at);
     const snap = snapshot(run, input, at, mergeAllowed);
     // a commit on top of the seat's push (a main merge, a doc edit): the PR head follows the push
     if (
@@ -2835,6 +2996,7 @@ export function createEngine(deps: EngineDeps): Engine {
       }
       const facts = supervisor.seatFacts(row.seatId);
       const holdsRun = seatRow?.runId === rrun.id && rrun.endedAt === null;
+      const tools = holdsRun ? deps.toolActivity?.(row.seatId, rrun.id) : undefined;
       const turnEnded = seatRow?.lastTurnEndedAt ?? null;
       const at = now();
       const action = reviewRunStep({
@@ -2859,6 +3021,8 @@ export function createEngine(deps: EngineDeps): Engine {
             holdsRun && turnEnded !== null && turnEnded >= rrun.startedAt ? turnEnded : null,
           resumedAt: holdsRun ? (facts?.resumedAt ?? null) : null,
           rateLimitedUntil: holdsRun ? (facts?.rateLimitedUntil ?? null) : null,
+          toolBusy: tools?.busy ?? false,
+          lastTool: tools?.last ?? null,
         },
         claimed: store.claimedKeys(rrun.id),
         lastEngineLineAt: store.lastEngineLineAt(rrun.id),
@@ -3861,25 +4025,14 @@ export function createEngine(deps: EngineDeps): Engine {
         if (head === null) return not("the ruled commit is no longer its open PR's head");
         if (head !== sha) {
           const repo = config.repos.find((r) => r.id === run.repoId);
-          const verdict = ciVerdict(pr.checks ?? [], repo?.requiredChecks ?? []);
+          // only the checks that decide CI judge the new head; an optional failure never holds it
+          const verdict = headVerdict(repo, pr.checks ?? []);
           const short = head.slice(0, 7);
-          const checks = (pr.checks ?? []).filter(
-            (check) => check.name !== REVIEW_STATUS_CONTEXT && !check.skipped,
-          );
-          const failing = [
-            ...new Set(
-              checks.filter((check) => check.state === "failing").map((check) => check.name),
-            ),
-          ];
-          if (failing.length > 0)
-            return not(`checks on the PR's new head ${short} failed: ${failing.join(", ")}`);
-          const pending = [
-            ...new Set([
-              ...verdict.pending,
-              ...verdict.missing,
-              ...checks.filter((check) => check.state === "pending").map((check) => check.name),
-            ]),
-          ];
+          if (verdict.failing.length > 0)
+            return not(
+              `checks on the PR's new head ${short} failed: ${verdict.failing.join(", ")}`,
+            );
+          const pending = [...new Set([...verdict.pending, ...verdict.missing])];
           if (pending.length > 0 || pr.ci === "pending")
             return not(
               `checks on the PR's new head ${short} are still pending${pending.length > 0 ? `: ${pending.join(", ")}` : ""}`,
@@ -3938,28 +4091,13 @@ export function createEngine(deps: EngineDeps): Engine {
         if (rerun === null || rerun.outcome !== "pending") {
           // the failure may already be cleared by a re-run from GitHub or a person
           const repo = config.repos.find((r) => r.id === run.repoId);
-          const checks = (pr.checks ?? []).filter(
-            (check) => check.name !== REVIEW_STATUS_CONTEXT && !check.skipped,
-          );
-          const verdict = ciVerdict(pr.checks ?? [], repo?.requiredChecks ?? []);
-          const failingNow =
-            pr.ci === "failing" ||
-            verdict.ci === "failing" ||
-            checks.some((check) => check.state === "failing");
+          const verdict = headVerdict(repo, pr.checks ?? []);
+          const failingNow = pr.ci === "failing" || verdict.ci === "failing";
           if (!failingNow) {
             const stillPending =
-              pr.ci === "pending" ||
-              verdict.pending.length > 0 ||
-              verdict.missing.length > 0 ||
-              checks.some((check) => check.state === "pending");
+              pr.ci === "pending" || verdict.pending.length > 0 || verdict.missing.length > 0;
             if (stillPending) {
-              const waiting = [
-                ...new Set([
-                  ...verdict.pending,
-                  ...verdict.missing,
-                  ...checks.filter((check) => check.state === "pending").map((check) => check.name),
-                ]),
-              ];
+              const waiting = [...new Set([...verdict.pending, ...verdict.missing])];
               return { kind: "pending", sha, waiting };
             }
             if (pr.ci === "passing") {

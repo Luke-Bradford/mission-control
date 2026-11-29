@@ -209,6 +209,13 @@ export const toReview = (r: Row): ReviewRow => ({
   startedAt: r.started_at as number | null,
   endedAt: r.ended_at as number | null,
   ...(typeof r.install_note === "string" ? { installNote: r.install_note } : {}),
+  ...(typeof r.comment_problem === "string"
+    ? { commentProblem: r.comment_problem as ReviewRow["commentProblem"] }
+    : {}),
+  ...(typeof r.comment_body_hash === "string" ? { commentBodyHash: r.comment_body_hash } : {}),
+  ...(typeof r.comment_notified_at === "number"
+    ? { commentNotifiedAt: r.comment_notified_at }
+    : {}),
 });
 
 export const toGuardHit = (r: Row): GuardHit => ({

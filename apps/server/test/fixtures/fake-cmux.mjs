@@ -17,7 +17,9 @@
 //   inbox       [{workspace_id, text, state}]   what `agent inbox` prints, in real cmux's shape
 //                                               (`recipient_workspace_id`, `body`, `state`, `read_at`)
 //   messages    [{to, from, text}]              every `agent message`
-//   panes       [{ws, type, url}]               every `new-pane`
+//   panes       [{ws, type, url}]               every `new-pane`; it prints `paneSays`, else `OK surface:9`
+//   closedSurfaces [surface]                    every `close-surface`
+//   `send`, `send-key` and `read-screen` take `--surface` where they take `--workspace`
 // `new-workspace` prints, as real cmux 0.65.2 does, an alias notice (unless CMUX_QUIET=1) and then
 // `OK workspace:<n>` for the workspace it made: a fresh <n> each time.
 // Every call, read-only ones included, is also appended to `<file>.log`, one JSON argv a line.
@@ -54,9 +56,11 @@ const READ_ONLY = new Set([
   "sessions",
   "list-workspaces",
   "read-screen",
+  "surface-health",
   "ping",
   "list-status",
   "list-windows",
+  "list-panes",
   "agent inbox",
 ]);
 // written whole and renamed into place: a test reading the file never meets it half written
@@ -208,21 +212,32 @@ switch (cmd) {
     if (state.busy) fail("a question dialog is open; nothing sent");
     const text = rest.at(-1);
     state.sent ??= [];
-    state.sent.push({ ws: flag("--workspace"), text, paste: rest.includes("--paste") });
+    state.sent.push({
+      ws: flag("--workspace") ?? flag("--surface"),
+      text,
+      paste: rest.includes("--paste"),
+    });
     ok();
     break;
   }
   case "send-key":
     state.keys ??= [];
-    state.keys.push({ ws: flag("--workspace"), key: rest.at(-1), force: rest.includes("--force") });
+    state.keys.push({
+      ws: flag("--workspace") ?? flag("--surface"),
+      key: rest.at(-1),
+      force: rest.includes("--force"),
+    });
     ok();
     break;
   case "read-screen": {
-    const screen = state.screens?.[flag("--workspace")] ?? state.screen ?? "";
+    const screen = state.screens?.[flag("--workspace") ?? flag("--surface")] ?? state.screen ?? "";
     const lines = flag("--lines");
     ok(lines === undefined ? screen : screen.split("\n").slice(-Number(lines)).join("\n"));
     break;
   }
+  case "surface-health":
+    ok(state.surfaceHealth ?? "");
+    break;
   case "select-workspace":
     state.selected ??= [];
     state.selected.push(flag("--workspace"));
@@ -289,9 +304,26 @@ switch (cmd) {
     break;
   }
   case "new-pane":
+    if (state.noSpace) fail("no_space");
     state.panes ??= [];
     state.panes.push({ ws: flag("--workspace"), type: flag("--type"), url: flag("--url") });
-    ok("OK surface:9");
+    ok(state.paneSays ?? "OK surface:9");
+    break;
+  case "list-panes":
+    ok(JSON.stringify({ panes: (state.paneIds ?? ["pane:1"]).map((id) => ({ id })) }));
+    break;
+  case "new-surface":
+    state.panes ??= [];
+    state.panes.push({ ws: flag("--workspace"), type: flag("--type"), pane: flag("--pane") });
+    ok(state.surfaceSays ?? "OK surface:10");
+    break;
+  case "close-surface":
+    // cmux 0.65 refuses an explicit surface with no workspace or window
+    if (flag("--workspace") === undefined && flag("--window") === undefined)
+      fail("close-surface requires --workspace or --window with explicit --surface");
+    state.closedSurfaces ??= [];
+    state.closedSurfaces.push(flag("--surface"));
+    ok();
     break;
   case "close-workspace": {
     const id = flag("--workspace");

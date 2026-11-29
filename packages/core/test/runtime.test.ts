@@ -300,6 +300,10 @@ describe("the allowlist in phase 2b", () => {
       MC_TOOLS.syncMain,
       MC_TOOLS.askFlight,
       MC_TOOLS.reportEvidence,
+      MC_TOOLS.appStart,
+      MC_TOOLS.appRestart,
+      MC_TOOLS.appStatus,
+      MC_TOOLS.terminalRun,
     ]) {
       expect(WRITER_TOOLS).toContain(t);
     }
@@ -326,6 +330,8 @@ describe("the allowlist in phase 2b", () => {
     expect(allowed.filter((t) => t.startsWith("mcp__"))).toEqual([
       "mcp__mc__ask_flight",
       "mcp__mc__call_flight",
+      "mcp__mc__run_notes",
+      "mcp__mc__propose_lesson",
       "mcp__mc__report_evidence",
       "mcp__mc__comms_read",
       "mcp__mc__comms_inbox",
@@ -371,6 +377,9 @@ describe("the allowlist in phase 2b", () => {
       previewBrowser: "mcp__mc__preview_browser",
       askFlight: "mcp__mc__ask_flight",
       callFlight: "mcp__mc__call_flight",
+      runNotes: "mcp__mc__run_notes",
+      proposeLesson: "mcp__mc__propose_lesson",
+      decideLesson: "mcp__mc__decide_lesson",
       reportEvidence: "mcp__mc__report_evidence",
       reportFindings: "mcp__mc__report_findings",
       restoreFile: "mcp__mc__restore_file",
@@ -380,6 +389,10 @@ describe("the allowlist in phase 2b", () => {
       readTicket: "mcp__mc__read_ticket",
       answerQuestion: "mcp__mc__answer_question",
       startSeat: "mcp__mc__start_seat",
+      appStart: "mcp__mc__app_start",
+      appRestart: "mcp__mc__app_restart",
+      appStatus: "mcp__mc__app_status",
+      terminalRun: "mcp__mc__terminal_run",
       messageSeat: "mcp__mc__message_seat",
       instructSeat: "mcp__mc__instruct_seat",
       revokeInstruction: "mcp__mc__revoke_instruction",
@@ -421,6 +434,8 @@ describe("the allowlist in phase 2b", () => {
       cmuxSend: "mcp__mc__cmux_send",
       cmuxOpen: "mcp__mc__cmux_open",
       setFlightMode: "mcp__mc__set_flight_mode",
+      answerDialog: "mcp__mc__answer_dialog",
+      allowDependency: "mcp__mc__allow_dependency",
     });
     expect(MC_WRITER_TOOLS).toEqual([MC_TOOLS.commit, MC_TOOLS.syncMain]);
   });
@@ -785,6 +800,7 @@ describe("crew constants", () => {
           "remember",
           "forget",
           "recall",
+          "decide_lesson",
           "hold_item",
           "release_hold",
           "return_question",
@@ -799,6 +815,8 @@ describe("crew constants", () => {
           "cmux_send",
           "cmux_open",
           "set_flight_mode",
+          "answer_dialog",
+          "allow_dependency",
         ],
         here: "head agent: assigns, unblocks, brings you decisions",
       },
@@ -949,6 +967,7 @@ describe("mc tool grants", () => {
       "remember",
       "forget",
       "recall",
+      "decide_lesson",
       "hold_item",
       "release_hold",
       "return_question",
@@ -963,6 +982,8 @@ describe("mc tool grants", () => {
       "cmux_send",
       "cmux_open",
       "set_flight_mode",
+      "answer_dialog",
+      "allow_dependency",
     ]);
     expect(MC_TOOL_GRANTS["read-only"].grantable).toEqual([
       "report_plan",
@@ -1281,7 +1302,7 @@ describe("crew sandbox and scoped edits", () => {
     ]);
   });
 
-  it("registers the guard hook: every tool before it runs, Bash after it ends (Task 1's shape)", () => {
+  it("registers the guard hook: every tool before it runs, Bash after it ends, every permission dialog", () => {
     for (const mode of ["writer", "read-only"] as const) {
       const j = JSON.parse(crewSandboxSettings(base.sandbox, mode, base.hook));
       const entry = (matcher: string) => [
@@ -1291,6 +1312,8 @@ describe("crew sandbox and scoped edits", () => {
         PreToolUse: entry("*"),
         PostToolUse: entry("Bash"),
         PostToolUseFailure: entry("Bash"),
+        // #2304: the guard answers Claude's permission dialog, so none opens in cmux
+        PermissionRequest: entry("*"),
       });
       expect(Object.keys(j.hooks)).toEqual([...GUARD_HOOK_EVENTS]);
     }

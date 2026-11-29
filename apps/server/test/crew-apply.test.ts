@@ -27,6 +27,7 @@ import {
 } from "../src/crew-apply.ts";
 import { crew } from "../src/hud/hud.ts";
 import type { SupervisorEvent } from "../src/runtime/supervisor.ts";
+import { UNCONFIGURED_RUN_REASON } from "../src/runtime/unconfigured-runs.ts";
 import { Store } from "../src/store.ts";
 import { MACHINE_CAPACITY_DEFAULTS } from "../src/telemetry/machine-capacity.ts";
 
@@ -432,11 +433,11 @@ describe("the reloader", () => {
   const endedRemoval = vi.fn();
   const supervisor = () => ({
     holdsCrewLock: () => holdsLock,
-    endRemovedAside: (runId: string) => {
+    endRemovedAside: (runId: string, endedBy: "operator" | "hub" = "operator") => {
       const run = store.run(runId);
       if (!run) return false;
-      store.setRunEnded(runId, 2000, "ok", "operator");
-      const event = { kind: "run-ended", seatId: run.agentId, runId, endedBy: "operator" } as const;
+      store.setRunEnded(runId, 2000, "ok", endedBy);
+      const event = { kind: "run-ended", seatId: run.agentId, runId, endedBy } as const;
       endedRemoval(event);
       listener?.(event);
       return true;
@@ -876,7 +877,7 @@ describe("the reloader", () => {
   });
 
   it.each(["live", "open", "parked", "aside", "unlocked"])(
-    "preserves absent-seat attention while %s",
+    "preserves absent-seat attention while %s, unless the hub ends its unheld run",
     async (state) => {
       const seatId = "absent";
       store.addQuestion({ agentId: seatId, runId: "r", text: "Continue?", at: 1000 });
@@ -934,6 +935,14 @@ describe("the reloader", () => {
         });
       }
       await make().reload();
+      if (state === "open" || state === "parked") {
+        // no process holds it: the hub ends the run (#2332), and then its attention goes
+        expect(store.run("r")?.endedBy).toBe("hub");
+        expect(store.openQuestions()).toEqual([]);
+        expect(store.notes()).toEqual([]);
+        return;
+      }
+      expect(store.run("r")?.endedAt ?? null).toBeNull();
       expect(store.openQuestions()).toHaveLength(1);
       expect(store.notes()).toHaveLength(1);
     },
@@ -1005,17 +1014,72 @@ describe("the reloader", () => {
       expect(seatsOf(applied)).toEqual(["guido-2"]);
       expect(store.openQuestions()).toEqual([]);
       expect(store.notes()).toEqual([]);
-      expect(store.run(aside.id)).toMatchObject({ endedBy: "operator", status: "ok" });
+      expect(store.run(aside.id)).toMatchObject({ endedBy: "hub", status: "ok" });
       expect(store.offSeatRuns()).toEqual([]);
       expect(endedRemoval).toHaveBeenCalledExactlyOnceWith({
         kind: "run-ended",
         seatId: "guido-1",
         runId: aside.id,
-        endedBy: "operator",
+        endedBy: "hub",
       });
       expect(store.threadComms("guido-1").some((c) => c.text.includes(aside.id))).toBe(true);
+      expect(store.hubEvents(0).map((e) => e.text)).toEqual([
+        `Ended run ${aside.id} (shop-app#9): ${UNCONFIGURED_RUN_REASON}.`,
+      ]);
     },
   );
+
+  it("a reload ends a removed loop's open run, though the loop itself leaves only at restart", async () => {
+    applied.loops = [
+      {
+        id: "studio-builder",
+        repoId: "shop-app",
+        kind: "ta-loop",
+        accountId: "claude-main",
+        stateDir: "/state",
+        worktree: "/wt",
+        launchdLabel: "x",
+      },
+    ];
+    loaded = structuredClone(applied);
+    const open: Run = {
+      id: "studio-builder:20261107-231150",
+      agentId: "studio-builder",
+      repoId: "shop-app",
+      seq: 1,
+      startedAt: 1000,
+      endedAt: null,
+      status: "running",
+      sessionId: null,
+      model: null,
+      branch: null,
+      ticket: "shop-app#1573",
+      costUsd: null,
+      tokens: null,
+      transcriptPath: "",
+      prs: [],
+      summary: null,
+    };
+    store.upsertRun(open);
+    const r = make();
+    await r.reload();
+    expect(store.run(open.id)?.endedAt).toBeNull();
+
+    loaded.loops = [];
+    holdsLock = false;
+    await r.reload();
+    expect(store.run(open.id)?.endedAt).toBeNull();
+
+    holdsLock = true;
+    const out = await r.reload();
+    expect(out.restartNeeded).toContain("loops");
+    expect(applied.loops.map((l) => l.id)).toEqual(["studio-builder"]);
+    expect(store.run(open.id)).toMatchObject({ endedBy: "hub" });
+    expect(store.activeTickets().has("shop-app#1573")).toBe(false);
+    expect(store.hubEvents(0).map((e) => e.text)).toEqual([
+      `Ended run ${open.id} (shop-app#1573): ${UNCONFIGURED_RUN_REASON}.`,
+    ]);
+  });
 
   it("start twice registers one interval and one listener", async () => {
     const on = vi.fn(supervisor().on);

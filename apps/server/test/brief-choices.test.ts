@@ -21,6 +21,7 @@ import { ChangeBus } from "../src/bus.ts";
 import type { CcConfig } from "../src/config.ts";
 import { recordWrite, runawayTrip } from "../src/flight/runaway.ts";
 import { attentionItems } from "../src/hud/hud.ts";
+import type { Supervisor } from "../src/runtime/supervisor.ts";
 import { Store } from "../src/store.ts";
 import { prepareFixtureGuidance } from "./brief-fixture.ts";
 
@@ -135,7 +136,9 @@ function request(key: string, requestId = "choice-one"): BriefChoiceRequest {
     requestId,
   };
 }
-function choices(message = vi.fn(async () => {})) {
+function choices(
+  message: Pick<Supervisor, "message">["message"] = vi.fn(async () => "delivered" as const),
+) {
   return routineBriefChoices({
     config,
     store,
@@ -148,7 +151,7 @@ function choices(message = vi.fn(async () => {})) {
 it("dispatches a displayed exact-run choice once and retains the real receipt", async () => {
   const key = source(),
     req = request(key),
-    message = vi.fn(async () => {}),
+    message = vi.fn(async () => "delivered" as const),
     deps = choices(message);
   expect(await chooseBrief(deps, key, req, { operator: true })).toMatchObject({
     state: "applied",
@@ -165,6 +168,35 @@ it("dispatches a displayed exact-run choice once and retains the real receipt", 
   await expect(
     chooseBrief(deps, key, { ...req, optionId: "hold" }, { operator: true }),
   ).rejects.toThrow(/different choice/);
+});
+it("a choice a cmux prompt has not taken yet stays stored, and is delivered once typed (#2342)", async () => {
+  const key = source();
+  let typed: ((ok: boolean) => void) | undefined;
+  const message = vi.fn(
+    async (
+      _seat: string,
+      _text: string,
+      opts?: Parameters<Pick<Supervisor, "message">["message"]>[2],
+    ) => {
+      typed = opts?.onTyped;
+      return "queued" as const;
+    },
+  );
+  const result = await chooseBrief(choices(message), key, request(key), { operator: true });
+  expect(JSON.stringify(result)).not.toMatch(/delivered/i);
+  expect(JSON.stringify(result)).toMatch(/stored/);
+  const ids = store
+    .commsForAgent("GUIDO-1")
+    .filter((m) => m.to === "GUIDO-1")
+    .map((m) => m.id);
+  expect(ids).toHaveLength(1);
+  const id = ids[0] ?? "";
+  expect(store.commsMessage(id)?.deliveredAt).toBeNull();
+  // the seat's next turn must not carry it a second time while cmux holds it
+  expect(store.commsInboxRead("GUIDO-1", id)).toBe(true);
+  expect(typed).toBeTypeOf("function");
+  typed?.(true);
+  await vi.waitFor(() => expect(store.commsMessage(id)?.deliveredAt).toBe(now));
 });
 it("settles FLIGHT's labelled Comms question when its canonical choice is applied", async () => {
   const { key, message } = flightSource();
@@ -184,7 +216,7 @@ it("settles FLIGHT's labelled Comms question when its canonical choice is applie
 it("refuses replacement runs before any provider delivery or acknowledgment", async () => {
   const key = source(),
     req = request(key),
-    message = vi.fn(async () => {});
+    message = vi.fn(async () => "delivered" as const);
   live("GUIDO-1", "replacement-run");
   await expect(chooseBrief(choices(message), key, req, { operator: true })).rejects.toThrow(
     /changed/,
@@ -200,6 +232,7 @@ it("rechecks the bound run inside a queued provider write and records uncertaint
     live("GUIDO-1", "replacement-run");
     options.beforeWrite();
     delivered++;
+    return "delivered" as const;
   });
   const deps = choices(message);
   expect(await chooseBrief(deps, key, req, { operator: true })).toMatchObject({ state: "unknown" });
@@ -211,7 +244,7 @@ it("rechecks the bound run inside a queued provider write and records uncertaint
 it("does not reuse a declared FLIGHT actor after its run ends", async () => {
   const key = source(),
     req = request(key),
-    message = vi.fn(async () => {});
+    message = vi.fn(async () => "delivered" as const);
   store.setRunEnded("flight-run", now, "ok", "engine");
   await expect(
     chooseBrief(choices(message), key, req, { seatId: "FLIGHT-1", runId: "flight-run" }),
@@ -312,14 +345,14 @@ it("applies authorized guidance on its own aged question after forty minutes", a
   );
   store.addBrief({ key, ...bound });
   now += DECISION_DEFAULT_WAIT_MS;
-  const delivery = vi.fn(async () => {});
+  const delivery = vi.fn(async () => "delivered" as const);
   expect(await applyDecisionDefaults({ config, store, now, choices: choices(delivery) })).toBe(1);
   expect(delivery).toHaveBeenCalledOnce();
   expect(await applyDecisionDefaults({ config, store, now, choices: choices(delivery) })).toBe(0);
 });
 it("defaults only after the server deadline through the exact-run guarded adapter", async () => {
   const key = source(),
-    message = vi.fn(async () => {}),
+    message = vi.fn(async () => "delivered" as const),
     deps = choices(message);
   expect(await applyDecisionDefaults({ config, store, now, choices: deps })).toBe(0);
   now += DECISION_DEFAULT_WAIT_MS;
@@ -334,7 +367,7 @@ it("defaults only after the server deadline through the exact-run guarded adapte
 });
 it("keeps a paused overdue FYI open and performs no claim or delivery", async () => {
   const key = source(),
-    message = vi.fn(async () => {});
+    message = vi.fn(async () => "delivered" as const);
   now += DECISION_DEFAULT_WAIT_MS;
   store.setSetting(
     "crew.paused",
@@ -351,7 +384,13 @@ it("does not let an old successful claim hide a changed same-key source", async 
   const key = source(),
     deps = choices();
   expect((await chooseBrief(deps, key, request(key), { operator: true })).state).toBe("applied");
-  expect(attentionItems(config, store, now).find((entry) => entry.key === key)?.acked).toBe(true);
+  // applied and read, it has settled and left the list (#2285); the sweeps still read it
+  expect(attentionItems(config, store, now).some((entry) => entry.key === key)).toBe(false);
+  expect(
+    attentionItems(config, store, now, undefined, undefined, null, true).find(
+      (entry) => entry.key === key,
+    )?.acked,
+  ).toBe(true);
   store.instructions.create(
     null,
     { kind: "text", text: "New operator direction" },
@@ -395,6 +434,7 @@ it("serializes competing manual and timer choices to one durable epoch", async (
   });
   const message = vi.fn(async () => {
     await barrier;
+    return "delivered" as const;
   });
   const deps = choices(message);
   const manual = chooseBrief(deps, key, req, { operator: true });
@@ -420,7 +460,7 @@ it("retains unknown external outcomes across a fresh Store handle and never retr
 });
 it("an explicit acknowledgement cancels a due default without dispatching", async () => {
   const key = source(),
-    message = vi.fn(async () => {});
+    message = vi.fn(async () => "delivered" as const);
   now += DECISION_DEFAULT_WAIT_MS;
   store.ack([key], now);
   expect(await applyDecisionDefaults({ config, store, now, choices: choices(message) })).toBe(0);
@@ -489,7 +529,7 @@ async function interruptedDefault(key: string, afterDispatch = false): Promise<v
 it("resumes a durable pre-dispatch claim after restart only through fresh run checks", async () => {
   const key = source();
   await interruptedDefault(key);
-  const message = vi.fn(async () => {});
+  const message = vi.fn(async () => "delivered" as const);
   expect(await applyDecisionDefaults({ config, store, now, choices: choices(message) })).toBe(0);
   expect(message).toHaveBeenCalledOnce();
   expect(
@@ -500,7 +540,7 @@ it("resumes a durable pre-dispatch claim after restart only through fresh run ch
 it("retains a claimed default pending through an operator pause and revalidates on explicit unpause", async () => {
   const key = source();
   await interruptedDefault(key);
-  const message = vi.fn(async () => {}),
+  const message = vi.fn(async () => "delivered" as const),
     epochId = required(required(store.briefs().get(key)).binding).epochId;
   store.setSetting(
     "crew.paused",
@@ -518,7 +558,7 @@ it("cancels a retained pending claim when the original target run was replaced",
   const key = source();
   await interruptedDefault(key);
   live("GUIDO-1", "different-run");
-  const message = vi.fn(async () => {}),
+  const message = vi.fn(async () => "delivered" as const),
     epochId = required(required(store.briefs().get(key)).binding).epochId;
   await applyDecisionDefaults({ config, store, now, choices: choices(message) });
   expect(message).not.toHaveBeenCalled();
@@ -528,7 +568,7 @@ it("cancels a retained pending claim when the original target run was replaced",
 it("persists interrupted dispatch as unknown after restart and never retries its external effect", async () => {
   const key = source();
   await interruptedDefault(key, true);
-  const message = vi.fn(async () => {}),
+  const message = vi.fn(async () => "delivered" as const),
     binding = required(required(store.briefs().get(key)).binding);
   await applyDecisionDefaults({ config, store, now, choices: choices(message) });
   expect(message).not.toHaveBeenCalled();
@@ -562,7 +602,7 @@ it("applies the existing runaway write accounting after a default and stops subs
   now += DECISION_DEFAULT_WAIT_MS;
   for (let n = 0; n < FLIGHT_RUNAWAY.writesPerHour; n++)
     recordWrite(store, { at: now, action: "fixture-prior-write", target: String(n) });
-  const message = vi.fn(async () => {});
+  const message = vi.fn(async () => "delivered" as const);
   const deps = routineBriefChoices({
     config,
     store,
@@ -579,7 +619,7 @@ it("applies the existing runaway write accounting after a default and stops subs
 it("settles an already-confirmed outbox receipt after restart without needing a new actor or delivery", async () => {
   const key = source();
   now += DECISION_DEFAULT_WAIT_MS;
-  const message = vi.fn(async () => {}),
+  const message = vi.fn(async () => "delivered" as const),
     completion = now;
   const stopped = vi.spyOn(store, "markDecisionDeliveryDone").mockImplementationOnce(() => {
     throw new Error("Fixture stopped before outbox bookkeeping");
@@ -603,7 +643,7 @@ it("keeps an interrupted dispatch unknown when its original actor and target hav
   await interruptedDefault(key, true);
   store.setRunEnded("flight-run", now, "ok", "engine");
   store.setRunEnded("target-run", now, "ok", "engine");
-  const message = vi.fn(async () => {}),
+  const message = vi.fn(async () => "delivered" as const),
     epochId = required(required(store.briefs().get(key)).binding).epochId;
   await applyDecisionDefaults({ config, store, now, choices: choices(message) });
   expect(message).not.toHaveBeenCalled();
@@ -638,7 +678,7 @@ it("resolves the actual same-session FLIGHT actor for a second session's default
   );
   prepareFixtureGuidance(cfg, store, now, `comms-open:${message.id}`);
   const key = `comms-open:${message.id}`,
-    delivery = vi.fn(async () => {});
+    delivery = vi.fn(async () => "delivered" as const);
   const deps = routineBriefChoices({
     config: cfg,
     store,

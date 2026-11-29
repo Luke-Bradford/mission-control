@@ -161,6 +161,7 @@ import {
 } from "./store/rows.ts";
 import { runQueries } from "./store/runs.ts";
 import { SCHEMA } from "./store/schema.ts";
+import { seatMemoryQueries } from "./store/seat-memory.ts";
 import { seatQueries } from "./store/seats.ts";
 import {
   type SessionSpendFile,
@@ -492,7 +493,7 @@ export class Store {
   }
 
   /** Runs `fn` in a transaction; `writeLock` takes the write lock first (BEGIN IMMEDIATE). */
-  private transaction(fn: () => void, writeLock = false): void {
+  transaction(fn: () => void, writeLock = false): void {
     this.db.exec(writeLock ? "BEGIN IMMEDIATE" : "BEGIN");
     try {
       fn();
@@ -629,6 +630,11 @@ export class Store {
   /** The ticket plans and their sign-off (store/ticket-plans.ts). */
   get plans(): ReturnType<typeof ticketPlanQueries> {
     return ticketPlanQueries(this.db);
+  }
+
+  /** Run notes per ticket and lessons per repo (store/seat-memory.ts). */
+  get seatMemory(): ReturnType<typeof seatMemoryQueries> {
+    return seatMemoryQueries(this.db);
   }
 
   /** The spend report's and the retrospective's queries (spend/waste.ts). */
@@ -974,9 +980,9 @@ export class Store {
     return this.runQ.offSeatRuns();
   }
 
-  /** The tickets (`repo#n`) of the runs that have not ended. */
-  activeTickets(): Set<string> {
-    return this.runQ.activeTickets();
+  /** The tickets (`repo#n`) of the runs that have not ended; only these agents' runs when given. */
+  activeTickets(agentIds?: readonly string[]): Set<string> {
+    return this.runQ.activeTickets(agentIds);
   }
 
   /**
@@ -4057,6 +4063,35 @@ export class Store {
     return reviewsStore.review(this.db, id);
   }
 
+  /** Records a withheld external GitHub comment without retaining its sensitive text. */
+  setReviewCommentProblem(
+    id: number,
+    problem: NonNullable<ReviewRow["commentProblem"]>,
+    bodyHash: string,
+  ): void {
+    this.db
+      .prepare(
+        `UPDATE reviews
+         SET comment_problem = ?, comment_notified_at = CASE
+           WHEN comment_body_hash IS NOT ? THEN NULL ELSE comment_notified_at END,
+           comment_body_hash = ?
+         WHERE id = ?`,
+      )
+      .run(problem, bodyHash, bodyHash, id);
+  }
+
+  markReviewCommentNotified(id: number, at: number): void {
+    this.db.prepare("UPDATE reviews SET comment_notified_at = ? WHERE id = ?").run(at, id);
+  }
+
+  clearReviewCommentProblem(id: number): void {
+    this.db
+      .prepare(
+        "UPDATE reviews SET comment_problem = NULL, comment_body_hash = NULL, comment_notified_at = NULL WHERE id = ?",
+      )
+      .run(id);
+  }
+
   /** Moves a queued review to another review seat; true only when it was still queued. */
   moveQueuedReview(id: number, seatId: string, at: number): boolean {
     return reviewsStore.moveQueuedReview(
@@ -5173,8 +5208,13 @@ export class Store {
   owedCommsFrom(from: string, to: string, since: number): string[] {
     return this.commsStore.owedCommsFrom(from, to, since);
   }
-  markCommsInboxRead(seatId: string, messageIds: readonly string[], at = Date.now()): void {
-    this.commsStore.markCommsInboxRead(seatId, messageIds, at);
+  markCommsInboxRead(
+    seatId: string,
+    messageIds: readonly string[],
+    at = Date.now(),
+    delivered = true,
+  ): void {
+    this.commsStore.markCommsInboxRead(seatId, messageIds, at, delivered);
   }
 
   /** The hand-offs at or after `since`, oldest first. */
@@ -5185,6 +5225,16 @@ export class Store {
   /** Messages to `to` at or after `since`, with their label: the times FLIGHT's callers began to wait. */
   commsTo(to: string, since: number): { at: number; from: string; label: string | null }[] {
     return this.commsStore.commsTo(to, since);
+  }
+
+  /** Messages to the seat `to` it has not taken, for its run `runId` or none, oldest first. */
+  undeliveredCommsTo(
+    to: string,
+    runId: string,
+    since: number,
+    before: number,
+  ): { id: string; at: number; from: string }[] {
+    return this.commsStore.undeliveredCommsTo(to, runId, since, before);
   }
 
   /** How many hand-offs `from` sent `to` at or after `since`. */

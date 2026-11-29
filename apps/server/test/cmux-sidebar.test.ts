@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SIDEBAR_KEYS } from "@mc/core";
 import { describe, expect, it, vi } from "vitest";
 import { ChangeBus } from "../src/bus.ts";
 import type { Cmux } from "../src/runtime/cmux.ts";
@@ -146,11 +147,47 @@ describe("cmux sidebar", () => {
       store: { getSetting: () => null },
     });
     await sidebar.tick();
-    expect(cmux.linkPr).toHaveBeenCalledWith("workspace", "https://example.test/pull/1");
+    expect(cmux.linkPr).toHaveBeenCalledWith("workspace", "https://example.test/pull/1", null);
     expect(cmux.setStatus).toHaveBeenCalledWith("workspace", "mc-ci", "CI running");
     cmux.setStatus.mockClear();
     await sidebar.tick();
     expect(cmux.setStatus).not.toHaveBeenCalled();
+  });
+
+  it("sets a crew seat's waiting line, and clears it once the seat is at work (#2318)", async () => {
+    const crewRow = row({ id: "seat-ws", name: "guido-1 · mc#7", owner: "crew", pr: null });
+    let waiting: string | null = "waiting on FLIGHT: Asked FLIGHT to reset my branch.";
+    const cmux = {
+      statuses: vi.fn(async () => ({})),
+      setStatus: vi.fn(async () => {}),
+      clearStatus: vi.fn(async () => {}),
+      linkPr: vi.fn(async () => {}),
+      clearPr: vi.fn(async () => {}),
+      notify: vi.fn(async () => {}),
+    };
+    const seatWaiting = vi.fn((r: { owner: string }) => (r.owner === "crew" ? waiting : null));
+    const sidebar = createSessionSidebar({
+      sessions: {
+        view: async () => ({ ok: true as const, at: 0, sessions: [crewRow, row()], repos: [] }),
+      },
+      cmux,
+      store: { getSetting: () => null },
+      seatWaiting,
+    });
+    await sidebar.tick();
+    expect(cmux.setStatus).toHaveBeenCalledWith(
+      "seat-ws",
+      SIDEBAR_KEYS.seat,
+      "waiting on FLIGHT: Asked FLIGHT to reset my branch.",
+    );
+    expect(cmux.setStatus).not.toHaveBeenCalledWith(
+      "workspace",
+      SIDEBAR_KEYS.seat,
+      expect.anything(),
+    );
+    waiting = null;
+    await sidebar.tick();
+    expect(cmux.clearStatus).toHaveBeenCalledWith("seat-ws", SIDEBAR_KEYS.seat);
   });
 
   it("makes no writes when the operator turns them off", async () => {
@@ -358,10 +395,10 @@ describe("cmux sidebar", () => {
     await sidebar.tick();
     current[0] = row({ pr: { ...row().pr, url: "https://example.test/pull/2" } });
     await sidebar.tick();
-    expect(cmux.linkPr).toHaveBeenLastCalledWith("workspace", "https://example.test/pull/2");
+    expect(cmux.linkPr).toHaveBeenLastCalledWith("workspace", "https://example.test/pull/2", null);
     current[0] = row({ pr: null });
     await sidebar.tick();
-    expect(cmux.clearPr).toHaveBeenCalledWith("workspace");
+    expect(cmux.clearPr).toHaveBeenCalledWith("workspace", null);
     cmux.clearPr.mockClear();
     await sidebar.tick();
     expect(cmux.clearPr).not.toHaveBeenCalled();
@@ -369,5 +406,104 @@ describe("cmux sidebar", () => {
     current[0] = row();
     await sidebar.tick();
     expect(cmux.linkPr).toHaveBeenCalledTimes(2);
+  });
+
+  it("runs cmux pr from the seat's worktree (#2343)", async () => {
+    const current = [row({ folder: "/crew/ebull" })];
+    const cmux = {
+      statuses: vi.fn(async () => ({})),
+      setStatus: vi.fn(async () => {}),
+      clearStatus: vi.fn(async () => {}),
+      linkPr: vi.fn(async () => {}),
+      clearPr: vi.fn(async () => {}),
+      notify: vi.fn(async () => {}),
+    };
+    const sidebar = createSessionSidebar({
+      sessions: { view: async () => ({ ok: true as const, at: 0, sessions: current, repos: [] }) },
+      cmux,
+      store: { getSetting: () => null },
+    });
+    await sidebar.tick();
+    expect(cmux.linkPr).toHaveBeenCalledWith(
+      "workspace",
+      "https://example.test/pull/1",
+      "/crew/ebull",
+    );
+    current[0] = row({ folder: "/crew/ebull", pr: null });
+    await sidebar.tick();
+    expect(cmux.clearPr).toHaveBeenCalledWith("workspace", "/crew/ebull");
+  });
+
+  it("writes the other lines when the PR link fails, and logs that failure once (#2343)", async () => {
+    const current = [row({ owner: "crew", name: "guido-eb · eBull#1" })];
+    const cmux = {
+      statuses: vi.fn(async () => ({})),
+      setStatus: vi.fn(async () => {}),
+      clearStatus: vi.fn(async () => {}),
+      linkPr: vi.fn(async () => {
+        throw new Error(
+          "cmux pr failed: the pull request does not belong to the detected repository",
+        );
+      }),
+      clearPr: vi.fn(async () => {}),
+      notify: vi.fn(async () => {}),
+    };
+    const log = vi.fn();
+    const sidebar = createSessionSidebar({
+      sessions: { view: async () => ({ ok: true as const, at: 0, sessions: current, repos: [] }) },
+      cmux,
+      store: { getSetting: () => null },
+      costToday: () => 1.5,
+      lastCheck: () => ({ ok: true, command: "pnpm -s lint", at: 0 }),
+      seatWaiting: () => "waiting on FLIGHT",
+      log,
+    });
+    current[0] = row({
+      owner: "crew",
+      name: "guido-eb · eBull#1",
+      pr: { ...row().pr, review: "approved" as const },
+    });
+    await sidebar.tick();
+    const keys = cmux.setStatus.mock.calls.map((call) => (call as unknown[])[1]);
+    expect(keys).toEqual(
+      expect.arrayContaining([
+        SIDEBAR_KEYS.ci,
+        SIDEBAR_KEYS.review,
+        SIDEBAR_KEYS.cost,
+        SIDEBAR_KEYS.check,
+        SIDEBAR_KEYS.seat,
+      ]),
+    );
+    await sidebar.tick();
+    await sidebar.tick();
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls[0]?.[0]).toContain("does not belong");
+  });
+
+  it("logs a PR link failure once per workspace, URL and cause, even after another cause (#2343)", async () => {
+    const current = [row({ owner: "crew", name: "guido-eb · eBull#1" })];
+    const causes = ["cause A", "cause B", "cause A", "cause B"];
+    const cmux = {
+      statuses: vi.fn(async () => ({})),
+      setStatus: vi.fn(async () => {}),
+      clearStatus: vi.fn(async () => {}),
+      linkPr: vi.fn(async () => {
+        throw new Error(causes.shift() ?? "cause A");
+      }),
+      clearPr: vi.fn(async () => {}),
+      notify: vi.fn(async () => {}),
+    };
+    const log = vi.fn();
+    const sidebar = createSessionSidebar({
+      sessions: { view: async () => ({ ok: true as const, at: 0, sessions: current, repos: [] }) },
+      cmux,
+      store: { getSetting: () => null },
+      log,
+    });
+    for (let tick = 0; tick < 4; tick += 1) await sidebar.tick();
+    expect(cmux.linkPr).toHaveBeenCalledTimes(4);
+    expect(log).toHaveBeenCalledTimes(2);
+    expect(log.mock.calls[0]?.[0]).toContain("cause A");
+    expect(log.mock.calls[1]?.[0]).toContain("cause B");
   });
 });

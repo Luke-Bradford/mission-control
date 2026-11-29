@@ -57,6 +57,7 @@ import {
 } from "../src/engine/publish.ts";
 import { createGh, type GhRunner } from "../src/mcp/gh.ts";
 import { editRunPrBody, type McToolsDeps } from "../src/mcp/tools.ts";
+import { allowRunDependencies, markDependenciesAdded } from "../src/repo/dependency-allowance.ts";
 import { setRunPathGrants } from "../src/repo/path-grants.ts";
 import { Store } from "../src/store.ts";
 
@@ -207,17 +208,106 @@ describe("openPr", () => {
     });
   });
 
+  it("lists each package the run's commits added, with version and licence", async () => {
+    allowRunDependencies(
+      store,
+      "r1",
+      ["package.json", "pnpm-lock.yaml"],
+      [
+        { name: "hyparquet", version: "1.33.2", licence: "MIT" },
+        { name: "hyparquet-writer", version: "0.18.1", licence: "MIT" },
+        { name: "left-pad", version: "1.3.0", licence: "WTFPL" },
+        { name: "@scope/pkg", version: "2.0.0", licence: "Apache-2.0" },
+      ],
+    );
+    markDependenciesAdded(store, "r1", [
+      { name: "hyparquet", version: "1.33.2", licence: "MIT" },
+      { name: "hyparquet-writer", version: "0.18.1", licence: "MIT" },
+      { name: "@scope/pkg", version: "2.0.0", licence: "Apache-2.0" },
+    ]);
+    ghAnswers = [list(), list({ number: 31, createdAt: "2026-10-21T10:30:00Z" })];
+    tools.openDraftPr.mockResolvedValueOnce({ text: OPENED });
+    await createPublisher(deps()).openPr(run(), TICKET, "Changed it.");
+    // the scoped name is whole, in a code span, and passes the text check: the title is kept
+    expect(tools.openDraftPr).toHaveBeenCalledWith(expect.anything(), "r1", {
+      title: "#7 Fix the thing",
+      body: "#7 — Fix the thing\n\n## What changed\n\nChanged it.\n\n## Added dependencies\n\n- `hyparquet` 1.33.2, licence MIT\n- `hyparquet-writer` 0.18.1, licence MIT\n- `@scope/pkg` 2.0.0, licence Apache-2.0\n\nCloses #7.",
+    });
+  });
+
+  it("lists a committed package as committed, whatever a later allowance names", async () => {
+    const files = ["package.json", "pnpm-lock.yaml"];
+    allowRunDependencies(store, "r1", files, [
+      { name: "hyparquet", version: "1.33.2", licence: "MIT" },
+    ]);
+    markDependenciesAdded(store, "r1", [{ name: "hyparquet", version: "1.33.2", licence: "MIT" }]);
+    allowRunDependencies(store, "r1", files, [
+      { name: "hyparquet", version: "1.40.0", licence: "GPL-3.0" },
+    ]);
+    // a second commit of the same name does not rewrite the record either
+    markDependenciesAdded(store, "r1", [
+      { name: "hyparquet", version: "1.40.0", licence: "GPL-3.0" },
+    ]);
+    ghAnswers = [list(), list({ number: 31, createdAt: "2026-10-21T10:30:00Z" })];
+    tools.openDraftPr.mockResolvedValueOnce({ text: OPENED });
+    await createPublisher(deps()).openPr(run(), TICKET, "Changed it.");
+    expect(tools.openDraftPr).toHaveBeenCalledWith(expect.anything(), "r1", {
+      title: "#7 Fix the thing",
+      body: "#7 — Fix the thing\n\n## What changed\n\nChanged it.\n\n## Added dependencies\n\n- `hyparquet` 1.33.2, licence MIT\n\nCloses #7.",
+    });
+  });
+
   it.each(["Part of #7: stage 3.", "This is part of #7.", "PART OF #7"])(
-    "ends the body with Part of, and no closing keyword, when the note says %j",
+    "ends the body with Refs, and no closing keyword, when the note says %j",
     async (note) => {
       ghAnswers = [list(), list({ number: 31, createdAt: "2026-10-21T10:30:00Z" })];
       tools.openDraftPr.mockResolvedValueOnce({ text: OPENED });
       await createPublisher(deps()).openPr(run(), TICKET, note);
       const pr = tools.openDraftPr.mock.calls[0]?.[2] as { body: string };
-      expect(pr.body.endsWith("\n\nPart of #7.")).toBe(true);
+      expect(pr.body.endsWith("\n\nRefs #7.")).toBe(true);
       expect(pr.body).not.toMatch(/closes/i);
     },
   );
+
+  it.each(["Refs #7: slice C2a.", "refs #7"])(
+    "ends the body with Refs when the note says %j",
+    async (note) => {
+      ghAnswers = [list(), list({ number: 31, createdAt: "2026-10-21T10:30:00Z" })];
+      tools.openDraftPr.mockResolvedValueOnce({ text: OPENED });
+      await createPublisher(deps()).openPr(run(), TICKET, note);
+      const pr = tools.openDraftPr.mock.calls[0]?.[2] as { body: string };
+      expect(pr.body.endsWith("\n\nRefs #7.")).toBe(true);
+      expect(pr.body).not.toMatch(/closes/i);
+    },
+  );
+
+  it("ends the body with Refs when the run's report leaves a Done-when line not met", async () => {
+    store.upsertRun(run());
+    store.addEvidence("r1", "Slice C2a.", START, {
+      doneWhen: [
+        { line: 1, text: "C2a", status: "met", evidence: "a.test.ts" },
+        { line: 2, text: "C2b", status: "not_met", evidence: "the next slice" },
+      ],
+    });
+    ghAnswers = [list(), list({ number: 31, createdAt: "2026-10-21T10:30:00Z" })];
+    tools.openDraftPr.mockResolvedValueOnce({ text: OPENED });
+    await createPublisher(deps()).openPr(run(), TICKET, "Slice C2a.");
+    const pr = tools.openDraftPr.mock.calls[0]?.[2] as { body: string };
+    expect(pr.body.endsWith("\n\nRefs #7.")).toBe(true);
+    expect(pr.body).not.toMatch(/closes/i);
+  });
+
+  it("closes the ticket when the run's report meets every Done-when line", async () => {
+    store.upsertRun(run());
+    store.addEvidence("r1", "All done.", START, {
+      doneWhen: [{ line: 1, text: "C2a", status: "met", evidence: "a.test.ts" }],
+    });
+    ghAnswers = [list(), list({ number: 31, createdAt: "2026-10-21T10:30:00Z" })];
+    tools.openDraftPr.mockResolvedValueOnce({ text: OPENED });
+    await createPublisher(deps()).openPr(run(), TICKET, "All done.");
+    const pr = tools.openDraftPr.mock.calls[0]?.[2] as { body: string };
+    expect(pr.body.endsWith("\n\nCloses #7.")).toBe(true);
+  });
 
   it.each(["Part of #8.", "Part of #70", "Did part of the work.", "Fixes #7"])(
     "keeps the closing line when the note says %j",
@@ -1506,6 +1596,41 @@ describe("ciExcerpt", () => {
       expect(body(61)).not.toContain("❯ test/a.test.ts:12:5");
     });
 
+    it("names the failing test and its error when the log keeps vitest's colour codes", async () => {
+      // GitHub's failed-job log writes the escape byte as the two characters `^[`
+      const colour = (codes: string) => `^[[${codes}m`;
+      const out = await excerpt([
+        L(`${colour("31")}×${colour("39")} a > adds ${colour("2")}5ms${colour("22")}`),
+        L(`  ${colour("31")}→ expected 2 to be 3${colour("39")}`),
+        ...Array.from({ length: 5 }, (_, i) => L(`unrelated output ${i}`)),
+        L(
+          `${colour("41")}${colour("1")} FAIL ${colour("22")}${colour("49")} test/a.test.ts${colour("2")} > ${colour("22")}a${colour("2")} > ${colour("22")}adds`,
+        ),
+        L(
+          `${colour("31")}${colour("1")}AssertionError${colour("22")}: expected 2 to be 3${colour("39")}`,
+        ),
+        ...Array.from({ length: 40 }, (_, i) => L(`after ${i}`)),
+      ]);
+      expect(out).toContain("FAIL  test/a.test.ts > a > adds");
+      expect(out).toContain("× a > adds 5ms");
+      expect(out).toContain("AssertionError: expected 2 to be 3");
+      expect(out).not.toContain("^[");
+    });
+
+    it("finds a FAIL line behind real escape bytes, without cleanLog first", () => {
+      const esc = String.fromCharCode(27);
+      const out = ciLogBody(
+        [
+          L(`${esc}[41m${esc}[1m FAIL ${esc}[22m${esc}[49m test/a.test.ts > t`),
+          L(`${esc}[31mAssertionError: boom${esc}[39m`),
+          ...Array.from({ length: 40 }, (_, i) => L(`after ${i}`)),
+        ].join("\n"),
+        CI_EXCERPT_MAX,
+      );
+      expect(out).toContain("FAIL  test/a.test.ts > t");
+      expect(out).toContain("AssertionError: boom");
+    });
+
     it("prints a FAIL name once and does not attach a later error to it", async () => {
       const out = await excerpt([
         L(" FAIL  a.test.ts > t"),
@@ -1545,6 +1670,89 @@ describe("ciExcerpt", () => {
       expect(out.match(/× test\/x/g)).toHaveLength(100);
       expect(out).toContain("[50 more failing lines in web-core not shown; inspect the CI log.]");
       expect(out.indexOf("× test/x")).toBeLessThan(out.indexOf("console first"));
+    });
+
+    it("lists each failing Playwright test with up to 10 lines of its error", async () => {
+      const spec = (n: number, file: string, title: string) => [
+        L(`  ${n}) [chromium] › e2e/${file}:12:5 › ${title} ─────────────────`, "studio"),
+        L("    Error: expect(locator).toBeVisible() failed", "studio"),
+        ...Array.from({ length: 12 }, (_, i) => L(`    error detail ${n}.${i}`, "studio")),
+      ];
+      const out = await excerpt([
+        L("Running 40 tests using 2 workers", "studio"),
+        ...spec(1, "board.spec.ts", "shows the board"),
+        ...spec(2, "seats.spec.ts", "opens a seat"),
+        L("  2 failed", "studio"),
+        L("    [chromium] › e2e/board.spec.ts:12:5 › shows the board", "studio"),
+        L("  38 passed (1.2m)", "studio"),
+      ]);
+      expect(out).toContain("1) [chromium] › e2e/board.spec.ts:12:5 › shows the board");
+      expect(out).toContain("2) [chromium] › e2e/seats.spec.ts:12:5 › opens a seat");
+      expect(out).toContain("Error: expect(locator).toBeVisible() failed");
+      // the header and 10 lines of error under it, no more (the rest may show in the job's last lines)
+      const failures = out.slice(0, out.indexOf("[studio: last lines]"));
+      expect(failures).toContain("error detail 2.8");
+      expect(failures).not.toContain("error detail 2.9");
+      expect(failures).not.toContain("2 failed");
+    });
+
+    it("does not treat Playwright's final summary as a test error", async () => {
+      const out = await excerpt([
+        L("  1) [chromium] › e2e/board.spec.ts:12:5 › shows the board ─────────────────", "studio"),
+        L("    Error: expect(locator).toBeVisible() failed", "studio"),
+        L("      at e2e/board.spec.ts:14:27", "studio"),
+        L("  1 failed", "studio"),
+        L("    [chromium] › e2e/board.spec.ts:12:5 › shows the board", "studio"),
+        L("  39 passed (1.2m)", "studio"),
+      ]);
+      const failures = out.slice(0, out.indexOf("[studio: last lines]"));
+      expect(failures).toContain("Error: expect(locator).toBeVisible() failed");
+      expect(failures).toContain("at e2e/board.spec.ts:14:27");
+      expect(failures).not.toContain("1 failed");
+      expect(failures).not.toContain("\n[chromium] › e2e/board.spec.ts:12:5 › shows the board");
+      expect(failures).not.toContain("39 passed");
+    });
+
+    it("lists each failing vitest × test with the error lines under it", async () => {
+      const out = await excerpt([
+        L(" ❯ test/a.test.ts (3 tests | 2 failed) 12ms"),
+        L("   × a > adds 5ms"),
+        L("     → expected 1 to be 2 // Object.is equality"),
+        L("   ✓ a > keeps 1ms"),
+        L("   × a > subtracts 3ms"),
+        L("     → expected 3 to be 4 // Object.is equality"),
+        ...Array.from({ length: 20 }, (_, i) => L(`tail line ${i}`)),
+      ]);
+      expect(out).toContain("× a > adds 5ms\n→ expected 1 to be 2 // Object.is equality");
+      expect(out).toContain("× a > subtracts 3ms\n→ expected 3 to be 4 // Object.is equality");
+    });
+
+    it("keeps each vitest × test with its FAIL detail when the log prints both", async () => {
+      const out = await excerpt([
+        L(" ❯ test/a.test.ts (3 tests | 2 failed) 12ms"),
+        L("   × a > adds 5ms"),
+        L("     → expected 1 to be 2 // Object.is equality"),
+        L("   ✓ a > keeps 1ms"),
+        L("   × a > subtracts 3ms"),
+        L("     → expected 3 to be 4 // Object.is equality"),
+        L(" Failed Tests 2"),
+        L(" FAIL  test/a.test.ts > a > adds"),
+        L("AssertionError: expected 1 to be 2 // Object.is equality"),
+        L(" ❯ test/a.test.ts:4:15"),
+        L(" FAIL  test/a.test.ts > a > subtracts"),
+        L("AssertionError: expected 3 to be 4 // Object.is equality"),
+        L(" ❯ test/a.test.ts:8:15"),
+        L(" Test Files  1 failed (1)"),
+      ]);
+      // each test once: its × line and → error, then its FAIL block with the source line
+      expect(out).toContain(
+        "× a > adds 5ms\n→ expected 1 to be 2 // Object.is equality\nFAIL  test/a.test.ts > a > adds\nAssertionError: expected 1 to be 2 // Object.is equality\n❯ test/a.test.ts:4:15",
+      );
+      expect(out).toContain(
+        "× a > subtracts 3ms\n→ expected 3 to be 4 // Object.is equality\nFAIL  test/a.test.ts > a > subtracts",
+      );
+      expect(out.match(/× a > adds/g)).toHaveLength(1);
+      expect(out.match(/FAIL {2}test\/a\.test\.ts > a > adds/g)).toHaveLength(1);
     });
   });
 
@@ -2116,14 +2324,14 @@ describe("postMinorFindings", () => {
     expect(lines).toContain(minorMoreLine(1));
   });
 
-  it("builds the body from the latest note: a later Part of report ends the body Part of", async () => {
+  it("builds the body from the latest note: a later Part of report ends the body Refs", async () => {
     store.addEvidence(R.id, "Part of #7: stage 2.", START + 1000);
     answer();
     await createPublisher(deps()).postMinorFindings(R, review([minor("first")]));
     expect(posted).toContain("- `a.ts:3` — first");
     expect(posted).not.toContain("Closes #7.");
-    expect(posted?.match(/Part of #7\./g)).toHaveLength(1);
-    expect(posted?.trimEnd().split("\n").at(-3)).toBe("Part of #7.");
+    expect(posted?.match(/Refs #7\./g)).toHaveLength(1);
+    expect(posted?.trimEnd().split("\n").at(-3)).toBe("Refs #7.");
   });
 
   it("drops the section when there are no minors", async () => {
@@ -2134,7 +2342,7 @@ describe("postMinorFindings", () => {
     expect(posted).toContain("Closes #7.");
   });
 
-  it("swaps the minor section of a staged seat body and leaves one Part of line, last", async () => {
+  it("swaps the minor section of a staged seat body and turns its older Part of line into one Refs line, last", async () => {
     answer(
       JSON.stringify({
         headRefName: BRANCH,
@@ -2146,8 +2354,9 @@ describe("postMinorFindings", () => {
     expect(posted).toContain("- `a.ts:3` — first");
     expect(posted).not.toContain("old intro");
     expect(posted).not.toContain("Closes #7.");
-    expect(posted?.match(/Part of #7\./g)).toHaveLength(1);
-    expect(posted?.trimEnd().split("\n").at(-3)).toBe("Part of #7.");
+    expect(posted).not.toContain("Part of #7.");
+    expect(posted?.match(/Refs #7\./g)).toHaveLength(1);
+    expect(posted?.trimEnd().split("\n").at(-3)).toBe("Refs #7.");
     expect(posted?.match(/Opened by/g)).toHaveLength(1);
   });
 
@@ -2170,7 +2379,29 @@ describe("postMinorFindings", () => {
     expect(posted?.indexOf("Seat rewrite.")).toBeLessThan(posted?.indexOf(MINOR_HEADING) ?? 0);
   });
 
-  it("gives a seat's body Part of, not Closes, once a later note says Part of", async () => {
+  it("replaces a seat body's added dependencies section from the current allowance", async () => {
+    allowRunDependencies(
+      store,
+      R.id,
+      ["package.json"],
+      [{ name: "hyparquet", version: "1.33.2", licence: "MIT" }],
+    );
+    markDependenciesAdded(store, R.id, [{ name: "hyparquet", version: "1.33.2", licence: "MIT" }]);
+    answer(
+      JSON.stringify({
+        headRefName: BRANCH,
+        state: "OPEN",
+        body: "Seat rewrite.\n\n## Added dependencies\n\n- `old-package` 1.0.0, licence ISC\n\nCloses #7.\n",
+      }),
+    );
+    await createPublisher(deps()).postMinorFindings(R, review([minor("first")]));
+    expect(posted).toContain("Seat rewrite.");
+    expect(posted).toContain("- `hyparquet` 1.33.2, licence MIT");
+    expect(posted).not.toContain("old-package");
+    expect(posted?.match(/## Added dependencies/g)).toHaveLength(1);
+  });
+
+  it("gives a seat's body Refs, not Closes, once a later note says Part of", async () => {
     store.addEvidence(R.id, "Part of #7: stage 2.", START + 1000);
     answer(
       JSON.stringify({
@@ -2182,7 +2413,7 @@ describe("postMinorFindings", () => {
     await createPublisher(deps()).postMinorFindings(R, review([minor("first")]));
     expect(posted).toContain("Seat rewrite.");
     expect(posted).not.toContain("Closes #7.");
-    expect(posted?.match(/Part of #7\./g)).toHaveLength(1);
+    expect(posted?.match(/Refs #7\./g)).toHaveLength(1);
   });
 
   it("drops the hub's section from a seat's body when there are no minors", async () => {
@@ -2600,6 +2831,27 @@ describe("merge steps", () => {
         "merge-base": `${BASE}\n`,
         "rev-list": `${SHA}\n`,
         diff: "src/a.ts\0docs/b.md\0package.json\0",
+      };
+      expect(await withArea().gateFacts(R, SHA)).toMatchObject({
+        facts: { strays: ["docs/b.md"] },
+      });
+    });
+
+    it("leaves the files of the run's dependency allowance out of the strays", async () => {
+      store.addRunCommit({ runId: R.id, repoId: "mc", branch: BRANCH, sha: SHA, at: START });
+      allowRunDependencies(
+        store,
+        R.id,
+        ["package.json", "pnpm-lock.yaml"],
+        [{ name: "hyparquet", version: "1.33.2", licence: "MIT" }],
+      );
+      gitAnswers = {
+        "ls-remote": lsRemote(),
+        [HAVE_MAIN]: "",
+        [ANCESTOR]: "",
+        "merge-base": `${BASE}\n`,
+        "rev-list": `${SHA}\n`,
+        diff: "src/a.ts\0docs/b.md\0package.json\0pnpm-lock.yaml\0",
       };
       expect(await withArea().gateFacts(R, SHA)).toMatchObject({
         facts: { strays: ["docs/b.md"] },
@@ -3051,15 +3303,29 @@ describe("merge steps", () => {
   });
 
   describe("closeIssue", () => {
-    const prBody = (body: string) => () => ({ code: 0, stdout: JSON.stringify({ body }) });
-    const open = () => ({ code: 0, stdout: JSON.stringify({ state: "OPEN" }) });
+    const MERGED_AT = "2026-11-28T19:29:00Z";
+    const prBody = (body: string) => () => ({
+      code: 0,
+      stdout: JSON.stringify({ body, mergedAt: MERGED_AT }),
+    });
+    const open = () => ({ code: 0, stdout: JSON.stringify({ state: "OPEN", stateReason: "" }) });
+    const reopened = () => ({
+      code: 0,
+      stdout: JSON.stringify({ state: "OPEN", stateReason: "REOPENED" }),
+    });
+    const reopenedAt = (createdAt: string) => () => ({
+      code: 0,
+      stdout: JSON.stringify({
+        data: { repository: { issue: { timelineItems: { nodes: [{ createdAt }] } } } },
+      }),
+    });
 
     it("closes an open issue as completed", async () => {
       ghAnswers = [prBody("Closes #7."), open, ok];
       expect(await publisher().closeIssue(R)).toEqual({ ok: true });
       expect(ghCalls).toEqual([
-        ["pr", "view", "12", "--repo=o/mc", "--json=body"],
-        ["issue", "view", "7", "--repo=o/mc", "--json", "state"],
+        ["pr", "view", "12", "--repo=o/mc", "--json=body,mergedAt"],
+        ["issue", "view", "7", "--repo=o/mc", "--json", "state,stateReason"],
         ["issue", "close", "7", "--repo=o/mc", "--reason=completed"],
       ]);
     });
@@ -3112,6 +3378,49 @@ describe("merge steps", () => {
       ];
       expect(await publisher().closeIssue(R)).toEqual({ ok: true });
       expect(ghCalls).toHaveLength(2);
+    });
+
+    it("leaves open a ticket reopened after its PR merged, on every pass", async () => {
+      // the merge closed it, someone reopened it: the hub never closes it again, restart or not
+      for (let pass = 0; pass < 2; pass++) {
+        ghCalls = [];
+        ghAnswers = [prBody("Closes #7."), reopened, reopenedAt("2026-11-28T20:28:46Z")];
+        expect(await publisher().closeIssue(R)).toEqual({ ok: true, left: true });
+        expect(ghCalls.map((c) => c[1])).toEqual(["view", "view", "graphql"]);
+      }
+    });
+
+    it("closes a ticket reopened before its PR merged", async () => {
+      ghAnswers = [prBody("Closes #7."), reopened, reopenedAt("2026-11-28T18:00:00Z"), ok];
+      expect(await publisher().closeIssue(R)).toEqual({ ok: true });
+      expect(ghCalls.map((c) => c[1])).toEqual(["view", "view", "graphql", "close"]);
+    });
+
+    it.each([
+      ["no event", { data: { repository: { issue: { timelineItems: { nodes: [] } } } } }],
+      ["a null event", { data: { repository: { issue: { timelineItems: { nodes: [null] } } } } }],
+      [
+        "an event with no time",
+        { data: { repository: { issue: { timelineItems: { nodes: [{}] } } } } },
+      ],
+      [
+        "an event with a bad time",
+        { data: { repository: { issue: { timelineItems: { nodes: [{ createdAt: "soon" }] } } } } },
+      ],
+      ["no timeline", { data: { repository: { issue: null } } }],
+    ])("never closes a reopened ticket when GitHub gives %s", async (_what, answer) => {
+      ghAnswers = [
+        prBody("Closes #7."),
+        reopened,
+        () => ({ code: 0, stdout: JSON.stringify(answer) }),
+      ];
+      expect(await publisher().closeIssue(R)).toMatchObject({ ok: false, transient: true });
+      expect(ghCalls.map((c) => c[1])).toEqual(["view", "view", "graphql"]);
+    });
+
+    it("refuses transiently when gh cannot read when the ticket was reopened", async () => {
+      ghAnswers = [prBody("Closes #7."), reopened, () => ({ code: 1, stdout: "" })];
+      expect(await publisher().closeIssue(R)).toMatchObject({ ok: false, transient: true });
     });
 
     it("refuses transiently when gh cannot read the PR", async () => {

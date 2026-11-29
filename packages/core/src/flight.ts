@@ -97,6 +97,7 @@ export const FLIGHT_DECISION_KINDS = [
   "approval",
   "shell",
   "grant",
+  "dependency",
 ] as const;
 export type FlightDecisionKind = (typeof FLIGHT_DECISION_KINDS)[number];
 
@@ -309,7 +310,7 @@ export const FLIGHT_BASIS_MAX = 500;
 export const MC_FLIGHT_ONLY = "Not done: this tool is for the FLIGHT seat.";
 export const MC_TICKET_READERS_ONLY = "Not read: this tool is for the FLIGHT and planner seats.";
 export const notInSessionText = (seat: string): string =>
-  `Not done: ${seat} is not a seat in your session.`;
+  `Not done: ${seat} is not a seat in any crew session.`;
 /** The shape of a brief. */
 export const BRIEF_OPTIONS_MIN = 2;
 export const BRIEF_OPTIONS_MAX = 4;
@@ -392,7 +393,7 @@ export const ledgerPointerText = (kind: FlightPointerKind, target: string): stri
   const form: Record<FlightPointerKind, string> = {
     pr: "<repo id>#<number>, e.g. mc#7",
     ticket: "<repo id>#<number>, e.g. mc#7",
-    seat: "a seat id in your session",
+    seat: "a seat id in any crew session",
     repo: "a configured repo id",
     person: "a GitHub login",
     metric: "a metric id from the registry",
@@ -676,6 +677,9 @@ export const passNeedsBriefText = (id: number): string =>
 export const answerMessageText = (answer: string): string => `FLIGHT answers: ${answer}`;
 export const notSentText = (why: string): string => `Not sent: ${why}`;
 export const answeredText = (call: string): string => `Answered ${call}.`;
+/** FLIGHT's answer a cmux prompt has not typed yet: stored, and the question closes once typed. */
+export const answerQueuedText = (call: string): string =>
+  `Answer stored for ${call}; its prompt has not taken it yet. The question closes once it does.`;
 
 /** The label on a ticket the operator set aside from Needs you; FLIGHT does not promote it. */
 export const WAITING_OPERATOR_LABEL = "waiting:operator";
@@ -1115,6 +1119,12 @@ export const idleAgainGap = (repeats: number): number =>
 export const FLIGHT_OLD_PARK_MS = 15 * 60_000;
 /** A PR green and reviewed that has not merged for this long is a wake reason. */
 export const FLIGHT_MERGE_STALL_MS = 10 * 60_000;
+/** A run's PR red after its one re-run, with nothing from its seat for this long, is a wake reason. */
+export const FLIGHT_RED_PR_IDLE_MS = 30 * 60_000;
+/** A seat idle at its prompt with its run unreported, silent this long, is a wake reason (#2318). */
+export const FLIGHT_SEAT_WAITING_MS = 30 * 60_000;
+/** A message to a seat idle on its run, not taken this long, is a wake reason (#2342). */
+export const FLIGHT_MESSAGE_UNDELIVERED_MS = 5 * 60_000;
 /** A Needs-you item for FLIGHT untriaged for this long is a wake reason. */
 export const FLIGHT_ITEM_STALE_MS = 10 * 60_000;
 /** An item not seen stale for this long, and then stale again, is told as a new reason. */
@@ -1149,6 +1159,9 @@ export const FLIGHT_SIGNAL_KINDS = [
   "seat_call",
   "question_changed",
   "wake_stuck",
+  "red_pr_idle",
+  "seat_waiting",
+  "message_undelivered",
 ] as const;
 /** Kinds the hub once raised and no longer does: a stored one is dropped when the signals are read. */
 export const FLIGHT_RETIRED_SIGNAL_KINDS: readonly string[] = [
@@ -1392,6 +1405,25 @@ export const idleLong = (idle: FlightIdleSeats | undefined): FlightIdleSeats["se
 /** What the wake says on every wake while the operator's messages are owed an answer. */
 export const owedAsk = (ids: readonly string[]): string =>
   `You owe the operator an answer to Comms message ${ids.join(", ")}: reply with mc comms_send { replyTo: "comms:<id>" }, or react to it with mc comms_react when it needs no answer. It stays owed until you do.`;
+/** How long a seat's question waits on FLIGHT before each repeat wake (#2285). */
+export const FLIGHT_QUESTION_REWAKE_MS = 10 * 60_000;
+
+/** The seat questions that have waited at least one repeat period, oldest first. */
+export const questionsWaiting = <Q extends { ageMin: number }>(questions: readonly Q[]): Q[] =>
+  questions
+    .filter((q) => q.ageMin * 60_000 >= FLIGHT_QUESTION_REWAKE_MS)
+    .sort((a, b) => b.ageMin - a.ageMin);
+
+/** What a wake says first while a seat's question waits on FLIGHT unanswered (#2285). */
+export const questionAgainAsk = (
+  questions: readonly { id: number; seat: string; ageMin: number }[],
+): string =>
+  `Answer first: ${questions
+    .map((q) => `question ${q.id} from ${q.seat} has waited ${q.ageMin} min`)
+    .join(
+      "; ",
+    )}. The seat is idle until you answer it with mc answer_question, or take it to the operator with its brief.`;
+
 /** Added when the wake is the repeat (`idleAgain`): the crew was idle when FLIGHT was last told, and still is. */
 export const IDLE_SEAT_AGAIN_ASK =
   "You were told of this idle crew before and it still idles: this wake is the hub's repeat. If something you handed over or waited on has not moved, pick it up now.";
@@ -1681,7 +1713,9 @@ export function wakeLine(
       ? ` ${IDLE_SEAT_ASK}${s.wake?.idle?.again != null ? ` ${IDLE_SEAT_AGAIN_ASK}` : ""}`
       : "";
   const owed = s.wake?.owed?.length ? ` ${owedAsk(s.wake.owed)}` : "";
-  return `${FLIGHT_WAKE_HEAD} ${wakeSummary(s)} · woke on: ${causes.join(", ").slice(0, 700) || FLIGHT_WAKE_REMINDER}\n${WAKE_ASK}${idleSeats}${owed}${idleReviewFault}${productPass}${preface === "" ? "" : ` ${preface}`}\n${JSON.stringify(digest)}`;
+  const waiting = questionsWaiting(s.questions);
+  const first = waiting.length > 0 ? `${questionAgainAsk(waiting)} ` : "";
+  return `${FLIGHT_WAKE_HEAD} ${wakeSummary(s)} · woke on: ${causes.join(", ").slice(0, 700) || FLIGHT_WAKE_REMINDER}\n${first}${WAKE_ASK}${idleSeats}${owed}${idleReviewFault}${productPass}${preface === "" ? "" : ` ${preface}`}\n${JSON.stringify(digest)}`;
 }
 
 /** A reply prepared by FLIGHT; only the HUD may post it. */

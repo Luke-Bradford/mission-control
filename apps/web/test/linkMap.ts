@@ -123,10 +123,10 @@ export const LINK_MAP: Record<Page | "ticket", { routes: string[]; rules: LinkRu
     ],
   },
   board: {
-    routes: ["/board", "/board/shop-app"],
+    routes: ["/board", "/board/mission-control"],
     rules: [
       rule(
-        /^(All repos|shop-app|site-builder)$/,
+        /^(All repos|mission-control|eBull|autonomy-engine)$/,
         /^\/board(\/[\w-]+)?$/,
         "A repo lane opens that repo's board.",
       ),
@@ -146,7 +146,7 @@ export const LINK_MAP: Record<Page | "ticket", { routes: string[]; rules: LinkRu
     ],
   },
   ticket: {
-    routes: ["/tickets/shop-app/102"],
+    routes: ["/tickets/mission-control/101"],
     rules: [rule(/^← Board$/, /^\/board\/[\w-]+$/, "Back to the ticket's repo board.")],
   },
   agent: {
@@ -216,6 +216,7 @@ export const LINK_MAP: Record<Page | "ticket", { routes: string[]; rules: LinkRu
       rule(/· PR #\d+ ·/, /^\/qa\?repo=[\w-]+&pr=\d+$/, "A queued PR opens its readiness report."),
       rule(/^Open preview$/, EXTERNAL, "The PR's running preview, in a new tab."),
       rule(/^Open PR #\d+ on GitHub$/, EXTERNAL, "GitHub, in a new tab."),
+      rule(/^Open pixel diff/, EXTERNAL, "The captured diff opens full size in a new tab."),
       rule(
         /^Open native review for /,
         /^\/qa\?view=history&native=\d+&identity=\w+$/,
@@ -277,6 +278,11 @@ export const LINK_MAP: Record<Page | "ticket", { routes: string[]; rules: LinkRu
     rules: [
       rule(/^#\d+$/, TICKET, "A session's ticket opens its ticket page."),
       rule(/^PR \d+$/, EXTERNAL, "A session's pull request opens on GitHub."),
+      rule(
+        /^127\.0\.0\.1:\d+$/,
+        EXTERNAL,
+        "A crew app address opens its loopback development app in a new tab.",
+      ),
     ],
   },
   audit: {
@@ -392,7 +398,8 @@ export const NAVIGATING_FILES: Record<string, string> = {
   "src/pages/Needs.tsx": "page: first item",
   "src/pages/Planner.tsx": "page: the plan list; the Planner views",
   "src/pages/QaReadiness.tsx": "page: QA, Audit; external: preview",
-  "src/pages/Sessions.tsx": "page: a session's ticket; external: its PR on GitHub",
+  "src/pages/Sessions.tsx":
+    "page: a session's ticket; external: its PR on GitHub, a crew app's loopback address",
   "src/pages/Setup.tsx": "page: Setup tabs",
   "src/pages/TicketPage.tsx": "page: back to Board",
   "src/palette/entries.ts": "page: whatever the palette entry names",

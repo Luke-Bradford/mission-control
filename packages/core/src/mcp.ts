@@ -14,6 +14,9 @@ export const MC_TOOL_NAMES = {
   draftPr: "draft_pr",
   askFlight: "ask_flight",
   callFlight: "call_flight",
+  runNotes: "run_notes",
+  proposeLesson: "propose_lesson",
+  decideLesson: "decide_lesson",
   reportEvidence: "report_evidence",
   reportFindings: "report_findings",
   restoreFile: "restore_file",
@@ -23,6 +26,10 @@ export const MC_TOOL_NAMES = {
   readTicket: "read_ticket",
   answerQuestion: "answer_question",
   startSeat: "start_seat",
+  appStart: "app_start",
+  appRestart: "app_restart",
+  appStatus: "app_status",
+  terminalRun: "terminal_run",
   messageSeat: "message_seat",
   instructSeat: "instruct_seat",
   revokeInstruction: "revoke_instruction",
@@ -78,7 +85,9 @@ export const MC_TOOL_NAMES = {
   cmuxSessions: "cmux_sessions",
   cmuxSend: "cmux_send",
   cmuxOpen: "cmux_open",
+  answerDialog: "answer_dialog",
   setFlightMode: "set_flight_mode",
+  allowDependency: "allow_dependency",
 } as const;
 
 export type McToolName = (typeof MC_TOOL_NAMES)[keyof typeof MC_TOOL_NAMES];
@@ -95,6 +104,9 @@ export const MC_TOOLS = {
   draftPr: mcTool(MC_TOOL_NAMES.draftPr),
   askFlight: mcTool(MC_TOOL_NAMES.askFlight),
   callFlight: mcTool(MC_TOOL_NAMES.callFlight),
+  runNotes: mcTool(MC_TOOL_NAMES.runNotes),
+  proposeLesson: mcTool(MC_TOOL_NAMES.proposeLesson),
+  decideLesson: mcTool(MC_TOOL_NAMES.decideLesson),
   reportEvidence: mcTool(MC_TOOL_NAMES.reportEvidence),
   reportFindings: mcTool(MC_TOOL_NAMES.reportFindings),
   restoreFile: mcTool(MC_TOOL_NAMES.restoreFile),
@@ -104,6 +116,10 @@ export const MC_TOOLS = {
   readTicket: mcTool(MC_TOOL_NAMES.readTicket),
   answerQuestion: mcTool(MC_TOOL_NAMES.answerQuestion),
   startSeat: mcTool(MC_TOOL_NAMES.startSeat),
+  appStart: mcTool(MC_TOOL_NAMES.appStart),
+  appRestart: mcTool(MC_TOOL_NAMES.appRestart),
+  appStatus: mcTool(MC_TOOL_NAMES.appStatus),
+  terminalRun: mcTool(MC_TOOL_NAMES.terminalRun),
   messageSeat: mcTool(MC_TOOL_NAMES.messageSeat),
   instructSeat: mcTool(MC_TOOL_NAMES.instructSeat),
   revokeInstruction: mcTool(MC_TOOL_NAMES.revokeInstruction),
@@ -159,7 +175,9 @@ export const MC_TOOLS = {
   cmuxSessions: mcTool(MC_TOOL_NAMES.cmuxSessions),
   cmuxSend: mcTool(MC_TOOL_NAMES.cmuxSend),
   cmuxOpen: mcTool(MC_TOOL_NAMES.cmuxOpen),
+  answerDialog: mcTool(MC_TOOL_NAMES.answerDialog),
   setFlightMode: mcTool(MC_TOOL_NAMES.setFlightMode),
+  allowDependency: mcTool(MC_TOOL_NAMES.allowDependency),
 } as const;
 
 /** The longest commit message and operator question the mc tools take. */
@@ -243,8 +261,15 @@ export const outsideAreaText = (paths: readonly string[], globs: readonly string
 export const otherAreaText = (paths: readonly string[], call: string): string =>
   `Not committed: ${pathList(paths)} ${isAre(paths)} in ${call}'s area.`;
 
+/** A package.json or pnpm-lock.yaml, which FLIGHT can allow for one run (`allow_dependency`). */
+const INSTALL_FILE = /(?:^|\/)(?:package\.json|pnpm-lock\.yaml)$/;
+
 export const protectedPathsText = (paths: readonly string[]): string =>
-  `Not committed: ${pathList(paths)} ${isAre(paths)} protected (build, install and CI files); ask FLIGHT with mc ask_flight if the ticket needs ${paths.length === 1 ? "it" : "them"}.`;
+  `Not committed: ${pathList(paths)} ${isAre(paths)} protected (build, install and CI files); ask FLIGHT with mc ask_flight if the ticket needs ${paths.length === 1 ? "it" : "them"}.${
+    paths.some((p) => INSTALL_FILE.test(p))
+      ? ` For a new package, ask FLIGHT to allow it with ${MC_TOOL_NAMES.allowDependency} (name each package and version); this commit tool then takes the package.json and pnpm-lock.yaml change.`
+      : ""
+  }`;
 
 /** New or changed symlinks (mode 120000) and gitlinks (160000), which the commit tool refuses. */
 export const specialPathsText = (paths: readonly string[]): string =>
@@ -315,6 +340,8 @@ export const OPERATOR_HEADER = "x-mc-operator";
 export const CONTROLLER_HEADER = "x-mc-controller";
 /** Where the HUD reads the operator token at page load. */
 export const OPERATOR_BOOTSTRAP_PATH = "/api/operator/bootstrap";
+/** The one-time capability from the operator page URL that unlocks the bootstrap route. */
+export const OPERATOR_BOOTSTRAP_CAPABILITY_HEADER = "x-mc-bootstrap-capability";
 /** Set by the HUD screenshot browser on every request; the bootstrap route refuses it. */
 export const HUD_RENDERER_HEADER = "x-mc-hud-renderer";
 /** The 401 answer to a mutating /api request without the operator token. */
@@ -550,11 +577,24 @@ export const MC_PR_UNCLOSED =
 export const prAlreadyOpenText = (url: string): string => `A PR is already open: ${url}`;
 /** Added to a PR body that does not name the run's issue. */
 export const prClosesLine = (issue: number): string => `Closes #${issue}.`;
-/** Ends a PR body whose note says it is only a stage of its ticket: the merge leaves the ticket open. */
-export const prPartOfLine = (issue: number): string => `Part of #${issue}.`;
-/** Whether a report note says the PR is part of ticket `issue` ("Part of #n", any case). */
+/** Ends a PR body whose report leaves its ticket open: GitHub and the merge step leave the ticket open. */
+export const prRefsLine = (issue: number): string => `Refs #${issue}.`;
+/** Whether `line` is the hub's non-closing line for `issue`: "Refs #n.", or "Part of #n." in older PRs. */
+export const isPrRefsLine = (line: string, issue: number): boolean =>
+  line.trim() === prRefsLine(issue) || line.trim() === `Part of #${issue}.`;
+/** Whether a report note says the PR is part of ticket `issue` ("Part of #n" or "Refs #n", any case). */
 export const noteIsPartOf = (note: string, issue: number): boolean =>
-  new RegExp(`\\bpart\\s+of\\s+#${issue}(?!\\d)`, "i").test(note);
+  new RegExp(`\\b(?:part\\s+of|refs?)\\s+#${issue}(?!\\d)`, "i").test(note);
+/**
+ * Whether a run's report leaves ticket `issue` open: its note says the PR is part of it, or it
+ * leaves a Done-when line not met. Its PR then says "Refs #n.", never "Closes #n.".
+ */
+export const reportIsPartOf = (
+  report: { note: string; doneWhen?: readonly { status: DoneWhenStatus }[] } | null,
+  issue: number,
+): boolean =>
+  report !== null &&
+  (noteIsPartOf(report.note, issue) || (report.doneWhen ?? []).some((d) => d.status === "not_met"));
 /** The last line of every PR body the hub opens. */
 export const prOpenedByLine = (call: string): string => `Opened by ${call} (Mission Control).`;
 /** gh failed (or timed out) listing or opening the PR. */

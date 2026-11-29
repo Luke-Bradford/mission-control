@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { CMUX_NEEDS_INPUT_TEXT, type Run } from "@mc/core";
+import { CMUX_NEEDS_INPUT_TEXT, FLIGHT_SIGNALS_SETTING, type Run } from "@mc/core";
 import { describe, expect, it, vi } from "vitest";
 import { agentViews } from "../src/hud/hud.ts";
 import {
@@ -89,9 +89,17 @@ const flight = {
   area: [],
 };
 
-async function started() {
+/**
+ * A dialog deadline longer than a few polls: each fake cmux call is a process start, so a poll can
+ * take hundreds of ms under CI load. The harness's 50 ms default would fire before a poll sees the
+ * dialog close or change.
+ */
+const DIALOG_DEADLINE_MS = 2000;
+const pastDeadline = () => new Promise((r) => setTimeout(r, DIALOG_DEADLINE_MS + 500));
+
+async function started(over: { cmuxDialogReportMs?: number; messageTypedWaitMs?: number } = {}) {
   fakeCmux();
-  const made = make({ cmuxState: stateFile() });
+  const made = make({ cmuxState: stateFile(), ...over });
   made.sup.start();
   const { runId } = await made.sup.startRun("guido-1", 42);
   await until(() => expect(cmuxState().sent).toHaveLength(1));
@@ -152,6 +160,118 @@ describe("a Claude run in cmux", () => {
     lifecycle("idle");
     await until(() => expect(seatState("guido-1")).toBe("idle"));
     expect(store.seatSession("guido-1")?.reason).toBeNull();
+  });
+
+  // #2304: a dialog nobody answered left the run "working" and FLIGHT idle
+  it("a dialog left open is waiting, and FLIGHT is called with its question and options, once", async () => {
+    await started();
+    lifecycle("running");
+    await until(() => expect(seatState("guido-1")).toBe("running"));
+    patch((s) => {
+      s.screen = [
+        "────────────────────────────────────────────────────────────",
+        " Which database should I use?",
+        " ❯ 1. Postgres",
+        "   2. SQLite",
+        " Enter to select · Esc to cancel",
+      ].join("\n");
+    });
+    // cmux's record still says running: the screen decides
+    await until(() => expect(seatState("guido-1")).toBe("needs-input"));
+    const calls = () =>
+      Object.values(
+        JSON.parse(store.getSetting(`${FLIGHT_SIGNALS_SETTING}:mc`) ?? "{}").signals ?? {},
+      ) as { kind: string; evidence: string }[];
+    await until(() => expect(calls()).toHaveLength(1));
+    expect(calls()[0]).toMatchObject({ kind: "seat_call" });
+    expect(calls()[0]?.evidence).toContain("Which database should I use?");
+    expect(calls()[0]?.evidence).toContain("1. Postgres");
+    expect(calls()[0]?.evidence).toContain("2. SQLite");
+    await new Promise((r) => setTimeout(r, 300));
+    expect(calls()).toHaveLength(1);
+  });
+
+  it("does not call FLIGHT when a stale cmux needs-input record outlives its dialog", async () => {
+    await started({ cmuxDialogReportMs: DIALOG_DEADLINE_MS });
+    lifecycle("running");
+    await until(() => expect(seatState("guido-1")).toBe("running"));
+    patch((s) => {
+      s.screen = [
+        "────────────────────────────────────────────────────────────",
+        " Which database should I use?",
+        " ❯ 1. Postgres",
+        "   2. SQLite",
+        " Enter to select · Esc to cancel",
+      ].join("\n");
+    });
+    await until(() => expect(seatState("guido-1")).toBe("needs-input"));
+    lifecycle("needsInput");
+    patch((s) => {
+      s.screen = "Claude is thinking";
+    });
+    await pastDeadline();
+    const calls = Object.values(
+      JSON.parse(store.getSetting(`${FLIGHT_SIGNALS_SETTING}:mc`) ?? "{}").signals ?? {},
+    );
+    expect(calls).toHaveLength(0);
+  });
+
+  it("does not call FLIGHT about a dialog whose turn ended before the deadline", async () => {
+    await started({ cmuxDialogReportMs: DIALOG_DEADLINE_MS });
+    lifecycle("running");
+    await until(() => expect(seatState("guido-1")).toBe("running"));
+    patch((s) => {
+      s.screen = [
+        "────────────────────────────────────────────────────────────",
+        " Which database should I use?",
+        " ❯ 1. Postgres",
+        "   2. SQLite",
+        " Enter to select · Esc to cancel",
+      ].join("\n");
+    });
+    await until(() => expect(seatState("guido-1")).toBe("needs-input"));
+    // the turn ends with the dialog's text still on screen: cmux's idle record wins
+    lifecycle("idle");
+    await until(() => expect(seatState("guido-1")).toBe("idle"));
+    await pastDeadline();
+    const calls = Object.values(
+      JSON.parse(store.getSetting(`${FLIGHT_SIGNALS_SETTING}:mc`) ?? "{}").signals ?? {},
+    );
+    expect(calls).toHaveLength(0);
+  });
+
+  it("restarts the dialog deadline when cmux changes dialogs without changing lifecycle", async () => {
+    await started({ cmuxDialogReportMs: DIALOG_DEADLINE_MS });
+    lifecycle("running");
+    await until(() => expect(seatState("guido-1")).toBe("running"));
+    patch((s) => {
+      s.screen = [
+        "────────────────────────────────────────────────────────────",
+        " Which database should I use?",
+        " ❯ 1. Postgres",
+        "   2. SQLite",
+        " Enter to select · Esc to cancel",
+      ].join("\n");
+    });
+    await until(() => expect(seatState("guido-1")).toBe("needs-input"));
+    lifecycle("needsInput");
+    patch((s) => {
+      s.screen = [
+        "────────────────────────────────────────────────────────────",
+        " Which cache should I use?",
+        " ❯ 1. Redis",
+        "   2. Memcached",
+        " Enter to select · Esc to cancel",
+      ].join("\n");
+    });
+    const calls = () =>
+      Object.values(
+        JSON.parse(store.getSetting(`${FLIGHT_SIGNALS_SETTING}:mc`) ?? "{}").signals ?? {},
+      ) as { evidence: string }[];
+    await until(() => expect(calls()).toHaveLength(1));
+    expect(calls()[0]?.evidence).toContain("Which cache should I use?");
+    expect(calls()[0]?.evidence).toContain("1. Redis");
+    expect(calls()[0]?.evidence).not.toContain("Which database should I use?");
   });
 
   it("an operator's /clear keeps the run", async () => {
@@ -589,6 +709,93 @@ describe("a review seat in cmux", () => {
     for (const name of ["keeper.pid", "spec.json", "s"])
       expect(existsSync(join(folder, name)), name).toBe(false);
     expect(existsSync(join(folder, "launch.zsh"))).toBe(true);
+  });
+});
+
+describe("a message to a cmux seat (#2342)", () => {
+  const stored = (text: string) => {
+    const m = store.addComms({
+      at: Date.now(),
+      from: "flight-1",
+      to: "guido-1",
+      ticket: null,
+      text,
+      label: "none",
+    });
+    if (!m) throw new Error("not stored");
+    return m.id;
+  };
+  const deliveredAt = (id: string) => store.commsMessage(id)?.deliveredAt ?? null;
+  /** The seat's turn runs, then ends: it is idle at its prompt. */
+  const turnEnds = async () => {
+    lifecycle("running");
+    await until(() => expect(seatState("guido-1")).toBe("running"));
+    lifecycle("idle");
+    await until(() => expect(seatState("guido-1")).toBe("idle"));
+  };
+
+  it("is not marked delivered before the seat's prompt has taken it", async () => {
+    const { sup } = await started({ messageTypedWaitMs: 50 });
+    await turnEnds();
+    // the prompt will not take input (a dialog or a draft): nothing is typed
+    patch((s) => {
+      s.busy = true;
+    });
+    const id = stored("Run terminal_run again.");
+    const outcome = await sup.message("guido-1", "Run terminal_run again.", {
+      interrupt: false,
+      questions: "none",
+      commsIds: [id],
+    });
+    expect(outcome).toBe("queued");
+    expect(cmuxState().sent).toHaveLength(1);
+    expect(deliveredAt(id)).toBeNull();
+    // the prompt frees: the line is typed, and only then delivered
+    patch((s) => {
+      s.busy = false;
+    });
+    await until(() => expect(deliveredAt(id)).not.toBeNull());
+    expect(cmuxState().sent).toHaveLength(2);
+  });
+
+  it("is delivered at once when the prompt takes it", async () => {
+    const { sup } = await started();
+    await turnEnds();
+    const id = stored("Carry on.");
+    expect(
+      await sup.message("guido-1", "Carry on.", {
+        interrupt: false,
+        questions: "none",
+        commsIds: [id],
+      }),
+    ).toBe("delivered");
+    expect(deliveredAt(id)).not.toBeNull();
+  });
+
+  it("with a run set aside on the seat, reaches the seat's current run", async () => {
+    const { sup, runId: asideRun } = await started();
+    await turnEnds();
+    expect(await sup.setAside(asideRun)).not.toBeNull();
+    const { runId: current } = await sup.startRun("guido-1", 43);
+    await until(() => expect(cmuxState().sent).toHaveLength(2));
+    await turnEnds();
+    expect(store.run(asideRun)?.endedAt).toBeNull();
+    const id = stored("Your workspace was full.");
+    expect(
+      await sup.message("guido-1", "Your workspace was full.", {
+        interrupt: false,
+        questions: "none",
+        commsIds: [id],
+      }),
+    ).toBe("delivered");
+    const ws = (runId: string) =>
+      (JSON.parse(store.getSetting(cmuxWorkspaceKey(runId)) ?? "{}") as { workspace?: string })
+        .workspace;
+    const sent = cmuxState().sent as { ws?: string; text: string }[];
+    expect(sent[2]?.text).toBe("Your workspace was full.");
+    expect(sent[2]?.ws).toBe(ws(current));
+    expect(sent[2]?.ws).not.toBe(sent[0]?.ws);
+    expect(deliveredAt(id)).not.toBeNull();
   });
 });
 

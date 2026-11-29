@@ -87,7 +87,9 @@ server with no updater, where it is disabled with the reason as its tooltip. Its
 - `Could not reach origin; last checked 4 min ago.` (or `no earlier check`): the fetch failed, or
   failed on the last attempt inside the 15 s floor (an ISO time before the timezone loads). The
   server answers 502 with `checkedAt` beside its error text, and the toolbar keeps its last
-  numbers; the answer is never taken from a stale `origin/main`.
+  numbers; the answer is never taken from a stale `origin/main`. The error text and its
+  `fetchError` field name the fetch's own reason (`Could not fetch origin: spawn EBADF; …`, or
+  git's `fatal:` line), so a hub that can no longer start processes does not read as a network fault.
 
 **Update** is enabled when `main` is ahead, or a failed update is waiting to finish (and no
 refusal below applies). After you confirm, the hub runs, in its own checkout:
@@ -580,7 +582,9 @@ What each seat's process starts with:
   answers it or briefs it for you, and only a briefed question reaches your Needs you. A seat
   that is blocked outside its area, needs a decision it cannot make or disputes a finding calls
   FLIGHT with `mcp__mc__call_flight { reason, ref }` (below). While FLIGHT
-  is not triaging, one "FLIGHT is not triaging" item counts what waits on it. A read-only seat
+  is not triaging, one "FLIGHT is not triaging" item on FLIGHT's queue counts what waits on it;
+  it is not on your Needs you, and the FLIGHT-down notification tells you of the outage (#2285).
+  A seat's question unanswered after 10 minutes wakes FLIGHT a second time, naming it first. A read-only seat
   (RETRO) has the question tool and `report_evidence`, which refuses it (read-only runs have no
   loop).
 - **Unanswered Comms.** A labelled direct `question` or `blocker` shows its elapsed wait in Comms.
@@ -600,7 +604,9 @@ What each seat's process starts with:
   An overdue crew question stays with FLIGHT. The hub does not write a Proceed/Hold brief or
   answer it for the operator. Only FLIGHT's complete brief makes it an operator question.
   Old hub-written Comms briefs remain in history but are ignored by the attention projection.
-  When FLIGHT is down, waiting crew messages count under one FLIGHT-down/not-triaging alert.
+  When FLIGHT is down, waiting crew messages count under the one not-triaging item on FLIGHT's
+  queue. Any item 14 days old, or whose ticket is closed, settles and leaves
+  (#2285).
   Protected operator approvals, account and budget holds, and the runaway alert keep their own rules.
 
   The Comms graph also reports 24-hour run-token totals per link and flags a pair
@@ -615,7 +621,8 @@ What each seat's process starts with:
   that only sent notices is dropped).
   The Comms copy of a CI failure is one line with a link, such as "CI failed on 341f108 in job
   web-core. https://github.com/o/mc/commit/<sha>/checks"; the seat still gets the whole log
-  excerpt, with the failing test and its error.
+  excerpt, with each failing test and its error: vitest `FAIL` and `×` lines, and Playwright's
+  numbered `1) [chromium] › …` lines, each with up to 10 lines of its error.
 - **Push and draft PR, made by the engine.** The push sends the run's own branch
   (`feature/<issue>-…`, never the default branch or another live run's) as a plain fast-forward: no force, no lease, no tags. It sends only
   commits the commit tool recorded for that branch, none of them a merge or a root commit, and only
@@ -910,6 +917,30 @@ Each refusal is recorded as a guard hit (`/api/guard/hits`, Comms › Guard).
 
 **Re-reads.** A seat may read the same file again; the guard does not refuse or count it.
 
+### Run notes, repo lessons and fresh sessions
+
+A build seat keeps **run notes** with `mc run_notes { done, next, blockers, decisions }`; each save
+replaces the last. They are kept per ticket in the hub's database (table `run_notes`), never in the
+repo. A seat **proposes a repo lesson** (an environment fix or a gotcha) with
+`mc propose_lesson { lesson }`; the proposal goes to FLIGHT in Comms with its id, and FLIGHT accepts
+or rejects it with `decide_lesson { id, accept, basis }` (table `repo_lessons`, logged as a `memory`
+decision). Both writes pass the secret scan; a refusal is a guard hit. Nothing is written to GitHub.
+
+Every build seat's start brief lists the repo's accepted lessons (newest 20) and, when the ticket
+already has notes, its run notes. An engine-driven Claude build run gets a **fresh session** in the
+same run, branch and worktree, instead of carrying on or failing, when:
+
+- its context is past 150K tokens at a turn's end;
+- the installed Claude CLI is newer than the one the run started on, at a turn's end (a CLI update
+  waits for each seat's turn to end);
+- its CLI stops mid-run on its own (a crash, or its cmux workspace closed).
+
+The fresh session starts from the role prompt, the ticket, its run notes (with the hub's own
+events on the ticket: pushes, CI, holds, merges) and the repo's lessons, and is told to check the
+branch's git log before doing anything. Its loop event reads `Fresh session: <why>`. A run gets at
+most 3 fresh sessions an hour; past that a crash fails the run as before and a large context
+carries on. Review, FLIGHT, audit, check, Codex and hand-started runs keep their old behaviour.
+
 ### A looped run, step by step
 
 Every writer run started while the engine is on (not a preview, `MC_NO_LOOP_WRITES` unset, this
@@ -930,7 +961,16 @@ hub holding the crew lock) carries a loop. A writer run started without one cann
   without an accepted reason. The engine pushes and opens the draft PR (or pushes to the run's PR
   on a later report), then waits for CI.
 - **CI.** A failure goes back to the seat as a log excerpt, twice; the third failure parks the
-  run. A pass raises "Ready for review" in Needs you. Review fixes go to the seat by message: it
+  run. A failure still unsent 2 minutes after it was recorded is held back by stale seat state,
+  which the hub puts right, one state a pass, so the excerpt goes within 5 minutes: a seat row
+  naming no run or an ended one while the live process runs this run is set back to it; an attach
+  left unfinished for a minute, whenever it began, is finished; a turn begun before the failure
+  that still counts as open is interrupted, and counted as ended only once the CLI confirms (a
+  refused or unanswered interrupt leaves it running). A seat another live run holds is not taken
+  from it: the red run is set aside in its own branch's worktree with its wake due, and comes
+  back by the usual wake. A seat waiting on a dialog and a turn begun since the failure are left
+  alone; the 30-minute `red_pr_idle` signal still wakes FLIGHT. Each recovery is a loop event
+  ("…; set it back", "…; finished it", "…; interrupted it", "…; set this run aside"). A pass raises "Ready for review" in Needs you. Review fixes go to the seat by message: it
   commits and reports again, and the engine pushes to the same PR.
 - **Parked.** Any limit parks the run with a Blocked note (and, in a `merge` repo, the card in
   *Blocked*). Your next message to the seat resumes it; the seat then needs a new commit, or a
@@ -1003,27 +1043,37 @@ Setup's board action also creates the board's fields and the repo's type labels,
 
 - **`repos[].required_checks`** (default `[]`) names the checks that decide CI on a PR's head, by
   check run name or status context, e.g. `["check"]`.
-  - Unset, every check decides except `mc/review`, Mission Control's own review status (it is
-    refused in this list). A listed check the PR does not report counts as missing, so CI reads
-    pending.
+  - Unset, the checks the default branch's protection or rulesets require decide, read with each
+    board poll, leaving out `mc/review` and the repo's `review` bot check (review-once handles
+    them). A failing check that is not required never holds a PR up. With no protection that
+    requires checks, or when the read fails, every check decides except `mc/review`, Mission
+    Control's own review status (it is refused in this list); a failed read shows in the GitHub
+    health line. A listed check the PR does not report counts as missing, so CI reads pending.
   - The merge gate still waits for `mc/review` to pass on GitHub, apart from CI.
-  - A CI failure or a long pending names the checks in the Activity line and the park note. Only
+  - A CI failure or a long pending names the checks in the Activity line and the park note; a CI
+    failure also says which checks decided (`required_checks`, branch protection, or every). Only
     the first 50 checks of a head are read. A change needs a hub restart.
 - **`repos[].review`** is optional. Set it when the repository's own bot is the review gate:
 
   ```yaml
-  review: { kind: repo-bot, check: Claude Code Review, verdict: comment, actor: "github-actions[bot]" }
+  review: { kind: repo-bot, check: review, verdict: check }
   ```
 
-  `check` names the bot workflow check. `verdict: comment` requires the named `actor`'s review,
-  or verdict comment naming the current head; `verdict: check` treats a passing check as approval. The bot check is not also a CI gate: a failed
-  check becomes an Important finding for the author, and approval plus the remaining green CI skips
-  the crew reviewer. The bot gets at most three blocking rounds before FLIGHT decides. Add these
-  live-config settings for the current repositories:
+  `check` is the check-run name as `gh pr checks` lists it: the job's `name`, or its id when it
+  has none, not the workflow name or the comment heading. A PR whose checks have run for 30
+  minutes without one of that name parks the run for FLIGHT with "The review check '<name>' is
+  not on this PR. Its checks are: ...": fix the name, then Resume. `verdict: check` treats a
+  passing check as approval; use it when the workflow fails unless the bot approves. `verdict: comment` needs a review from `actor`, or a comment from
+  `actor` that contains the full head commit SHA and a verdict ("approved", "changes requested"
+  and the like). The GraphQL API the hub reads reports bot logins without the `[bot]` suffix
+  (`github-actions`). The bot check is not also a CI gate: a failed check becomes an Important
+  finding for the author, and approval plus the remaining green CI skips the crew reviewer. The
+  bot gets at most three blocking rounds before FLIGHT decides. Add these live-config settings for
+  the current repositories:
 
   ```yaml
   # eBull
-  review: { kind: repo-bot, check: Claude Code Review, verdict: comment, actor: "github-actions[bot]" }
+  review: { kind: repo-bot, check: review, verdict: check }
   # autonomy-engine
   review: { kind: repo-bot, check: review, verdict: check }
   ```
@@ -1107,8 +1157,8 @@ Seats cannot change them:
 - a commit that holds one is refused whole;
 - the hub won't install from a branch that changes an install input.
 
-When a ticket needs such a change, a seat can make it under a path grant (next section). Otherwise
-land it outside the crew, in one of two ways:
+When a ticket needs such a change, a seat can make it under a path grant (below), or, for a new
+package, under a dependency allowance (below). Otherwise land it outside the crew, in one of two ways:
 - **by hand:** change it in your own checkout and open the PR yourself;
 - **a controller PR:** have the head agent, working outside the crew under your eye, open it.
 
@@ -1145,6 +1195,42 @@ the start cannot prove it stays inside the area (for example `apps/**/server/**`
 - The merge gates do not change: a hard-rule path in the diff still needs FLIGHT's clearance (or the
   operator's, on a repo that keeps it) before merge, and the hub still won't install from a branch
   that changes an install input.
+
+### A ticket that needs a new package: a dependency allowance
+
+A seat that needs a new package asks FLIGHT with `mc ask_flight`. The commit tool's refusal of
+`package.json` or `pnpm-lock.yaml` names this route. FLIGHT decides, then calls
+`mc allow_dependency { runId, files, packages, basis }`:
+- `files` lists the manifest and lockfile paths. Only files named `package.json` or `pnpm-lock.yaml`
+  can be listed, nested ones included.
+- `packages` lists each package with its exact SemVer version (no range, no leading zero) and its
+  licence, such as `{ name: "hyparquet", version: "1.33.2", licence: "MIT" }`.
+
+The call logs a `dependency` decision ("Allowed GUIDO-1 to add hyparquet 1.33.2 (MIT) in
+package.json, pnpm-lock.yaml"). The allowance is for that run only. A second call adds to it.
+
+The packages are installed in the seat's worktree with `pnpm add <name>@<version>`. If the seat's
+sandbox cannot reach the registry, FLIGHT runs it there. The seat then commits with `mc commit`.
+Never use `git commit`: the push refuses any commit the commit tool did not make. The commit tool
+accepts an allowed file only when its change adds just the named packages:
+- **A manifest** may only gain new entries in `dependencies`, `devDependencies`,
+  `optionalDependencies` or `peerDependencies`. Each entry must be a named package, at its version
+  exactly or with `^` or `~`. Changing or removing an entry is refused, and so is any change to another
+  field (`scripts`, for one).
+- **A lockfile** may only gain direct entries for the named packages in its `importers`, each
+  resolved at the named version. New transitive `packages` and `snapshots` entries are allowed; the
+  PR shows them in the lockfile diff. An entry already there must stay exactly as it was: changing
+  or removing its resolution, integrity or anything else is refused. Any change to another
+  top-level key, such as `overrides` or `settings`, is refused.
+
+The push's stray check counts the allowed files as granted. The PR body gets an `## Added
+dependencies` section, with each added package's version and licence as allowed when its commit
+was made; a later allowance of the same name does not change that line. A scoped name is written
+whole in a code span, where GitHub mentions no one, and the PR text check lets just those lines
+through. The section survives a seat's
+`pr_body` rewrite and RETRO's minor-findings update. It is written when the PR opens and at the
+review's minor-findings update, so a package added after the review shows only from the next
+update on. The merge gates do not change.
 
 ### Python dependencies in crew worktrees
 
@@ -1382,6 +1468,9 @@ never counts.
 |---|---|
 | `idle_seat` | a seat is idle 10 minutes with startable work queued |
 | `wake_stuck` | a set-aside run's wake met the same hub error (a 502, such as its dependencies not reinstalling) on two passes in a row; the hub keeps trying every pass. The evidence names the run and the error. Once per run |
+| `red_pr_idle` | a live run's PR is still red on its pushed sha 30 minutes after CI failed again on the hub's re-run, and its seat has started no turn, made no commit and sent no report since. The evidence names the run, the PR, the sha and whether the failure reached the seat. Once per run and sha |
+| `message_undelivered` | a seat idle on its open run has not taken a message sent to it (to the seat, for no other run) since the run started, 5 minutes after it was sent. It wakes FLIGHT at once, even within the minimum gap after another wake, and the watch looks again at each such message's 5-minute mark. The evidence names the seat, run, ticket and each message not taken, with its sender and time. Once per run and oldest such message |
+| `seat_waiting` | a seat has sat idle at its prompt 30 minutes with its build run still in `working` and unreported (no report, push or error reason) and no open question to FLIGHT. The evidence names the seat, run and ticket, and what it waits on (`waiting on FLIGHT`, `the operator` or a ticket) with its whole last message. Once per run and turn end |
 | `old_park` | a run has been parked for 15 minutes |
 | `merge_stalled` | a PR its run reported green and reviewed has not merged for 10 minutes |
 | `item_stale` | a Needs-you item for FLIGHT has gone 10 minutes untriaged (a PR ready to merge is `merge_stalled`) |
@@ -1545,6 +1634,7 @@ named pause or attributes an unknown grant to FLIGHT.
 | Tool | What it does |
 |---|---|
 | `settle_park` | Lift a stuck park, request a fresh review, accept findings, `rework` (queued for a busy seat; also sends a merge-hold park back to its builder, the hold staying in force), or `second_review` |
+| `decide_lesson` | Accept or reject a lesson a seat proposed with `propose_lesson` (its id is in the seat's Comms line). An accepted lesson goes in every later build seat's start brief for that repo. Decision kind `memory`. |
 | `move_review` | Move one queued review to a named review seat. It keeps the review head, round and model rule. It refuses a target account at its usage stop. |
 | `start_seat` | Start a seat the operator stopped or a crew pause holds. A pause exception is granted to the actual prepared run, with FLIGHT, its reason and time recorded. The original pause owner and seat coverage remain unchanged; the exception ends with that run. It never lets the engine deal the seat another ticket while the pause holds. A failed start removes only its own grant and preserves newer operator changes |
 | `resume_seat` | Resume a seat's unfinished run after a stop, a crew pause, an error or a restart; a build or plan seat in FLIGHT's session and a run in its lane. A stop can be lifted, but a crew-pause exception covers that run only. The original pause keeps its owner and seat coverage. Refused for a held run, a budget-parked run, an account usage stop, an Away quota limit (and a planner during Away), an already live unpaused session, and a machine without headroom. A failed resume removes only its own exception and restores the stop unless the operator changed it |
@@ -3039,7 +3129,10 @@ keep their permission checks.
   (`POST /api/comms`, `POST /api/seats/:id/message`) answer such a send with 200 and
   `alreadySent: true`, with the first copy's state. Both also return `state` and `deliveredAt`.
 - **Stored, then delivered.** Every message has `deliveredAt`, null while only stored. It is set the
-  first time the recipient seat takes the message (its inbox is attached to a turn). An operator
+  first time the recipient seat takes the message (its inbox is attached to a turn). A cmux seat
+  takes it only once the line is typed into its prompt: while a dialog or a draft holds the prompt,
+  the message stays `stored` (the route waits up to 10 seconds) and is marked delivered when it is
+  typed. A brief choice to such a seat answers that its guidance or answer is stored, and closes the question only once the line is typed. A line goes only to the run that holds the seat; a run set aside never gets it. An operator
   message (either route) wakes the seat it is sent to; a plain message to a seat with no live session stays stored; a working seat takes it at its next turn. `POST /api/comms`
   returns `{ state: "stored" | "delivered", deliveredAt, alreadySent }`; `GET /api/comms/:id/state`
   reads it later.

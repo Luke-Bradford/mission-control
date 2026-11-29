@@ -32,6 +32,7 @@ import {
   FLIGHT_MAIN_SETTING,
   FLIGHT_MAX_WAKES,
   FLIGHT_MERGE_STALL_MS,
+  FLIGHT_MESSAGE_UNDELIVERED_MS,
   FLIGHT_MIN_WAKE_GAP_MS,
   FLIGHT_MODE_SETTING,
   FLIGHT_NOTE_KEY,
@@ -60,6 +61,7 @@ import {
   NEW_LOOP,
   PACE_SETTING,
   type PullRequestView,
+  questionAgainAsk,
   RULING_PARK,
   type Run,
   type SeatSessionRow,
@@ -243,7 +245,10 @@ const noFlight = () => {
 };
 
 const makeWatch = (
-  over: Pick<FlightWatchDeps, "refreshAuthors" | "log" | "blocked" | "announcedMax"> = {},
+  over: Pick<
+    FlightWatchDeps,
+    "refreshAuthors" | "log" | "blocked" | "announcedMax" | "startupNotice" | "clearStartupNotice"
+  > = {},
 ) => {
   watch = createFlightWatch({
     ...over,
@@ -450,6 +455,62 @@ const stored = (number: number, over: Partial<PullRequestView> = {}): PullReques
 const listed = () => flightState({ config, store, busy: [], now: nowMs }).prs;
 
 describe("FLIGHT's PR list", () => {
+  it("names a watchdog restart in a fresh FLIGHT's first wake, above its digest", async () => {
+    const clear = vi.fn();
+    makeWatch({
+      startupNotice: () => "The hub restarted itself after its watchdog found: spawn EBADF.",
+      clearStartupNotice: clear,
+    });
+    await watch.check();
+    const first = startCalls[0]?.first ?? "";
+    expect(first).toContain("watchdog found: spawn EBADF");
+    expect(() => JSON.parse(first.split("\n").at(-1) ?? "")).not.toThrow();
+    expect(clear).toHaveBeenCalledOnce();
+  });
+
+  it("names a watchdog restart in the first wake sent to a FLIGHT that outlived the restart", async () => {
+    liveCrew();
+    let pending: string | null = "The hub restarted itself after its watchdog found: spawn EBADF.";
+    makeWatch({
+      startupNotice: () => pending,
+      clearStartupNotice: () => {
+        pending = null;
+      },
+    });
+    sendFails = true;
+    ask();
+    await watch.check();
+    expect(pending).not.toBeNull(); // a wake that did not reach FLIGHT keeps the notice
+    sendFails = false;
+    await watch.check();
+    const sent = sendCalls.at(-1)?.text ?? "";
+    expect(startCalls).toEqual([]);
+    expect(sent).toContain("watchdog found: spawn EBADF");
+    expect(() => JSON.parse(sent.split("\n").at(-1) ?? "")).not.toThrow();
+    expect(pending).toBeNull();
+  });
+
+  it("sends a surviving FLIGHT its watchdog restart notice without another pending fact", async () => {
+    flightOnly();
+    let pending: string | null = "The hub restarted itself after its watchdog found: spawn EBADF.";
+    makeWatch({
+      startupNotice: () => pending,
+      clearStartupNotice: () => {
+        pending = null;
+      },
+    });
+    sendFails = true;
+    await watch.check();
+    expect(sendCalls).toHaveLength(1);
+    expect(pending).not.toBeNull();
+
+    sendFails = false;
+    await watch.check();
+    expect(sendCalls).toHaveLength(2);
+    expect(sendCalls.at(-1)?.text).toContain("watchdog found: spawn EBADF");
+    expect(pending).toBeNull();
+  });
+
   it("keeps a PR listed, marked stale with its last good read, when a poll could not read it", () => {
     store.upsertPullRequests("mc", [stored(7)], T0);
     expect(listed()).toEqual([
@@ -1440,18 +1501,15 @@ describe("FLIGHT's brief in the digest", () => {
       liveCrew();
       ask();
       await watch.check();
-      // the unanswered question goes stale at 10 minutes; its wake waits out the 30-minute gap
+      // unanswered at 10 minutes, it wakes FLIGHT a second time at once (#2285), its stale
+      // signal with it
       nowMs += 11 * MIN;
       await watch.check();
-      expect(sendCalls).toHaveLength(1);
+      expect(sendCalls).toHaveLength(2);
+      expect(status()?.wokeOn).toEqual(["qAgain (1)", "signals (1)"]);
       nowMs += HOUR + MIN;
       await watch.check();
       expect(sendCalls).toHaveLength(2);
-      expect(status()?.wokeOn).toEqual(["signals (1)"]);
-      nowMs += HOUR + MIN;
-      await watch.check();
-      expect(sendCalls).toHaveLength(2);
-      expect(status()?.wokeOn).toEqual(["signals (1)"]);
     });
 
     it("leaves a failed send unrecorded", async () => {
@@ -2614,6 +2672,29 @@ describe("the FLIGHT watcher", () => {
     expect(sendCalls).toHaveLength(1);
   });
 
+  it("wakes FLIGHT again, that question first, when a seat's question waits 10 minutes unanswered (#2285)", async () => {
+    liveCrew();
+    ask();
+    await watch.check();
+    expect(sendCalls).toHaveLength(1);
+    nowMs += 10 * MIN - 1;
+    await watch.check();
+    expect(sendCalls).toHaveLength(1);
+    nowMs += 1;
+    await watch.check();
+    expect(sendCalls).toHaveLength(2);
+    const head = sendCalls[1]?.text.split("\n") ?? [];
+    expect(head[0]).toContain("woke on: qAgain (1)");
+    expect(head[1]?.startsWith(questionAgainAsk([{ id: 1, seat: "guido-1", ageMin: 10 }]))).toBe(
+      true,
+    );
+    // the second wake is the last for it: no wake every 10 minutes after
+    await watch.check();
+    nowMs += 30 * MIN;
+    await watch.check();
+    expect(sendCalls.filter((c) => c.text.includes("woke on: qAgain"))).toHaveLength(1);
+  });
+
   it("sends no wake while the runaway breaker is tripped, and lists it in the wake facts", async () => {
     liveCrew();
     ask();
@@ -2784,8 +2865,8 @@ describe("the FLIGHT watcher", () => {
     await watch.check();
     nowMs = T0 + 11 * MIN;
     await watch.check();
-    // the question went stale at 10 minutes: its own wake, held to the 30-minute gap
-    expect(sendCalls).toHaveLength(1);
+    // unanswered at 10 minutes: the one second wake (#2285), its stale signal with it
+    expect(sendCalls).toHaveLength(2);
     nowMs = T0 + FLIGHT_BATCH_MS + MIN;
     await watch.check();
     expect(sendCalls).toHaveLength(2);
@@ -5043,6 +5124,73 @@ describe("a seat's call to FLIGHT", () => {
     await watch.check();
     // not woken again
     expect(sendCalls).toHaveLength(1);
+  });
+});
+
+describe("a message an idle seat never took (#2342)", () => {
+  it("wakes FLIGHT at its 5-minute deadline, not after the 30-minute batch", async () => {
+    liveCrew();
+    ask();
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendCalls).toHaveLength(1);
+    store.addComms({
+      at: nowMs,
+      from: "flight-1",
+      to: "guido-1",
+      ticket: null,
+      text: "Your workspace was full. Run terminal_run again.",
+      label: "none",
+      mentions: [],
+    });
+    const step = 10_000;
+    for (let waited = 0; waited < FLIGHT_MESSAGE_UNDELIVERED_MS - step; waited += step) {
+      nowMs += step;
+      await vi.advanceTimersByTimeAsync(step);
+    }
+    expect(sendCalls).toHaveLength(1);
+    for (let waited = 0; waited < 2 * step; waited += step) {
+      nowMs += step;
+      await vi.advanceTimersByTimeAsync(step);
+    }
+    expect(FLIGHT_MESSAGE_UNDELIVERED_MS + step).toBeLessThan(FLIGHT_BATCH_MS);
+    expect(sendCalls).toHaveLength(2);
+    expect(sendCalls[1]?.text).toContain("guido-1 run r-guido");
+  });
+
+  it("reaches FLIGHT at five minutes even when an unrelated wake came a minute before", async () => {
+    liveCrew();
+    ask();
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendCalls).toHaveLength(1);
+    const sentAt = nowMs;
+    store.addComms({
+      at: sentAt,
+      from: "flight-1",
+      to: "guido-1",
+      ticket: null,
+      text: "Your workspace was full. Run terminal_run again.",
+      label: "none",
+      mentions: [],
+    });
+    const step = 10_000;
+    const advanceTo = async (at: number) => {
+      while (nowMs < at) {
+        nowMs += step;
+        await vi.advanceTimersByTimeAsync(step);
+      }
+    };
+    await advanceTo(sentAt + FLIGHT_MESSAGE_UNDELIVERED_MS - MIN);
+    // an unrelated question wakes FLIGHT a minute before the message falls due
+    ask("inco-1", "r-inco");
+    await watch.check();
+    expect(sendCalls).toHaveLength(2);
+    expect(sendCalls[1]?.text).not.toContain("guido-1 run r-guido");
+    expect(MIN).toBeLessThan(FLIGHT_MIN_WAKE_GAP_MS);
+    await advanceTo(sentAt + FLIGHT_MESSAGE_UNDELIVERED_MS + step);
+    expect(sendCalls).toHaveLength(3);
+    expect(sendCalls[2]?.text).toContain("guido-1 run r-guido");
   });
 });
 

@@ -339,6 +339,10 @@ function make(
     cmuxState?: string;
     /** How long a cmux start may take to show Claude (default 5 s). */
     cmuxStartWaitMs?: number;
+    /** How long a cmux dialog stays open before FLIGHT is called (default 50 ms here). */
+    cmuxDialogReportMs?: number;
+    /** How long `message` waits for a cmux prompt to take its line. */
+    messageTypedWaitMs?: number;
     /** The fake CLI script to run in place of fake-claude.mjs. */
     fake?: string;
     cliCheckTimeoutMs?: number;
@@ -372,6 +376,7 @@ function make(
     hubRepo?: string;
     cliHold?: CliHold;
     cliVersion?: SupervisorDeps["cliVersion"];
+    seatContextRotateTokens?: number;
     rules?: SupervisorDeps["rules"];
     login?: string | null;
     profiles?: SupervisorDeps["profiles"];
@@ -430,7 +435,11 @@ function make(
       : {
           cmuxCommand: [process.execPath, FAKE_CMUX, "--state", over.cmuxState],
           cmuxPollMs: 20,
+          cmuxDialogReportMs: over.cmuxDialogReportMs ?? 50,
           cmuxStartWaitMs: over.cmuxStartWaitMs ?? 5000,
+          ...(over.messageTypedWaitMs === undefined
+            ? {}
+            : { messageTypedWaitMs: over.messageTypedWaitMs }),
           // never the real cmux app: a stand-in that starts nothing, and a short wait for it
           cmuxOptions: { open: ["/usr/bin/true"], startWaitMs: 300 },
         }),
@@ -452,6 +461,9 @@ function make(
     ...(over.inbox === undefined ? {} : { inbox: over.inbox }),
     ...(over.cliHold === undefined ? {} : { cliHold: over.cliHold }),
     cliVersion: over.cliVersion ?? (async () => null),
+    ...(over.seatContextRotateTokens === undefined
+      ? {}
+      : { seatContextRotateTokens: over.seatContextRotateTokens }),
     enabled: over.enabled ?? true,
     stopGraceMs: 300,
     processStart: over.processStart,

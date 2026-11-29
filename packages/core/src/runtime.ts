@@ -92,6 +92,7 @@ export const FLIGHT_TOOLS: readonly McToolName[] = [
   MC_TOOL_NAMES.remember,
   MC_TOOL_NAMES.forget,
   MC_TOOL_NAMES.recall,
+  MC_TOOL_NAMES.decideLesson,
   MC_TOOL_NAMES.holdItem,
   MC_TOOL_NAMES.releaseHold,
   MC_TOOL_NAMES.returnQuestion,
@@ -106,6 +107,8 @@ export const FLIGHT_TOOLS: readonly McToolName[] = [
   MC_TOOL_NAMES.cmuxSend,
   MC_TOOL_NAMES.cmuxOpen,
   MC_TOOL_NAMES.setFlightMode,
+  MC_TOOL_NAMES.answerDialog,
+  MC_TOOL_NAMES.allowDependency,
 ];
 
 /**
@@ -125,7 +128,13 @@ export const MC_TOOL_GRANTS: Readonly<
       MC_TOOL_NAMES.prBody,
       MC_TOOL_NAMES.askFlight,
       MC_TOOL_NAMES.callFlight,
+      MC_TOOL_NAMES.runNotes,
+      MC_TOOL_NAMES.proposeLesson,
       "report_evidence",
+      MC_TOOL_NAMES.appStart,
+      MC_TOOL_NAMES.appRestart,
+      MC_TOOL_NAMES.appStatus,
+      MC_TOOL_NAMES.terminalRun,
       MC_TOOL_NAMES.commsRead,
       MC_TOOL_NAMES.commsInbox,
       MC_TOOL_NAMES.commsSend,
@@ -137,6 +146,8 @@ export const MC_TOOL_GRANTS: Readonly<
     base: [
       MC_TOOL_NAMES.askFlight,
       MC_TOOL_NAMES.callFlight,
+      MC_TOOL_NAMES.runNotes,
+      MC_TOOL_NAMES.proposeLesson,
       "report_evidence",
       MC_TOOL_NAMES.commsRead,
       MC_TOOL_NAMES.commsInbox,
@@ -355,7 +366,13 @@ export const WRITER_TOOLS = [
   MC_TOOLS.prBody,
   MC_TOOLS.askFlight,
   MC_TOOLS.callFlight,
+  MC_TOOLS.runNotes,
+  MC_TOOLS.proposeLesson,
   MC_TOOLS.reportEvidence,
+  MC_TOOLS.appStart,
+  MC_TOOLS.appRestart,
+  MC_TOOLS.appStatus,
+  MC_TOOLS.terminalRun,
   MC_TOOLS.commsRead,
   MC_TOOLS.commsInbox,
   MC_TOOLS.commsSend,
@@ -372,6 +389,8 @@ export const READONLY_TOOLS = [
   "WebSearch",
   MC_TOOLS.askFlight,
   MC_TOOLS.callFlight,
+  MC_TOOLS.runNotes,
+  MC_TOOLS.proposeLesson,
   MC_TOOLS.reportEvidence,
   MC_TOOLS.commsRead,
   MC_TOOLS.commsInbox,
@@ -1082,13 +1101,15 @@ const POST_HOOK_MATCHER = "Bash";
 /**
  * The `hooks` block (spike 2026-10-21): the guard before every tool call
  * (PreToolUse, matcher `*`), after each Bash call ends (PostToolUse, PostToolUseFailure), when
- * a call that holds the test lock releases it.
+ * a call that holds the test lock releases it, and before any permission dialog opens
+ * (PermissionRequest, matcher `*`): the guard answers it, so no dialog waits on a person.
  */
 function guardHooks(hook: CrewHook): Record<GuardHookEvent, unknown[]> {
   const run = { type: "command", command: hook.command, timeout: hook.timeoutS };
   const out = {} as Record<GuardHookEvent, unknown[]>;
   for (const e of GUARD_HOOK_EVENTS) {
-    out[e] = [{ matcher: e === "PreToolUse" ? "*" : POST_HOOK_MATCHER, hooks: [run] }];
+    const every = e === "PreToolUse" || e === "PermissionRequest";
+    out[e] = [{ matcher: every ? "*" : POST_HOOK_MATCHER, hooks: [run] }];
   }
   if (hook.trim !== undefined) {
     out.PostToolUse.push({
@@ -1446,7 +1467,11 @@ export type SessionEvent =
   | { kind: "init"; sessionId: string; model: string | null }
   | { kind: "turn-start" }
   /** The Claude in cmux waits on the operator: a question or a permission dialog is open. */
-  | { kind: "needs-input" }
+  | {
+      kind: "needs-input";
+      /** The open dialog as the screen shows it: its question and numbered options. */
+      dialog?: { question: string; options: string[] };
+    }
   /** A rejected request is not evidence that any executing turn has ended. */
   | { kind: "turn-refused"; active: boolean }
   | { kind: "result"; isError: boolean; stopReason: string | null }
