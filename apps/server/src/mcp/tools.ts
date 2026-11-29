@@ -1254,6 +1254,11 @@ function prBody(body: string, repo: string, issue: number | null, call: string):
   return `${parts.join("\n\n")}\n`;
 }
 
+/** A staged PR must never retain a closing reference to the ticket it leaves open. */
+function stagedBodyClosesIssue(body: string, repo: string, issue: number | null): boolean {
+  return issue !== null && noteIsPartOf(body, issue) && closesIssue(body, { repo, issue });
+}
+
 /** Text the hub posts to GitHub (a PR's title or body, an evidence note) and what is wrong with it. */
 export type PrTextProblem =
   | { problem: "secret"; where: string; line: number; secret: string }
@@ -1410,6 +1415,12 @@ async function draftPr(
   if (problem?.problem === "named") return { text: prNamedRefText(problem.ref), isError: true };
   if (problem?.problem === "notify") return { text: prNotifyText(problem.first), isError: true };
   if (problem?.problem === "unclosed") return { text: MC_PR_UNCLOSED, isError: true };
+  if (stagedBodyClosesIssue(pr.body, repo, issue)) {
+    return {
+      text: "Not opened: this PR says it is a slice but also closes its ticket. Replace the closing reference with Refs.",
+      isError: true,
+    };
+  }
 
   const cwd = crewDir(deps.dbPath);
   const failed = (what: string, r: { code: number | null; stderr: string }): Result => {
@@ -1493,7 +1504,14 @@ export async function editRunPrBody(
   // refuses a body that fails the text checks, counting a secret as a guard hit
   const refuse = (text: string): Result | null => {
     const problem = prTextProblem(text, { repo, issue, known, label: "PR body", unclosed: true });
-    if (problem === null) return null;
+    if (problem === null) {
+      return stagedBodyClosesIssue(text, repo, issue)
+        ? {
+            text: "Not edited: this PR says it is a slice but also closes its ticket. Replace the closing reference with Refs.",
+            isError: true,
+          }
+        : null;
+    }
     if (problem.problem === "secret") {
       store.addGuardHit({
         agentId: place.seat.id,
