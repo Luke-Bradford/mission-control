@@ -12,6 +12,8 @@ import { basename, join, resolve } from "node:path";
 import {
   CHECK_BASH_TIMEOUT_MS,
   guardDecision,
+  type HubToolActivity,
+  type HubToolSpan,
   LOCK_WAIT_MS,
   lockBusyText,
   seatCallSign,
@@ -253,6 +255,8 @@ export interface SeatTerminal {
   run(input: TerminalRun): Promise<TerminalResult>;
   /** Closes the panes of seats whose run has ended, and ends any command they left running. */
   tick(liveSeatIds: readonly string[]): Promise<void>;
+  /** Whether `runId` has a command running on `seatId`, and its last command that ended. */
+  activity(seatId: string, runId: string): HubToolActivity;
 }
 
 /** The pane keeps the operator's toolchain, but never the hub or provider credentials. */
@@ -297,7 +301,18 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
   const pollMs = deps.pollMs ?? 500;
   const panes = new Map<string, { surface: string; worktree: string; workspace: string }>();
   /** The command each seat has running, until it ends or its run is torn down. */
-  const busy = new Map<string, { command: string; cancel: () => Promise<void> }>();
+  const busy = new Map<
+    string,
+    { command: string; runId: string; startedAt: number; cancel: () => Promise<void> }
+  >();
+  /** Each seat's last command that ended, with its run. */
+  const lastEnded = new Map<string, HubToolSpan & { runId: string }>();
+  const free = (seatId: string) => {
+    const held = busy.get(seatId);
+    if (held === undefined) return;
+    busy.delete(seatId);
+    lastEnded.set(seatId, { runId: held.runId, startedAt: held.startedAt, endedAt: Date.now() });
+  };
 
   const paneOf = async (seatId: string, worktree: string, fresh: boolean) => {
     const kept = panes.get(seatId);
@@ -379,6 +394,8 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
       let watched: Promise<unknown> = Promise.resolve();
       busy.set(seatId, {
         command,
+        runId,
+        startedAt: Date.now(),
         // the run ended: stop watching, free the seat, close the check record and the lock now
         cancel: async () => {
           cancelled = true;
@@ -429,7 +446,7 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
         const ended = !cancelled && code !== null && !Number.isNaN(code) ? code : null;
         await deps.checks?.end(key, ended === 0, ended);
         unlock();
-        busy.delete(seatId);
+        free(seatId);
         if (cancelled) deps.log?.(`${seatId}'s run ended while its terminal command ran.`);
         else if (ended === null) deps.log?.(`${seatId}'s terminal command passed the check limit.`);
         // its answer went back at the timeout: nobody reads these files now
@@ -453,6 +470,14 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
       const result = { output: await output(), exitCode: ended, timedOut: false };
       await remove();
       return result;
+    },
+    activity(seatId, runId) {
+      const ended = lastEnded.get(seatId);
+      return {
+        busy: busy.get(seatId)?.runId === runId,
+        last:
+          ended?.runId === runId ? { startedAt: ended.startedAt, endedAt: ended.endedAt } : null,
+      };
     },
     async tick(liveSeatIds) {
       const live = new Set(liveSeatIds);

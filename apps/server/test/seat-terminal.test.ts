@@ -402,7 +402,13 @@ describe("seat terminal", () => {
     await expect(
       t.run({ seatId: SEAT, runId: RUN, worktree, command: "echo next", timeoutMs: 1_000 }),
     ).rejects.toThrow(/still running in this seat's terminal: echo started/);
+    // the run waits on its command past the answer; another run on the seat does not
+    expect(t.activity(SEAT, RUN)).toEqual({ busy: true, last: null });
+    expect(t.activity(SEAT, "other-run")).toEqual({ busy: false, last: null });
     await new Promise((r) => setTimeout(r, 1_200));
+    const ended = t.activity(SEAT, RUN);
+    expect(ended.busy).toBe(false);
+    expect(ended.last?.endedAt).toBeGreaterThan(ended.last?.startedAt ?? Infinity);
     const next = await t.run({
       seatId: SEAT,
       runId: RUN,

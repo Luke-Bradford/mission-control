@@ -44,6 +44,7 @@ import {
   RESUME_TEXT,
   reconcile,
   rejoinSeat,
+  TOOL_READY_TEXT,
   ticketControllerCheck,
   withControllerCheckItem,
   wokenEventText,
@@ -1014,6 +1015,71 @@ describe("state step", () => {
         base({ headCommit: SHA, pushed: { sha: SHA, at: 1 } }, { phase: "review" }),
       );
       expect(r2.loop.phase).toBe("review");
+    });
+  });
+
+  describe("a seat waiting on its own hub tool call", () => {
+    const keys = ["nudge:r1:0:0:1", "nudge:r1:0:0:2", "nudge:r1:0:0:3"];
+    const idle = (over: Partial<LoopSnapshot["seat"]>) =>
+      snap({ seat: { ...snap().seat, state: "idle", lastTurnEndedAt: 6000, ...over } });
+
+    it("gets no carry-on and is not parked while a terminal command is in flight", () => {
+      expect(sends(reconcile(idle({ toolBusy: true })).actions)).toEqual([]);
+      const nudged = {
+        ...idle({ toolBusy: true }),
+        claimed: Object.fromEntries(keys.map((key, n) => [key, 5000 + n])),
+      };
+      const r = reconcile(nudged);
+      expect(r.loop.phase).toBe("working");
+      expect(sends(r.actions)).toEqual([]);
+    });
+
+    it("is told its result is ready once the call ends, after a turn that ended while it ran", () => {
+      const s = {
+        ...idle({ lastTool: { startedAt: 5500, endedAt: 7000 } }),
+        claimed: Object.fromEntries(keys.map((key, n) => [key, 5000 + n])),
+      };
+      const r = reconcile(s);
+      // the nudges sent while the call ran do not count toward the silent park
+      expect(r.loop.phase).toBe("working");
+      expect(r.actions.filter((a) => a.kind === "send")).toEqual([
+        {
+          kind: "send",
+          key: "toolready:r1:7000",
+          text: fillLoopText(TOOL_READY_TEXT, { ref: REF }),
+        },
+      ]);
+      // a call that ended before the turn did was answered in that turn: no line
+      expect(
+        sends(reconcile(idle({ lastTool: { startedAt: 5500, endedAt: 5900 } })).actions),
+      ).toEqual(["nudge:r1:0:0:1"]);
+    });
+
+    it("once the call ends, a seat that stays silent is nudged and parked as before", () => {
+      const claimed = {
+        ...Object.fromEntries(keys.map((key, n) => [key, 5000 + n])),
+        "toolready:r1:7000": 7000,
+      };
+      const after = (turnEnded: number, more: Record<string, number>) => ({
+        ...snap({
+          seat: {
+            ...snap().seat,
+            state: "idle",
+            lastTurnEndedAt: turnEnded,
+            lastTool: { startedAt: 5500, endedAt: 7000 },
+          },
+          lastEngineLineAt: 7000,
+        }),
+        claimed: { ...claimed, ...more },
+      });
+      expect(sends(reconcile(after(8000, {})).actions)).toEqual(["nudge:r1:0:0:4"]);
+      const two = { "nudge:r1:0:0:4": 8100, "nudge:r1:0:0:5": 8200 };
+      expect(reconcile(after(8300, two)).loop.phase).toBe("working");
+      const three = { ...two, "nudge:r1:0:0:6": 8400 };
+      expect(reconcile(after(8500, three)).loop.hold).toMatchObject({
+        kind: "silent",
+        reason: "stopped after 3 carry-on resumes without reporting",
+      });
     });
   });
 
