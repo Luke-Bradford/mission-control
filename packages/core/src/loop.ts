@@ -263,6 +263,8 @@ export const CONTROLLER_CHECK_PARK = "controller-check";
 export const MERGE_HOLD_PARK = "merge-hold";
 /** The park kind of a run that passed review and CI but waits for the operator's acceptance (UAT). */
 export const UAT_PARK = "uat";
+/** The park kind of a run whose repo's configured review-bot check never appeared on its PR. */
+export const REVIEW_CHECK_MISSING_PARK = "review-check-missing";
 /** The park reason: the sha waiting and why the repo's `uat` rule matched. */
 export const uatParkText = (sha: string, why: string): string =>
   `waiting for your acceptance on ${sha.slice(0, 7)} (${why})`;
@@ -903,6 +905,7 @@ const isDecisionPark = (kind: string | null | undefined): boolean =>
   kind === UAT_PARK ||
   kind === MERGE_HOLD_PARK ||
   kind === RULING_PARK ||
+  kind === REVIEW_CHECK_MISSING_PARK ||
   kind === "review" ||
   kind === "review-ruling" ||
   kind === "review-failed";

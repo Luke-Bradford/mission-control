@@ -1,6 +1,10 @@
-import type { PullRequestView } from "@mc/core";
+import { type PullRequestView, REVIEW_STATUS_CONTEXT } from "@mc/core";
 import { describe, expect, it } from "vitest";
-import { repoBotVerdict } from "../src/review/repo-bot.ts";
+import {
+  REPO_BOT_CHECK_MISSING_MS,
+  repoBotCheckMissing,
+  repoBotVerdict,
+} from "../src/review/repo-bot.ts";
 
 const policy = {
   kind: "repo-bot" as const,
@@ -54,6 +58,46 @@ describe("repoBotVerdict", () => {
         }),
       ),
     ).toBe("pending");
+  });
+
+  it("names the checks that are there once CI has run 30 minutes without the configured one", () => {
+    const at = 1_000_000;
+    const checks = ["review", "lint", REVIEW_STATUS_CONTEXT].map((name) => ({
+      name,
+      state: "passing" as const,
+      kind: "check" as const,
+      conclusion: "success",
+      attempt: 1,
+      url: null,
+      startedAt: at,
+    }));
+    const late = at + REPO_BOT_CHECK_MISSING_MS;
+    expect(repoBotCheckMissing(policy, { checks }, late - 1, null)).toBeNull();
+    expect(repoBotCheckMissing(policy, { checks }, late, null)).toBe(
+      "The review check 'Claude Code Review' is not on this PR. Its checks are: review, lint.",
+    );
+    expect(repoBotCheckMissing(policy, pr(), late, null)).toBeNull();
+    expect(repoBotCheckMissing(policy, { checks: [] }, late, at)).toBeNull();
+  });
+
+  it("ages CI of commit statuses alone from when the hub first saw it", () => {
+    const seenAt = 1_000_000;
+    const checks = [
+      {
+        name: "lint",
+        state: "passing" as const,
+        kind: "status" as const,
+        conclusion: "success",
+        attempt: null,
+        url: null,
+      },
+    ];
+    const late = seenAt + REPO_BOT_CHECK_MISSING_MS;
+    expect(repoBotCheckMissing(policy, { checks }, late - 1, seenAt)).toBeNull();
+    expect(repoBotCheckMissing(policy, { checks }, late, seenAt)).toBe(
+      "The review check 'Claude Code Review' is not on this PR. Its checks are: lint.",
+    );
+    expect(repoBotCheckMissing(policy, { checks }, late, null)).toBeNull();
   });
 
   it("turns a bot change request or failed bot check into changes", () => {
