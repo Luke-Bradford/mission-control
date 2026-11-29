@@ -799,7 +799,8 @@ export interface Supervisor {
    * `questions` says which of the seat's open questions the message closes: all (the default, the
    * operator's reply), only those not passed to the operator, or none. `commsIds` are the stored
    * messages the text carries: they are marked delivered once the seat took it. "queued" means the
-   * seat's prompt has not taken the line yet (a cmux seat types it when the prompt is free).
+   * seat's prompt has not taken the line yet (a cmux seat types it when the prompt is free);
+   * `onTyped` hears when it does.
    */
   message(
     seatId: string,
@@ -811,6 +812,8 @@ export interface Supervisor {
       expectedRunId?: string;
       beforeWrite?: () => void;
       commsIds?: readonly string[];
+      /** Hears true once the seat took the line (at once unless its prompt types it later), else false. */
+      onTyped?: (ok: boolean) => void;
     },
   ): Promise<MessageOutcome>;
   interrupt(seatId: string): Promise<void>;
@@ -6319,7 +6322,8 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         opts.beforeWrite?.();
       };
       checkBinding();
-      const typed = await enqueue(l, async () => {
+      // wrapped: an async step returning the promise itself would wait for the typing
+      const { typed } = await enqueue(l, async () => {
         const carried = l.inTurn ? { text, messageIds: [] } : withInbox(seatId, l.run.id, text);
         const inbox = {
           ...carried,
@@ -6346,9 +6350,13 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         } catch (e) {
           log(`${seatId}: could not mark its questions answered: ${errText(e)}`);
         }
-        return line.typed;
+        return { typed: line.typed };
       });
-      if (typed === null) return "delivered";
+      if (typed === null) {
+        opts.onTyped?.(true);
+        return "delivered";
+      }
+      if (opts.onTyped) void typed.then(opts.onTyped, () => opts.onTyped?.(false));
       // cmux types the line when the seat's prompt is free: delivered only once it has
       let timer: NodeJS.Timeout | undefined;
       const ok = await Promise.race([

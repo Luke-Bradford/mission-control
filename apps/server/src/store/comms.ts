@@ -1335,7 +1335,16 @@ export class CommsQueries {
     return rows.map((r) => String(r.id));
   }
 
-  markCommsInboxRead(seatId: string, messageIds: readonly string[], at = Date.now()): void {
+  /**
+   * The seat's inbox will not carry these again. `delivered` false is for a line a cmux prompt has
+   * not typed yet: it is marked delivered (`markCommsDelivered`) once it is.
+   */
+  markCommsInboxRead(
+    seatId: string,
+    messageIds: readonly string[],
+    at = Date.now(),
+    delivered = true,
+  ): void {
     const insert = this.db.prepare(
       "INSERT OR IGNORE INTO comms_inbox_reads(seat_id,message_id) VALUES (?,?)",
     );
@@ -1348,7 +1357,7 @@ export class CommsQueries {
         const id = commsMessageNumber(messageId);
         if (id === null) continue;
         insert.run(seatId, id);
-        deliver.run(at, id, seatId);
+        if (delivered) deliver.run(at, id, seatId);
       }
     }, true);
   }

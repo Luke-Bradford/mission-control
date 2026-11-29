@@ -1355,7 +1355,8 @@ export function withKeeperFallback(
   let current = first;
   let up = false;
   let closing = false;
-  const early: string[] = [];
+  /** Lines sent before cmux's Claude was up; `taken` answers the caller once a session took one. */
+  const early: { text: string; taken: (ok: boolean) => void }[] = [];
   const emit = (e: SessionEvent) => {
     for (const fn of [...listeners]) {
       try {
@@ -1383,6 +1384,7 @@ export function withKeeperFallback(
       } catch (err) {
         const why = err instanceof Error ? err.message : String(err);
         const { startFailed: _, ...rest } = e;
+        for (const line of early.splice(0)) line.taken(false);
         resolveReady();
         emit({
           ...rest,
@@ -1392,11 +1394,15 @@ export function withKeeperFallback(
       }
       current = next;
       next.on(emit);
-      for (const text of early.splice(0)) {
+      for (const line of early.splice(0)) {
         try {
-          next.send(text);
+          // a keeper that returns nothing handed the line to its CLI
+          const typed = next.send(line.text);
+          if (typed === undefined) line.taken(true);
+          else void typed.then(line.taken, () => line.taken(false));
         } catch {
           // the keeper ended already: its exit says so
+          line.taken(false);
         }
       }
       void next.ready.then(resolveReady);
@@ -1409,9 +1415,19 @@ export function withKeeperFallback(
       const typed = current.send(text);
       // the caller learns when the prompt took the line: delivered only then
       if (current !== first || up) return typed;
-      early.push(text);
-      // a start that failed hands its early lines to the keeper, which takes them as it starts
-      return typed?.then((ok) => ok || current !== first);
+      // a start that fails hands its early lines to the keeper, whose own answer is the caller's
+      let taken: (ok: boolean) => void = () => {};
+      const answer = new Promise<boolean>((r) => {
+        taken = r;
+      });
+      const line = { text, taken };
+      early.push(line);
+      // cmux dropping it while still the session means no keeper will take it; once the keeper
+      // has it, only the keeper's answer counts
+      void typed?.then((ok) => {
+        if (ok || current === first) taken(ok);
+      });
+      return answer;
     },
     control: (subtype, opts) => current.control(subtype, opts),
     close() {

@@ -169,6 +169,35 @@ it("dispatches a displayed exact-run choice once and retains the real receipt", 
     chooseBrief(deps, key, { ...req, optionId: "hold" }, { operator: true }),
   ).rejects.toThrow(/different choice/);
 });
+it("a choice a cmux prompt has not taken yet stays stored, and is delivered once typed (#2342)", async () => {
+  const key = source();
+  let typed: ((ok: boolean) => void) | undefined;
+  const message = vi.fn(
+    async (
+      _seat: string,
+      _text: string,
+      opts?: Parameters<Pick<Supervisor, "message">["message"]>[2],
+    ) => {
+      typed = opts?.onTyped;
+      return "queued" as const;
+    },
+  );
+  const result = await chooseBrief(choices(message), key, request(key), { operator: true });
+  expect(JSON.stringify(result)).not.toMatch(/delivered/i);
+  expect(JSON.stringify(result)).toMatch(/stored/);
+  const ids = store
+    .commsForAgent("GUIDO-1")
+    .filter((m) => m.to === "GUIDO-1")
+    .map((m) => m.id);
+  expect(ids).toHaveLength(1);
+  const id = ids[0] ?? "";
+  expect(store.commsMessage(id)?.deliveredAt).toBeNull();
+  // the seat's next turn must not carry it a second time while cmux holds it
+  expect(store.commsInboxRead("GUIDO-1", id)).toBe(true);
+  expect(typed).toBeTypeOf("function");
+  typed?.(true);
+  await vi.waitFor(() => expect(store.commsMessage(id)?.deliveredAt).toBe(now));
+});
 it("settles FLIGHT's labelled Comms question when its canonical choice is applied", async () => {
   const { key, message } = flightSource();
   expect(await chooseBrief(choices(), key, request(key), { operator: true })).toMatchObject({

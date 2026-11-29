@@ -5208,8 +5208,13 @@ export class Store {
   owedCommsFrom(from: string, to: string, since: number): string[] {
     return this.commsStore.owedCommsFrom(from, to, since);
   }
-  markCommsInboxRead(seatId: string, messageIds: readonly string[], at = Date.now()): void {
-    this.commsStore.markCommsInboxRead(seatId, messageIds, at);
+  markCommsInboxRead(
+    seatId: string,
+    messageIds: readonly string[],
+    at = Date.now(),
+    delivered = true,
+  ): void {
+    this.commsStore.markCommsInboxRead(seatId, messageIds, at, delivered);
   }
 
   /** The hand-offs at or after `since`, oldest first. */

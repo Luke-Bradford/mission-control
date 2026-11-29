@@ -1900,9 +1900,13 @@ const URGENT_CATEGORIES: readonly string[] = [
   "unheld",
 ];
 
-const SEAT_CALL: (typeof FLIGHT_SIGNAL_KINDS)[number] = "seat_call";
+/** Signals that wake FLIGHT at once: a seat's call, and a message an idle seat never took (#2342). */
+const URGENT_SIGNALS: readonly (typeof FLIGHT_SIGNAL_KINDS)[number][] = [
+  "seat_call",
+  "message_undelivered",
+];
 
-/** Whether a changed fact set adds an urgent fact: one of the categories above, or a seat's call. */
+/** Whether a changed fact set adds an urgent fact: one of the categories above, or an urgent signal. */
 export function urgentChange(previous: string, current: string): boolean {
   const before = parseJson<Facts>(previous, {});
   const after = parseJson<Facts>(current, {});
@@ -1912,7 +1916,7 @@ export function urgentChange(previous: string, current: string): boolean {
   };
   return (
     URGENT_CATEGORIES.some((category) => added(category).length > 0) ||
-    added("signals").some((v) => String(v).startsWith(`${SEAT_CALL}:`))
+    added("signals").some((v) => URGENT_SIGNALS.some((kind) => String(v).startsWith(`${kind}:`)))
   );
 }
 
