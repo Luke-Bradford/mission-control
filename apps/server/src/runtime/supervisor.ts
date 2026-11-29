@@ -1495,6 +1495,15 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     }
   }
 
+  function writeSeatSidebarStatus(seatId: string, state: "Idle" | "Running"): void {
+    const workspace = store.getSetting(cmuxSeatWorkspaceKey(seatId));
+    const ticket = store.getSetting(`cmux.seat-ticket:${seatId}`);
+    if (workspace === null) return;
+    void cmux
+      ?.setStatus(workspace, "mc-seat", `${state}${ticket === null ? "" : ` · ${ticket}`}`)
+      .catch((error) => log(`${seatId}: could not write cmux seat status: ${errText(error)}`));
+  }
+
   function onExit(
     l: Live,
     e: { code: number | null; signal: string | null; reason?: string; retake?: true },
@@ -1503,12 +1512,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     if (transferState(l.run.id)?.pending) return;
     clearDialog(l);
     if (live.get(seatId) === l) live.delete(seatId);
-    const seatWorkspace = store.getSetting(cmuxSeatWorkspaceKey(seatId));
-    const ticket = store.getSetting(`cmux.seat-ticket:${seatId}`);
-    if (seatWorkspace !== null)
-      void cmux
-        ?.setStatus(seatWorkspace, "mc-seat", `Idle${ticket === null ? "" : ` · ${ticket}`}`)
-        .catch((error) => log(`${seatId}: could not write cmux seat status: ${errText(error)}`));
+    writeSeatSidebarStatus(seatId, "Idle");
     if (stopping && l.ending === null) {
       // The hub is going down: the run stays active and is resumed on the next start.
       fold(l);
@@ -5916,6 +5920,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       } catch (e) {
         log(`${seatId}: could not close the set-aside process: ${errText(e)}`);
       }
+      writeSeatSidebarStatus(seatId, "Idle");
       return { worktree };
     });
   }

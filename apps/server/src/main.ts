@@ -170,6 +170,7 @@ import { watchPreviewParent } from "./runtime/preview-parent.ts";
 import { installHubErrorHandlers } from "./runtime/process-errors.ts";
 import { restoreRuns } from "./runtime/restore.ts";
 import { createSupervisor, type Supervisor } from "./runtime/supervisor.ts";
+import { cmuxSeatWorkspaceKey } from "./runtime/cmux-seat-workspaces.ts";
 import { endUnconfiguredRuns, UNCONFIGURED_RUN_REASON } from "./runtime/unconfigured-runs.ts";
 import { createScheduler, refreshOnSeatFree } from "./scheduler.ts";
 import { CREW_APP_DEFAULTS, CREW_APP_STATE_SETTING, createCrewApps } from "./sessions/apps.ts";
@@ -1143,7 +1144,17 @@ export async function main(): Promise<void> {
       store
         .liveSeatRuns()
         .flatMap(({ seatId, worktree, run }) =>
-          worktree === null ? [] : [{ id: seatId, runId: run.id, repoId: run.repoId, worktree }],
+          worktree === null
+            ? []
+            : [
+                {
+                  id: seatId,
+                  runId: run.id,
+                  repoId: run.repoId,
+                  worktree,
+                  workspace: store.getSetting(cmuxSeatWorkspaceKey(seatId)),
+                },
+              ],
         ),
     probe: probeLocal,
     log: (m) => log(m),
@@ -1155,6 +1166,7 @@ export async function main(): Promise<void> {
   const terminalDir = terminalScratchDir(dbPath);
   seatTerminal = createSeatTerminal({
     cmux,
+    workspace: (seatId) => store.getSetting(cmuxSeatWorkspaceKey(seatId)),
     dir: terminalDir,
     profileDir: terminalProfileDir(dbPath),
     checks: checkRecorder,
