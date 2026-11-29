@@ -55,6 +55,7 @@ const READ_ONLY = new Set([
   "list-windows",
   "list-panes",
   "agent inbox",
+  "workspace-group list",
 ]);
 // written whole and renamed into place: a test reading the file never meets it half written
 const save = (s) => {
@@ -84,6 +85,24 @@ const state = read();
 state.calls ??= [];
 state.calls.push(args);
 appendFileSync(`${stateAt}.log`, `${JSON.stringify(args)}\n`);
+
+/** A run either creates a workspace with its launcher, or sends that launcher into a durable shell. */
+const launchClaude = (workspace, command) => {
+  if (!state.autoClaude || !command.startsWith("'")) return;
+  const script = readFileSync(command.replace(/^'|'$/g, "").replaceAll("'\\''", "'"), "utf8");
+  const m = script.match(/'--(?:session-id|resume)' '([^']+)'/);
+  if (!m) return;
+  // one terminal runs one Claude: a new one replaces the record of the one before it there
+  state.sessions = (state.sessions ?? []).filter((r) => r.workspace_id !== workspace);
+  const dir = state.transcriptDir ?? "/tmp";
+  state.sessions.push({
+    session_id: m[1],
+    lifecycle: "idle",
+    pid: state.claudePid ?? process.ppid,
+    workspace_id: workspace,
+    transcript_path: join(dir, `${m[1]}.jsonl`),
+  });
+};
 
 // global options before the command
 let idFormat = "refs";
@@ -119,6 +138,70 @@ state.workspaces = (state.workspaces ?? []).filter(
 );
 
 switch (cmd) {
+  case "workspace-group": {
+    const [sub, ...more] = rest;
+    if (sub === "list") ok(JSON.stringify({ groups: state.groups ?? [] }));
+    if (sub === "create") {
+      state.groups ??= [];
+      const externalId = more[more.indexOf("--external-id") + 1];
+      const anchor = randomUUID();
+      state.workspaces ??= [];
+      state.workspaces.push({
+        id: anchor,
+        ref: `workspace:${state.nextRef ?? 1}`,
+        name: more[more.indexOf("--name") + 1],
+        cwd: process.cwd(),
+        command: "zsh",
+      });
+      state.nextRef = (state.nextRef ?? 1) + 1;
+      state.groups.push({
+        ref: `workspace_group:${state.nextGroupRef ?? 1}`,
+        external_id: externalId,
+        name: more[more.indexOf("--name") + 1],
+        anchor_workspace_ref: `workspace:${(state.nextRef ?? 1) - 1}`,
+        member_workspace_refs: [`workspace:${(state.nextRef ?? 1) - 1}`],
+        anchor_workspace_is_generated: true,
+      });
+      state.nextGroupRef = (state.nextGroupRef ?? 1) + 1;
+      ok("OK");
+    }
+    if (sub === "add") {
+      const group = more[more.indexOf("--group") + 1];
+      const workspace = more[more.indexOf("--workspace") + 1];
+      const row = (state.groups ?? []).find(
+        (candidate) => (candidate.ref ?? candidate.id) === group,
+      );
+      if (!row) fail("unknown group");
+      row.member_workspace_refs ??= [];
+      const workspaceRef = (state.workspaces ?? []).find(
+        (candidate) => candidate.id === workspace,
+      )?.ref;
+      if (workspaceRef === undefined) fail("unknown workspace");
+      if (state.failGroupAddOnce) {
+        state.failGroupAddOnce = false;
+        fail("temporary workspace-group add failure");
+      }
+      if (!row.member_workspace_refs.includes(workspaceRef))
+        row.member_workspace_refs.push(workspaceRef);
+      ok("OK");
+    }
+    if (sub === "pin") {
+      if (more.length !== 1 || more[0]?.startsWith("--")) fail("pin expects a group id");
+      ok("OK");
+    }
+    if (sub === "set-color") {
+      if (more.length !== 3 || more[1] !== "--hex" || !/^#[0-9a-f]{6}$/i.test(more[2] ?? ""))
+        fail("set-color expects <group> --hex <hex>");
+      ok("OK");
+    }
+    if (sub === "set-icon") {
+      if (more.length !== 3 || more[1] !== "--symbol")
+        fail("set-icon expects <group> --symbol <symbol>");
+      ok("OK");
+    }
+    fail(`unknown workspace-group command ${sub}`);
+    break;
+  }
   case "ping":
     ok("PONG");
     break;
@@ -139,24 +222,9 @@ switch (cmd) {
     const twins = state.workspaces.filter((w) => w.name === ws.name).map((w) => w.id);
     state.sameName = [...(state.sameName ?? []), ...twins];
     if (!state.hideWorkspaces) state.workspaces.push(ws);
-    if (state.autoClaude) {
-      const script = readFileSync(
-        ws.command.replace(/^'|'$/g, "").replaceAll("'\\''", "'"),
-        "utf8",
-      );
-      const m = script.match(/'--(?:session-id|resume)' '([^']+)'/);
-      if (m) {
-        state.sessions ??= [];
-        const dir = state.transcriptDir ?? "/tmp";
-        state.sessions.push({
-          session_id: m[1],
-          lifecycle: "idle",
-          pid: state.claudePid ?? process.ppid,
-          workspace_id: ws.id,
-          transcript_path: join(dir, `${m[1]}.jsonl`),
-        });
-      }
-    }
+    // Seat workspaces start a shell and become Claude launchers only when a run begins. The
+    // per-run driver passes its generated launcher as a quoted path; do not try to read `zsh`.
+    launchClaude(ws.id, ws.command);
     if (process.env.CMUX_QUIET !== "1")
       process.stdout.write("Note: new-workspace is now an alias of `cmux workspace create`.\n");
     ok(`OK ${ref}`);
@@ -206,11 +274,13 @@ switch (cmd) {
     if (state.busy) fail("a question dialog is open; nothing sent");
     const text = rest.at(-1);
     state.sent ??= [];
+    const workspace = flag("--workspace");
     state.sent.push({
-      ws: flag("--workspace") ?? flag("--surface"),
+      ws: workspace ?? flag("--surface"),
       text,
       paste: rest.includes("--paste"),
     });
+    if (workspace !== undefined) launchClaude(workspace, text.slice(text.lastIndexOf(" && ") + 4));
     ok();
     break;
   }
@@ -298,6 +368,10 @@ switch (cmd) {
     break;
   }
   case "new-pane":
+    if (flag("--type") === "browser" && state.failBrowserOnce) {
+      state.failBrowserOnce = false;
+      fail("temporary browser open failure");
+    }
     if (state.noSpace) fail("no_space");
     state.panes ??= [];
     state.panes.push({ ws: flag("--workspace"), type: flag("--type"), url: flag("--url") });
@@ -332,6 +406,8 @@ switch (cmd) {
         if (w.id === id) w.goneAt ??= Date.now() + state.linger;
       }
     else state.workspaces = state.workspaces.filter((w) => w.id !== id);
+    for (const group of state.groups ?? [])
+      group.workspace_ids = (group.workspace_ids ?? []).filter((workspace) => workspace !== id);
     state.sessions = (state.sessions ?? []).filter((r) => r.workspace_id !== id);
     ok();
     break;

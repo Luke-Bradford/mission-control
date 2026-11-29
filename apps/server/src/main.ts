@@ -166,6 +166,7 @@ import { EVIDENCE_FOLDERS, keepOutOfSpotlight } from "./repo/no-index.ts";
 import { branchOwned, createExternalReviews, readExternalSubject } from "./review/external.ts";
 import { rotatingLog } from "./run/rotating-log.ts";
 import { CMUX_COMMAND, createCmux } from "./runtime/cmux.ts";
+import { cmuxSeatWorkspaceKey } from "./runtime/cmux-seat-workspaces.ts";
 import { startCodexDiscovery } from "./runtime/codex-discovery.ts";
 import { watchPreviewParent } from "./runtime/preview-parent.ts";
 import { installHubErrorHandlers } from "./runtime/process-errors.ts";
@@ -746,6 +747,7 @@ export async function main(): Promise<void> {
   supervisor = createSupervisor({
     // every Claude seat runs as a cmux workspace the operator can see, type into and clear
     cmuxCommand: [CMUX_COMMAND],
+    hubUrl: `http://${HOST}:${port}`,
     auditPack: (seatId) =>
       buildAuditPack({ config, store, busy: supervisor.busy(), now: Date.now(), seatId }),
     flightEnvironment: async () => ({
@@ -1173,11 +1175,19 @@ export async function main(): Promise<void> {
         return commands?.length ? [{ id: repo.id, commands }] : [];
       }),
     seats: () =>
-      store
-        .liveSeatRuns()
-        .flatMap(({ seatId, worktree, run }) =>
-          worktree === null ? [] : [{ id: seatId, runId: run.id, repoId: run.repoId, worktree }],
-        ),
+      store.liveSeatRuns().flatMap(({ seatId, worktree, run }) =>
+        worktree === null
+          ? []
+          : [
+              {
+                id: seatId,
+                runId: run.id,
+                repoId: run.repoId,
+                worktree,
+                workspace: store.getSetting(cmuxSeatWorkspaceKey(seatId)),
+              },
+            ],
+      ),
     probe: probeLocal,
     log: (m) => log(m),
     state: {
@@ -1188,6 +1198,7 @@ export async function main(): Promise<void> {
   const terminalDir = terminalScratchDir(dbPath);
   seatTerminal = createSeatTerminal({
     cmux,
+    workspace: (seatId) => store.getSetting(cmuxSeatWorkspaceKey(seatId)),
     dir: terminalDir,
     profileDir: terminalProfileDir(dbPath),
     checks: checkRecorder,
@@ -1640,6 +1651,10 @@ export async function main(): Promise<void> {
   }
   scheduler.start();
   supervisor.start();
+  if (process.env.MC_NO_LOOP_WRITES !== "1")
+    await supervisor
+      .reconcileCmuxWorkspaces?.()
+      .catch((error) => log(`cmux seat workspace reconciliation failed: ${String(error)}`));
   // After the supervisor has taken the crew lock (it does so before returning), so the engine's
   // first look at the seats works; its resumed runs start in the background, so no idle event of
   // theirs is missed.

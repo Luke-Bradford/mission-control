@@ -27,6 +27,18 @@ export interface FakeState {
   inbox?: { workspace_id: string; text: string; state: string }[];
   messages?: { to: string; from: string; text: string }[];
   panes?: { ws: string; type: string; url: string }[];
+  failBrowserOnce?: boolean;
+  failGroupAddOnce?: boolean;
+  groups?: {
+    id?: string;
+    ref?: string;
+    external_id?: string;
+    name: string;
+    anchor_workspace_id?: string;
+    workspace_ids?: string[];
+    anchor_workspace_ref?: string;
+    member_workspace_refs?: string[];
+  }[];
   surfaceHealth?: string;
   [k: string]: unknown;
 }

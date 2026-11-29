@@ -55,6 +55,8 @@ export interface CrewAppSeat {
   runId: string;
   repoId: string;
   worktree: string;
+  /** The hub-owned durable cmux workspace for this seat. */
+  workspace: string | null;
 }
 interface CrewAppsDeps {
   cmux: Pick<
@@ -86,11 +88,10 @@ export interface CrewApps {
 /** The id of the seat's own cmux workspace (named `<seat> · …`), or null when none is open. */
 export async function seatWorkspace(
   cmux: Pick<Cmux, "workspaces">,
-  seatId: string,
+  workspace: string | null,
 ): Promise<string | null> {
-  return (
-    (await cmux.workspaces()).find((entry) => entry.name.startsWith(`${seatId} · `))?.id ?? null
-  );
+  if (workspace === null) return null;
+  return (await cmux.workspaces()).some((entry) => entry.id === workspace) ? workspace : null;
 }
 const quote = (value: string) => `'${value.replaceAll("'", "'\\\"'\\\"'")}'`;
 export function appCommand(repo: string, command: string, port: number, backendPort: number) {
@@ -243,7 +244,7 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
   const start = async (seatId: string, restartedAt?: number) => {
     const seat = seatOf(seatId);
     if (!seat) throw new CrewAppError("No live cmux workspace for this seat.");
-    const workspace = await seatWorkspace(deps.cmux, seat.id);
+    const workspace = await seatWorkspace(deps.cmux, seat.workspace);
     if (!workspace) throw new CrewAppError("No live cmux workspace for this seat.");
     const repo = repoOf(seat.repoId);
     if (!repo || repo.commands.length === 0)

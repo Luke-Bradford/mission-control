@@ -262,6 +262,8 @@ export function terminalCommandPolicy(
 
 interface SeatTerminalDeps {
   cmux: Pick<Cmux, "workspaces" | "newPane" | "sendPane" | "closePane" | "paneAlive">;
+  /** The hub-owned durable cmux workspace for each seat. */
+  workspace(seatId: string): string | null;
   /** Where the hub keeps each command's script, output and exit code. */
   dir: string;
   /** Where the hub keeps Seatbelt profiles, outside terminal-writable scratch space. */
@@ -363,7 +365,7 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
       if (await deps.cmux.paneAlive(kept.workspace, kept.surface)) return kept.surface;
     }
     if (kept !== undefined) await deps.cmux.closePane(kept.workspace, kept.surface).catch(() => {});
-    const workspace = await seatWorkspace(deps.cmux, seatId);
+    const workspace = await seatWorkspace(deps.cmux, deps.workspace(seatId));
     if (workspace === null) throw new Error("No live cmux workspace for this seat.");
     const surface = await deps.cmux.newPane(
       workspace,

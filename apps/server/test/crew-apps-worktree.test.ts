@@ -108,7 +108,7 @@ describe("crew apps and the terminal in a real seat worktree", () => {
             ],
           },
         ],
-        seats: () => [{ id: SEAT, runId: RUN, repoId: "ebull", worktree }],
+        seats: () => [{ id: SEAT, runId: RUN, repoId: "ebull", worktree, workspace: "ws-eb" }],
         probe: async () => false,
       });
       const recorder = createCheckRecorder({
@@ -122,6 +122,7 @@ describe("crew apps and the terminal in a real seat worktree", () => {
       });
       const terminal = createSeatTerminal({
         cmux,
+        workspace: () => "ws-eb",
         dir: join(dir, "hub"),
         checks: recorder,
         pollMs: 20,

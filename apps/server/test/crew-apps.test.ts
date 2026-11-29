@@ -10,7 +10,13 @@ import {
   createCrewApps,
 } from "../src/sessions/apps.ts";
 
-const seat = { id: "guido-eb", runId: "run-eb", repoId: "ebull", worktree: "/crew/ebull" };
+const seat = {
+  id: "guido-eb",
+  runId: "run-eb",
+  repoId: "ebull",
+  worktree: "/crew/ebull",
+  workspace: "ws",
+};
 const cmux = () => ({
   workspaces: vi.fn().mockResolvedValue([{ id: "ws", name: "guido-eb · #1", cwd: "/crew/ebull" }]),
   newPane: vi.fn().mockResolvedValue("pane"),
@@ -68,8 +74,29 @@ describe("crew apps", () => {
       "http://127.0.0.1:5173 starting · http://127.0.0.1:5182 starting",
     );
   });
+  it("uses the stored seat workspace instead of a same-named operator workspace", async () => {
+    const pane = cmux();
+    pane.workspaces.mockResolvedValue([
+      { id: "operator", name: "guido-eb · old", cwd: "/operator" },
+      { id: "ws", name: "guido-eb · o/ebull", cwd: seat.worktree },
+    ]);
+    const apps = createCrewApps({
+      cmux: pane,
+      repos: () => [{ id: "ebull", commands: CREW_APP_DEFAULTS.ebull ?? [] }],
+      seats: () => [seat],
+    });
+    await apps.start(seat.id);
+    expect(pane.newPane).toHaveBeenCalledWith("ws", seat.worktree, expect.any(String));
+    expect(pane.newPane).not.toHaveBeenCalledWith("operator", expect.anything(), expect.anything());
+  });
   it("splits autonomy-engine's studio into a web pane on the hub address and a server on the backend port", async () => {
-    const ae = { id: "guido-ae", runId: "run-ae", repoId: "autonomy-engine", worktree: "/crew/ae" };
+    const ae = {
+      id: "guido-ae",
+      runId: "run-ae",
+      repoId: "autonomy-engine",
+      worktree: "/crew/ae",
+      workspace: "ae",
+    };
     const pane = cmux();
     pane.workspaces.mockResolvedValue([{ id: "ae", name: "guido-ae · #2", cwd: ae.worktree }]);
     const apps = createCrewApps({
@@ -95,11 +122,13 @@ describe("crew apps", () => {
     ]);
   });
   it("keeps autonomy-engine and eBull in their own live seat workspaces", async () => {
+    const eb = { ...seat, workspace: "eb" };
     const ae = {
       id: "guido-ae",
       runId: "run-ae",
       repoId: "autonomy-engine",
       worktree: "/crew/autonomy",
+      workspace: "ae",
     };
     const pane = cmux();
     pane.workspaces.mockResolvedValue([
@@ -112,10 +141,10 @@ describe("crew apps", () => {
         { id: "autonomy-engine", commands: CREW_APP_DEFAULTS["autonomy-engine"] ?? [] },
         { id: "ebull", commands: CREW_APP_DEFAULTS.ebull ?? [] },
       ],
-      seats: () => [ae, seat],
+      seats: () => [ae, eb],
     });
     await apps.start(ae.id);
-    await apps.start(seat.id);
+    await apps.start(eb.id);
     expect(pane.newPane).toHaveBeenCalledWith(
       "ae",
       ae.worktree,
@@ -128,19 +157,22 @@ describe("crew apps", () => {
     );
   });
   it("keeps a running seat's port block when live seats churn", async () => {
+    const eb = { ...seat, workspace: "eb" };
     const first = {
       id: "guido-aa",
       runId: "run-aa",
       repoId: "autonomy-engine",
       worktree: "/crew/aa",
+      workspace: "aa",
     };
     const later = {
       id: "guido-zz",
       runId: "run-zz",
       repoId: "autonomy-engine",
       worktree: "/crew/zz",
+      workspace: "zz",
     };
-    let seats = [first, seat];
+    let seats = [first, eb];
     const pane = cmux();
     pane.workspaces.mockResolvedValue([
       { id: "aa", name: "guido-aa · #1", cwd: first.worktree },
@@ -156,8 +188,8 @@ describe("crew apps", () => {
       seats: () => seats,
     });
     await apps.start(first.id);
-    await apps.start(seat.id);
-    seats = [seat, later];
+    await apps.start(eb.id);
+    seats = [eb, later];
     await apps.tick();
     await apps.start(later.id);
     expect(apps.view().find((app) => app.id === seat.id)?.apps[0]?.url).toBe(
@@ -318,11 +350,13 @@ describe("crew apps", () => {
     expect(afterRestart.view()[0]?.running).toBe(true);
   });
   it("closes the panes it opened and frees the ports when a later pane fails, and other seats keep ticking", async () => {
+    const eb = { ...seat, workspace: "eb" };
     const ae = {
       id: "guido-ae",
       runId: "run-ae",
       repoId: "autonomy-engine",
       worktree: "/crew/autonomy",
+      workspace: "ae",
     };
     const pane = cmux();
     pane.workspaces.mockResolvedValue([
@@ -341,7 +375,7 @@ describe("crew apps", () => {
         { id: "ebull", commands: CREW_APP_DEFAULTS.ebull ?? [] },
         { id: "autonomy-engine", commands: CREW_APP_DEFAULTS["autonomy-engine"] ?? [] },
       ],
-      seats: () => [seat, ae],
+      seats: () => [eb, ae],
       probe: vi.fn().mockResolvedValue(false),
       log,
     });
@@ -373,6 +407,7 @@ describe("crew apps", () => {
         runId: "run-ae",
         repoId: "autonomy-engine",
         worktree: "/crew/ae",
+        workspace: "ae",
       };
       pane.workspaces.mockResolvedValue([
         { id: "ws", name: "guido-eb · #1", cwd: seat.worktree },
@@ -436,6 +471,7 @@ describe("crew apps", () => {
         runId: "run-ae",
         repoId: "autonomy-engine",
         worktree: "/crew/ae",
+        workspace: "ae",
       };
       const pane = cmux();
       pane.workspaces.mockResolvedValue([
@@ -466,7 +502,13 @@ describe("crew apps", () => {
     });
   }
   it("keeps checking panes and restarting stopped ones when a health write fails", async () => {
-    const ae = { id: "guido-ae", runId: "run-ae", repoId: "autonomy-engine", worktree: "/crew/ae" };
+    const ae = {
+      id: "guido-ae",
+      runId: "run-ae",
+      repoId: "autonomy-engine",
+      worktree: "/crew/ae",
+      workspace: "ae",
+    };
     const pane = cmux();
     pane.workspaces.mockResolvedValue([
       { id: "ws", name: "guido-eb · #1", cwd: seat.worktree },
@@ -518,7 +560,13 @@ describe("crew apps", () => {
   it("leaves a seat whose repository has no app commands alone, and logs a failed start once (#2343)", async () => {
     const pane = cmux();
     const log = vi.fn();
-    const flight = { id: "flight-1", runId: "run-f", repoId: "mission-control", worktree: "/mc" };
+    const flight = {
+      id: "flight-1",
+      runId: "run-f",
+      repoId: "mission-control",
+      worktree: "/mc",
+      workspace: "fws",
+    };
     pane.workspaces.mockResolvedValue([
       { id: "ws", name: "guido-eb · #1", cwd: "/crew/ebull" },
       { id: "fws", name: "flight-1 · FLIGHT", cwd: "/mc" },
