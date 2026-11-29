@@ -1034,6 +1034,26 @@ describe("state step", () => {
       expect(sends(r.actions)).toEqual([]);
     });
 
+    it("waits to resume until its hub tool call ends", () => {
+      const busy = snap({
+        seat: { ...snap().seat, resumedAt: 6000, toolBusy: true },
+      });
+      expect(sends(reconcile(busy).actions)).toEqual([]);
+      expect(sends(reconcile({ ...busy, seat: seat(busy, { toolBusy: false }) }).actions)).toEqual([
+        "resume:r1:5000",
+      ]);
+    });
+
+    it("waits to retry a rate limit until its hub tool call ends", () => {
+      const busy = snap({
+        seat: { ...snap().seat, state: "parked", rateLimitedUntil: NOW - 1, toolBusy: true },
+      });
+      expect(sends(reconcile(busy).actions)).toEqual([]);
+      expect(sends(reconcile({ ...busy, seat: seat(busy, { toolBusy: false }) }).actions)).toEqual([
+        `ratelimit:r1:${NOW - 1}`,
+      ]);
+    });
+
     it("is told its result is ready once the call ends, after a turn that ended while it ran", () => {
       const s = {
         ...idle({ lastTool: { startedAt: 5500, endedAt: 7000 } }),

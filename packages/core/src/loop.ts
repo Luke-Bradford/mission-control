@@ -1843,6 +1843,9 @@ function dueLine(s: LoopSnapshot, loop: RunLoop): LoopAction | null {
     }
   }
 
+  // A seat waits on its own hub tool call: no "carry on" until it ends.
+  if (seat.toolBusy === true) return null;
+
   if (
     reporting &&
     seat.resumedAt !== null &&
@@ -1887,8 +1890,6 @@ function dueLine(s: LoopSnapshot, loop: RunLoop): LoopAction | null {
   }
 
   const looped = { ...s, loop };
-  // A seat waits on its own hub tool call: no "carry on" until it ends.
-  if (seat.toolBusy === true) return null;
   const tool = seat.lastTool ?? null;
   if (
     owesReport(looped) &&
