@@ -108,6 +108,8 @@ export interface Cmux {
   closePane(ws: string, surface: string): Promise<void>;
   /** Pastes `text` into one pane's surface and presses Enter. */
   sendPane(surface: string, text: string): Promise<void>;
+  /** Whether cmux reports this terminal surface's shell as still alive. */
+  paneAlive(workspace: string, surface: string): Promise<boolean>;
   /** The last `lines` lines of one pane's surface. */
   readPane(surface: string, lines: number): Promise<string>;
   /** The Claude records cmux holds (`cmux sessions`), from one shared call per second. */
@@ -545,6 +547,12 @@ export function createCmux(
       await sleep(PASTE_SETTLE_MS);
       const key = await cmux(["send-key", "--surface", surface, "--", "enter"]);
       if (key.code !== 0) throw failed("send-key", key);
+    },
+    async paneAlive(workspace, surface) {
+      const r = await cmux(["surface-health", "--workspace", workspace]);
+      if (r.code !== 0) throw failed("surface-health", r);
+      const quoted = surface.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return !new RegExp(`${quoted}[^\\n]*shell[_ ]exited`, "i").test(r.stdout);
     },
     async readPane(surface, lines) {
       const r = await cmux(["read-screen", "--surface", surface, "--lines", String(lines)]);

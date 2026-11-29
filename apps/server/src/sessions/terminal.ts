@@ -26,6 +26,8 @@ import { seatWorkspace } from "./apps.ts";
 
 /** How long `terminal_run` waits by default before it answers with the output so far. */
 export const TERMINAL_TIMEOUT_DEFAULT_MS = 10 * 60_000;
+/** A pane runner must create its output file promptly or no command was started. */
+export const TERMINAL_START_TIMEOUT_MS = 30_000;
 /** The most of a command's output one answer carries: its end. */
 export const TERMINAL_OUTPUT_MAX = 64 * 1024;
 
@@ -231,7 +233,7 @@ export function terminalCommandPolicy(
 }
 
 interface SeatTerminalDeps {
-  cmux: Pick<Cmux, "workspaces" | "newPane" | "sendPane" | "closePane">;
+  cmux: Pick<Cmux, "workspaces" | "newPane" | "sendPane" | "closePane" | "paneAlive">;
   /** Where the hub keeps each command's script, output and exit code. */
   dir: string;
   /** The push gate's recorder: a configured check that passes here counts at push. */
@@ -242,6 +244,8 @@ interface SeatTerminalDeps {
   suiteOf?: (run: TerminalRun) => string | null;
   lockWaitMs?: number;
   pollMs?: number;
+  /** How long to wait for the runner to create its output file. */
+  startTimeoutMs?: number;
   /** Refuses a command before it is typed into the operator's pane. */
   commandGuard?: (input: TerminalRun) => string | null;
   /** Seatbelt profile for the pane; absent only in isolated unit fixtures. */
@@ -301,7 +305,9 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
 
   const paneOf = async (seatId: string, worktree: string, fresh: boolean) => {
     const kept = panes.get(seatId);
-    if (kept !== undefined && !fresh && kept.worktree === worktree) return kept.surface;
+    if (kept !== undefined && !fresh && kept.worktree === worktree) {
+      if (await deps.cmux.paneAlive(kept.workspace, kept.surface)) return kept.surface;
+    }
     if (kept !== undefined) await deps.cmux.closePane(kept.workspace, kept.surface).catch(() => {});
     const workspace = await seatWorkspace(deps.cmux, seatId);
     if (workspace === null) throw new Error("No live cmux workspace for this seat.");
@@ -376,6 +382,7 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
         ).catch(() => {});
       let answered = false;
       let cancelled = false;
+      let checkBegun = false;
       let watched: Promise<unknown> = Promise.resolve();
       busy.set(seatId, {
         command,
@@ -401,14 +408,20 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
           ].join("\n"),
         );
         await deps.checks?.begin(key, command, [], { timeoutMs: CHECK_BASH_TIMEOUT_MS });
+        checkBegun = true;
         await type(seatId, worktree, `bash ${shellQuote(files.runner)}`);
         started = true;
+        const startedAt = Date.now();
+        while (!existsSync(files.out) && Date.now() - startedAt < (deps.startTimeoutMs ?? TERMINAL_START_TIMEOUT_MS))
+          await new Promise((r) => setTimeout(r, pollMs));
+        if (!existsSync(files.out))
+          throw new Error("Terminal command did not start: its runner wrote no output file.");
       } catch (error) {
         busy.delete(seatId);
         await remove();
         deps.checks?.release?.(key);
         unlock();
-        if (!started) await deps.checks?.end(key, false, null);
+        if (checkBegun) await deps.checks?.end(key, false, null);
         throw error;
       }
 

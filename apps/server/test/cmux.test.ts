@@ -210,4 +210,10 @@ describe("terminal panes", () => {
     const f = fakeCmux(dir, { paneSays: "OK" });
     await expect(f.cmux.newPane("ws-1", dir, "true")).rejects.toThrow(/named no surface/);
   });
+
+  it("reports an exited shell as an unusable terminal pane", async () => {
+    const f = fakeCmux(dir, { surfaceHealth: "surface:9 [shell_exited]" });
+    await expect(f.cmux.paneAlive("ws-1", "surface:9")).resolves.toBe(false);
+    expect(f.log().map(commandOf)).toContain("surface-health");
+  });
 });

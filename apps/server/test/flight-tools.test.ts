@@ -505,6 +505,7 @@ beforeEach(() => {
     },
     newPane: async () => "pane",
     closePane: async () => {},
+    paneAlive: async () => true,
     sendPane: async () => {},
     readPane: async () => "",
     send: async (ws, text) => {
