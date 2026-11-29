@@ -460,11 +460,11 @@ describe("seat terminal", () => {
     await expect(
       t.run({ seatId: SEAT, runId: RUN, worktree, command: "echo ok", timeoutMs: 5_000 }),
     ).resolves.toMatchObject({ output: "ok\n", exitCode: 0 });
-    const paneCommand = cmux.newPane.mock.calls[0]?.[2] as string;
-    expect(paneCommand).toContain(" -f ");
-    expect(paneCommand).toContain(".sb");
-    expect(paneCommand).not.toContain(" -p ");
-    expect(paneCommand).not.toMatch(/-f\s+[^ ]+\s+exec\s/);
+    expect(cmux.newPane).toHaveBeenCalledWith(
+      "ws-eb",
+      worktree,
+      expect.stringMatching(/(?=.* -f )(?=.*\.sb)(?!.* -p )(?!.*-f\s+[^ ]+\s+exec\s)/),
+    );
   });
 
   it("replaces a seat's pane when its active worktree changes", async () => {
