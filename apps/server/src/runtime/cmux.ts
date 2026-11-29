@@ -554,7 +554,7 @@ export function createCmux(
       const r = await cmux(["surface-health", "--workspace", workspace]);
       if (r.code !== 0) throw failed("surface-health", r);
       const quoted = surface.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      return !new RegExp(`${quoted}[^\\n]*shell[_ ]exited`, "i").test(r.stdout);
+      return !new RegExp(`${quoted}(?=\\s|$)[^\\n]*shell[_ ]exited`, "i").test(r.stdout);
     },
     async readPane(surface, lines) {
       const r = await cmux(["read-screen", "--surface", surface, "--lines", String(lines)]);
