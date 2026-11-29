@@ -437,6 +437,7 @@ function make(
           cmuxPollMs: 20,
           cmuxDialogReportMs: over.cmuxDialogReportMs ?? 50,
           cmuxStartWaitMs: over.cmuxStartWaitMs ?? 5000,
+          cmuxExitGraceMs: 200,
           ...(over.messageTypedWaitMs === undefined
             ? {}
             : { messageTypedWaitMs: over.messageTypedWaitMs }),

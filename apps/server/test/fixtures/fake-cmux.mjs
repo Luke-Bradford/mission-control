@@ -29,7 +29,8 @@
 // Switches a test sets: `down` (no socket until `open` is run), `denied` (access denied), `busy`
 // (`send` refuses: a dialog is open), `noForce` (close-workspace refuses --force), `noClose` (close-workspace
 // refuses, the workspace stays), `linger` (ms a closed workspace is still listed, as real cmux's can be
-// for a few seconds), `listWorkspacesFails` (workspace listing refuses), `hideWorkspaces`
+// for a few seconds), `listWorkspacesFails` (workspace listing refuses), `sessionsFailUntil` (`sessions`
+// refuses until this epoch ms), `hideWorkspaces`
 // (new-workspace makes none), `autoClaude` (new-workspace also starts a Claude: a session record for
 // the id after `--session-id` / `--resume` in the launcher it was given, its pid `claudePid`, its
 // transcript in `transcriptDir`).
@@ -257,6 +258,8 @@ switch (cmd) {
     break;
   }
   case "sessions":
+    if (state.sessionsFailUntil !== undefined && Date.now() < state.sessionsFailUntil)
+      fail("could not list sessions");
     // the shape real cmux prints (0.65.2): the state is `agent_lifecycle`, with `runtime_status` beside it
     ok(
       JSON.stringify({

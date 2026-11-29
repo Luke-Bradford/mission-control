@@ -186,3 +186,21 @@ It opens a shell workspace, lists it as "Yours" with no agent, writes a marker t
 back, checks an app on a free port reads as not answering, and closes it with the cmux command.
 It prints the raw `list-status`, `list-workspaces`, `sessions` and `agent inbox` output. Compare
 that with `apps/server/test/fixtures/fake-cmux.mjs` and fix the fake where they differ.
+
+## A seat's own workspace across runs and hub restarts
+
+Each seat keeps one cmux workspace, and every run is launched by typing its launcher into that
+workspace's shell.
+
+- **Ending a run** stops its Claude: the hub presses Escape and types `/exit`, then sends SIGTERM
+  and SIGKILL if Claude has not quit after 5 seconds. The workspace stays open with its shell free.
+- **Before a launch** the hub stops any Claude still running in the seat's workspace: the run's own
+  saved one, and any live one cmux lists there. If one will not stop, or `cmux sessions` cannot
+  say what runs there, the start is refused ("a Claude still runs in the seat's workspace and
+  would not stop"). A launch is never typed into a running Claude.
+- **After a hub restart** a run whose Claude is still alive in the seat's workspace is taken over,
+  even while `cmux sessions` fails. Nothing is launched and the run keeps its MCP token, so its mc
+  tools keep working.
+- **When a seat's Claude exits on its own**, the hub log has `Claude exited in the seat's workspace`
+  with the last lines of its screen. A Claude that exits when its run's last report is under 10
+  minutes old and was pushed after it ends the run `ok`, and the seat goes idle.
