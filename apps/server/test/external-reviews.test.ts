@@ -989,6 +989,59 @@ describe("external PR review subjects", () => {
     expect(store.review(row.id)).not.toMatchObject({ commentProblem: expect.any(String) });
   });
 
+  it("tells FLIGHT about each newly refused rendered body", async () => {
+    const h = harness();
+    await createExternalReviews(h.deps).sync();
+    const row = defined(store.reviewsIn(["queued"])[0]);
+    store.setReviewState(row.id, ["queued"], "running", { at: 101, runId: "retro:review" });
+    store.recordFindings(row.id, "retro:review", {
+      verdict: { spec: "pass", quality: "pass" },
+      summary: "Checked.",
+      findings: [],
+      at: 102,
+    });
+    const textAllowed = vi.fn().mockResolvedValueOnce("secret").mockResolvedValueOnce("named");
+    const tellFlight = vi.fn(async () => true);
+    const service = createExternalReviews({ ...h.deps, textAllowed, tellFlight });
+    await service.sync();
+    expect(
+      store.putQaReport({
+        schemaVersion: 1,
+        id: "e".repeat(64),
+        repoId: "sample",
+        github: "example/sample",
+        prNumber: 7,
+        headSha: SHA,
+        prTitle: "Sample change",
+        prUrl: "https://github.com/example/sample/pull/7",
+        branch: "feature/sample",
+        source: "native",
+        reviewer: { id: "retro", label: "retro" },
+        reviewedAt: 103,
+        registeredAt: 103,
+        nativeReviewId: row.id,
+        nativeRunId: "retro:review",
+        verdict: { spec: "pass", quality: "pass" },
+        summary: "Checked.",
+        worksWell: [],
+        coverage: [],
+        findings: [],
+        resolutions: [],
+        tests: [],
+        limitations: [],
+        followUps: [],
+        visual: { applicability: "not_applicable", reason: "Backend only.", pairs: [] },
+        ci: { observedAt: 103, headSha: SHA, source: "github", checks: [] },
+        completeness: { state: "complete", missing: [] },
+        permalink: `/qa?repo=sample&pr=7&report=${"e".repeat(64)}`,
+      } satisfies QaReport),
+    ).toBe(true);
+    await service.sync();
+    expect(textAllowed).toHaveBeenCalledTimes(2);
+    expect(tellFlight).toHaveBeenNthCalledWith(1, "sample", 7, "secret");
+    expect(tellFlight).toHaveBeenNthCalledWith(2, "sample", 7, "named");
+  });
+
   it.each([
     "@someone",
     "&#64;someone",

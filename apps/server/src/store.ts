@@ -4070,8 +4070,14 @@ export class Store {
     bodyHash: string,
   ): void {
     this.db
-      .prepare("UPDATE reviews SET comment_problem = ?, comment_body_hash = ? WHERE id = ?")
-      .run(problem, bodyHash, id);
+      .prepare(
+        `UPDATE reviews
+         SET comment_problem = ?, comment_notified_at = CASE
+           WHEN comment_body_hash IS NOT ? THEN NULL ELSE comment_notified_at END,
+           comment_body_hash = ?
+         WHERE id = ?`,
+      )
+      .run(problem, bodyHash, bodyHash, id);
   }
 
   markReviewCommentNotified(id: number, at: number): void {

@@ -296,7 +296,8 @@ export function createExternalReviews(deps: {
         checked === false ? "unknown" : checked === true || checked === null ? null : checked;
       if (problem !== null) {
         store.setReviewCommentProblem(row.id, problem, bodyHash);
-        await notifyFlight(row, problem);
+        const refused = store.review(row.id);
+        if (refused) await notifyFlight(refused, problem);
         return;
       }
       if (row.commentProblem !== undefined) store.clearReviewCommentProblem(row.id);
