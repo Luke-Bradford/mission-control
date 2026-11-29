@@ -140,4 +140,26 @@ describe("repoBotVerdict", () => {
       ),
     ).toBe("changes");
   });
+
+  it("keeps a skipped or neutral configured check pending", () => {
+    for (const conclusion of ["SKIPPED", "NEUTRAL"]) {
+      expect(
+        repoBotVerdict(
+          { ...policy, verdict: "check", check: "review" },
+          pr({
+            checks: [
+              {
+                name: "review",
+                state: "passing",
+                kind: "check",
+                conclusion,
+                attempt: 1,
+                url: null,
+              },
+            ],
+          }),
+        ),
+      ).toBe("pending");
+    }
+  });
 });

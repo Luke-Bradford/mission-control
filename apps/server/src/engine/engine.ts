@@ -2759,6 +2759,30 @@ export function createEngine(deps: EngineDeps): Engine {
       await recoverCiRelay(run, input, at);
       await recoverFixRelay(run, input, at, mergeAllowed);
     }
+    const repo = config.repos.find((candidate) => candidate.id === run.repoId);
+    if (
+      run.endedAt === null &&
+      repo?.review !== undefined &&
+      input.phase === "review" &&
+      pushed !== null &&
+      pr?.state === "open" &&
+      pr.headSha === pushed.sha
+    ) {
+      const verdict = repoBotVerdict(repo.review, pr);
+      const blocking = verdict === "changes" ? 1 : 0;
+      const recorded = store
+        .reviewsOfRun(run.id)
+        .filter(
+          (review) =>
+            review.seatId === REPO_BOT_SEAT &&
+            review.epoch === input.epoch &&
+            review.sha === pushed.sha &&
+            review.state === "reported",
+        )
+        .at(-1);
+      if (verdict !== "pending" && recorded !== undefined && recorded.blocking !== blocking)
+        store.setReviewState(recorded.id, ["reported"], "superseded", { at });
+    }
     const snap = snapshot(run, input, at, mergeAllowed);
     // a commit on top of the seat's push (a main merge, a doc edit): the PR head follows the push
     if (

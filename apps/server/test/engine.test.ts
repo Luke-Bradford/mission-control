@@ -4950,6 +4950,89 @@ describe("the engine runs reviews", () => {
     expect(h.steps).toContain("merge");
   });
 
+  it("waits for a skipped repository bot check, then sends its failure for rework", async () => {
+    const repo = config.repos[0];
+    if (repo === undefined) throw new Error("missing test repository");
+    repo.review = { kind: "repo-bot", check: "review", verdict: "check" };
+    report();
+    await h.engine.reconcileRun(RUN);
+    setPr({
+      ci: "passing",
+      checks: [
+        {
+          name: "review",
+          state: "passing",
+          kind: "check",
+          conclusion: "SKIPPED",
+          attempt: 1,
+          url: null,
+        },
+      ],
+    });
+    await h.engine.reconcileRun(RUN);
+    expect(reviewRows()).toEqual([]);
+    setPr({
+      ci: "passing",
+      checks: [
+        {
+          name: "review",
+          state: "failing",
+          kind: "check",
+          conclusion: "FAILURE",
+          attempt: 2,
+          url: null,
+        },
+      ],
+    });
+    await h.engine.reconcileRun(RUN);
+    await h.engine.reconcileRun(RUN);
+    expect(reviewRows()).toMatchObject([{ seatId: "repo-bot", state: "reported", blocking: 1 }]);
+    expect(h.sent[0]?.text).toContain("review bot did not approve this head");
+  });
+
+  it("supersedes a repository bot approval when its rerun fails on the same head", async () => {
+    const repo = config.repos[0];
+    if (repo === undefined) throw new Error("missing test repository");
+    repo.review = { kind: "repo-bot", check: "review", verdict: "check" };
+    report();
+    await h.engine.reconcileRun(RUN);
+    setPr({
+      ci: "passing",
+      checks: [
+        {
+          name: "review",
+          state: "passing",
+          kind: "check",
+          conclusion: "SUCCESS",
+          attempt: 1,
+          url: null,
+        },
+      ],
+    });
+    await h.engine.reconcileRun(RUN);
+    expect(reviewRows()).toMatchObject([{ seatId: "repo-bot", state: "reported", blocking: 0 }]);
+    setPr({
+      ci: "passing",
+      checks: [
+        {
+          name: "review",
+          state: "failing",
+          kind: "check",
+          conclusion: "FAILURE",
+          attempt: 2,
+          url: null,
+        },
+      ],
+    });
+    await h.engine.reconcileRun(RUN);
+    await h.engine.reconcileRun(RUN);
+    expect(reviewRows()).toMatchObject([
+      { seatId: "repo-bot", state: "superseded", blocking: 0 },
+      { seatId: "repo-bot", state: "reported", blocking: 1 },
+    ]);
+    expect(h.sent[0]?.text).toContain("review bot did not approve this head");
+  });
+
   it("sends a repository bot change request to the author as a finding", async () => {
     const repo = config.repos[0];
     if (repo === undefined) throw new Error("missing test repository");
