@@ -392,7 +392,6 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
           await watched;
         },
       });
-      let started = false;
       try {
         await mkdir(deps.dir, { recursive: true, mode: 0o700 });
         await chmod(deps.dir, 0o700);
@@ -410,9 +409,11 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
         await deps.checks?.begin(key, command, [], { timeoutMs: CHECK_BASH_TIMEOUT_MS });
         checkBegun = true;
         await type(seatId, worktree, `bash ${shellQuote(files.runner)}`);
-        started = true;
         const startedAt = Date.now();
-        while (!existsSync(files.out) && Date.now() - startedAt < (deps.startTimeoutMs ?? TERMINAL_START_TIMEOUT_MS))
+        while (
+          !existsSync(files.out) &&
+          Date.now() - startedAt < (deps.startTimeoutMs ?? TERMINAL_START_TIMEOUT_MS)
+        )
           await new Promise((r) => setTimeout(r, pollMs));
         if (!existsSync(files.out))
           throw new Error("Terminal command did not start: its runner wrote no output file.");
