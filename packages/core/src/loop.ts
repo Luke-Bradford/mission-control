@@ -190,6 +190,43 @@ export const REFUSAL_TRIES = 3;
 export const NO_CI_AFTER_MS = 10 * 60_000;
 /** The park kind of a push or PR that has not shown up on GitHub; the engine lifts it once it does. */
 export const STUCK_PARK = "stuck";
+/** Pending CI is waited for at least this long before its author is woken. */
+export const CI_STUCK_MIN_MS = 30 * 60_000;
+/** How long a head's CI may stay pending: twice the repo's median CI time, at least the floor. */
+export const ciStuckLimitMs = (medianMs: number | null | undefined): number =>
+  Math.max(CI_STUCK_MIN_MS, 2 * (medianMs ?? 0));
+/** The line that wakes the author of a head whose CI hangs: once per sha. */
+export const ciStuckKey = (runId: string, sha: string): string => `ci-stuck:${runId}:${sha}`;
+/** FLIGHT's flag for the same head; it clears once CI stops pending. */
+export const ciStuckNoteKey = (runId: string, sha: string): string =>
+  `flag:${runId}:ci-stuck:${sha}`;
+/** A job still running on a hung head, and the step it is in (null: gh did not say). */
+export interface CiStuckStep {
+  job: string;
+  step: string | null;
+}
+const stuckWhere = (steps: readonly CiStuckStep[], checks: readonly string[]): string =>
+  steps.length > 0
+    ? steps.map((x) => (x.step === null ? x.job : `${x.job} at step "${x.step}"`)).join("; ")
+    : checks.length > 0
+      ? checks.join(", ")
+      : "no check was named";
+export const ciStuckText = (
+  sha: string,
+  waitedMin: number,
+  limitMin: number,
+  steps: readonly CiStuckStep[],
+  checks: readonly string[],
+): string =>
+  `CI on ${sha.slice(0, 7)} has been pending for ${waitedMin} minutes, past this repo's limit of ${limitMin} minutes. Still running: ${stuckWhere(steps, checks)}. A hung test or step is the usual cause: find it, fix it, commit and report again. FLIGHT has been told and may re-run it instead.`;
+export const ciStuckNoteText = (
+  ref: string,
+  call: string,
+  sha: string,
+  limitMin: number,
+  checks: readonly string[],
+): string =>
+  `${ref}: CI on ${sha.slice(0, 7)} has been pending past its ${limitMin}-minute limit (${checks.length > 0 ? `still running: ${checks.join(", ")}` : "no check named"}). ${call} was woken to fix it; re-run the CI if the hang is not in the change.`;
 
 /** The engine reconciles every looped run this often. */
 export const ENGINE_TICK_MS = 60_000;
@@ -829,6 +866,13 @@ export interface LoopSnapshot {
   prDescends?: boolean;
   /** The recent p90 run time (ms) of each CI job in the repo, by check name; absent: no history. */
   ciP90Ms?: Record<string, number>;
+  /** The median time (ms) of the repo's last passing CI runs; null or absent: no history. */
+  ciMedianMs?: number | null;
+  /**
+   * The id of an unread Comms message about this run's ticket that should wake its seat; the run is
+   * woken for it and told to read it. Null or absent: none waits.
+   */
+  waitingMessage?: string | null;
   /** The repo is a `merge` workspace: the engine merges a PR that passes the gate. Absent: false. */
   autoMerge?: boolean;
   /**
@@ -872,6 +916,15 @@ export type LoopAction =
   | { kind: "open-pr" }
   | { kind: "send"; key: string; text: string }
   | { kind: "ci-excerpt"; key: string; sha: string; again?: boolean }
+  /** CI on `sha` hangs past its limit: the engine reads the running jobs' steps and tells the seat. */
+  | {
+      kind: "ci-stuck";
+      key: string;
+      sha: string;
+      checks: string[];
+      waitedMin: number;
+      limitMin: number;
+    }
   | { kind: "rerun-ci"; sha: string }
   /**
    * Records the PR's head, a descendant of the push, as the run's push; the hub moves the seat's
@@ -911,10 +964,56 @@ const sha7 = (sha: string): string => sha.slice(0, 7);
 const minutes = (ms: number): number => Math.round(ms / 60_000);
 
 /**
- * The pending or missing checks that have waited past their normal time (twice the job's recent
- * p90, else the fixed default), with the limit of the first; null when none has. A pending CI
- * that names no check is judged by the fixed default from `since`.
+ * The pushed head whose CI has stayed pending past the repo's limit, with what is still running;
+ * null when there is none. The wait counts from the push, an un-park or a re-run, the latest.
  */
+function ciStuck(
+  s: LoopSnapshot,
+  loop: RunLoop,
+): { key: string; sha: string; checks: string[]; waitedMs: number; limitMs: number } | null {
+  const { pushed, pr } = s;
+  if (
+    loop.phase !== "ci" ||
+    s.ended !== null ||
+    pushed === null ||
+    pr === null ||
+    pr.state !== "open" ||
+    pr.ci !== "pending" ||
+    pr.headSha !== pushed.sha ||
+    s.headCommit !== pushed.sha
+  )
+    return null;
+  const since = Math.max(
+    pushed.at,
+    loop.unparkedAt ?? 0,
+    loop.rerun?.sha === pushed.sha ? loop.rerun.at : 0,
+  );
+  const limitMs = ciStuckLimitMs(s.ciMedianMs);
+  const waitedMs = s.now - since;
+  if (waitedMs <= limitMs) return null;
+  const checks = [...(pr.checks?.pending ?? []), ...(pr.checks?.missing ?? [])];
+  return { key: ciStuckKey(s.runId, pushed.sha), sha: pushed.sha, checks, waitedMs, limitMs };
+}
+
+/** The author has not yet been told that its head's CI hangs. */
+const ciStuckDue = (s: LoopSnapshot, loop: RunLoop): boolean => {
+  const stuck = ciStuck(s, loop);
+  return stuck !== null && !(stuck.key in s.claimed);
+};
+
+/** The line that points a run in ci or review at a message waiting for it, once per message. */
+export const messageLineKey = (runId: string, messageId: string): string =>
+  `message:${runId}:${messageId}`;
+export const MESSAGE_WAITING_TEXT =
+  "A Comms message about this ticket was waiting for you while you were off your seat. It is in your Comms inbox: read it and act on it.";
+
+/** A message waits for a run in ci or review that its seat may not be in a turn to read. */
+const messageDue = (s: LoopSnapshot, loop: RunLoop): boolean =>
+  (loop.phase === "ci" || loop.phase === "review") &&
+  s.ended === null &&
+  s.waitingMessage != null &&
+  !(messageLineKey(s.runId, s.waitingMessage) in s.claimed);
+
 const READY = "Ready" satisfies MoveColumn;
 const IN_PROGRESS = "In progress" satisfies MoveColumn;
 const IN_REVIEW = "In review" satisfies MoveColumn;
@@ -1582,6 +1681,13 @@ function desiredNotes(s: LoopSnapshot, loop: RunLoop): Map<string, DesiredNote> 
   }
   // an ended run keeps only its blocked note: the seat's rate limit belongs to its next run
   if (loop.hold?.ended) return notes;
+  const stuck = ciStuck(s, loop);
+  if (stuck !== null) {
+    notes.set(ciStuckNoteKey(runId, stuck.sha), {
+      noteKind: "flag",
+      text: ciStuckNoteText(ticket.ref, seat.call, stuck.sha, minutes(stuck.limitMs), stuck.checks),
+    });
+  }
   const rv = reviewView(s, loop);
   if (rv.R !== null) {
     if (loop.phase === "review" && s.ended === null && rv.P !== null) {
@@ -1728,6 +1834,8 @@ function asideDue(s: LoopSnapshot, loop: RunLoop): boolean {
     pr?.state === "open" &&
     pr.headSha === pushed.sha &&
     !fixDue(s, loop) &&
+    !ciStuckDue(s, loop) &&
+    !messageDue(s, loop) &&
     !owesReport({ ...s, loop })
   );
 }
@@ -1798,6 +1906,26 @@ function dueLine(s: LoopSnapshot, loop: RunLoop): LoopAction | null {
     free(loop.pendingLine.key)
   ) {
     return { kind: "send", key: loop.pendingLine.key, text: loop.pendingLine.text };
+  }
+
+  if (messageDue(s, loop) && s.waitingMessage != null) {
+    return {
+      kind: "send",
+      key: messageLineKey(runId, s.waitingMessage),
+      text: MESSAGE_WAITING_TEXT,
+    };
+  }
+
+  const stuck = ciStuck(s, loop);
+  if (stuck !== null && free(stuck.key)) {
+    return {
+      kind: "ci-stuck",
+      key: stuck.key,
+      sha: stuck.sha,
+      checks: stuck.checks,
+      waitedMin: minutes(stuck.waitedMs),
+      limitMin: minutes(stuck.limitMs),
+    };
   }
 
   const rv = reviewView(s, loop);
@@ -2107,7 +2235,10 @@ export function reconcile(input: LoopSnapshot): { loop: RunLoop; actions: LoopAc
           (loop.phase === "parked" && !isDecisionPark(loop.hold?.kind)) ||
           loop.phase === "working" ||
           !s.asideOk ||
-          fixDue(s, loop);
+          fixDue(s, loop) ||
+          // CI that hangs, or a message waiting, needs the seat: no CI result may ever come
+          ciStuckDue(s, loop) ||
+          messageDue(s, loop);
       }
     }
   }

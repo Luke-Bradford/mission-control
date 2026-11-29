@@ -38,12 +38,15 @@ import {
   CI_RELAY_RECOVER_MS,
   CI_RERUN_FAILED_EVENT_PREFIX,
   CI_RERUN_FAILED_TEXT,
+  COMMS_CAPCOM,
+  COMMS_CONTROLLER,
   COMMS_MC,
   CONTROLLER_CHECK_PARK,
   CONTROLLER_CHECK_USE_ROUTE,
   cardMark,
   carriedFrom,
   checkState,
+  ciStuckText,
   ciVerdict,
   cleanupBranchNoteKey,
   closedIssueText,
@@ -1179,6 +1182,28 @@ export function createEngine(deps: EngineDeps): Engine {
     bus.emit("agents");
   }
 
+  /**
+   * The oldest message a run waiting in ci or review has not read, which no live turn may take to it:
+   * to its seat or tagging it, about its ticket, and one that wakes a seat (labelled, or the
+   * operator's own); null when none waits.
+   */
+  function waitingMessage(run: Run): string | null {
+    if (run.ticket === null) return null;
+    const found = store
+      .commsInboxRun(run.agentId, run.id)
+      .find(
+        (m) =>
+          m.ticket === run.ticket &&
+          m.from !== run.agentId &&
+          (m.to === run.agentId || m.mentions.includes(run.agentId)) &&
+          ((m.label !== null && m.label !== "none") ||
+            m.from === COMMS_CAPCOM ||
+            m.from === COMMS_CONTROLLER) &&
+          !store.commsInboxRead(run.agentId, m.id),
+      );
+    return found?.id ?? null;
+  }
+
   function snapshot(
     run: Run,
     loop: RunLoop,
@@ -1312,6 +1337,9 @@ export function createEngine(deps: EngineDeps): Engine {
         pr?.ci === "pending" && verdict.pending.length + verdict.missing.length > 0
           ? store.ciCheckP90Ms(run.repoId)
           : {},
+      ciMedianMs: pr?.ci === "pending" ? store.ciRunMedianMs(run.repoId) : null,
+      waitingMessage:
+        !ended && (loop.phase === "ci" || loop.phase === "review") ? waitingMessage(run) : null,
       autoMerge:
         repo?.autonomy === "merge" && activeAway(store, at, config.operator.timezone) === null,
       hardRulesSet: mergeAllowed,
@@ -1843,6 +1871,12 @@ export function createEngine(deps: EngineDeps): Engine {
           cur.relayedSha = a.sha;
           excerpts.delete(a.key);
         }
+        return;
+      }
+      case "ci-stuck": {
+        // the seat gets the jobs still running and their steps; with none read, the check names
+        const steps = await publisher.ciRunningSteps(repo?.github ?? "", a.sha);
+        await send(run.id, a.key, ciStuckText(a.sha, a.waitedMin, a.limitMin, steps, a.checks));
         return;
       }
       case "adopt-head": {

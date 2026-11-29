@@ -341,6 +341,8 @@ const _toTokenCall = (r: Row): TokenCall => ({
 const CI_P90_PRS = 40;
 /** A job needs this many timed runs before its p90 stands in for the fixed limit. */
 const CI_P90_MIN_SAMPLES = 5;
+/** How many of a repo's latest merged PRs with passing, timed CI feed its median CI time. */
+const CI_MEDIAN_RUNS = 20;
 
 const CLOSED_ASKS_RECONCILED_SETTING = "comms.closed-asks-reconciled";
 
@@ -3049,6 +3051,32 @@ export class Store {
       out[name] = xs[Math.min(xs.length - 1, Math.ceil(xs.length * 0.9) - 1)] as number;
     }
     return out;
+  }
+
+  /**
+   * The median time (ms) of the repo's last CI_MEDIAN_RUNS passing CI runs: on each merged PR, from
+   * its first check run's start to its last one's end. Null when none kept check timings.
+   */
+  ciRunMedianMs(repoId: RepoId): number | null {
+    const rows = this.statement(
+      "SELECT checks FROM pull_requests WHERE repo_id = ? AND state = 'merged' ORDER BY merged_at DESC LIMIT ?",
+    ).all(repoId, CI_P90_PRS) as Row[];
+    const spans: number[] = [];
+    for (const r of rows) {
+      const runs = parseJson<PrCheck[]>(r.checks, []).filter((c) => c.kind === "check");
+      if (runs.length === 0 || runs.some((c) => c.state !== "passing")) continue;
+      if (runs.some((c) => c.startedAt === undefined || c.completedAt === undefined)) continue;
+      const start = Math.min(...runs.map((c) => c.startedAt as number));
+      const end = Math.max(...runs.map((c) => c.completedAt as number));
+      if (end > start) spans.push(end - start);
+      if (spans.length === CI_MEDIAN_RUNS) break;
+    }
+    if (spans.length === 0) return null;
+    spans.sort((a, b) => a - b);
+    const mid = Math.floor(spans.length / 2);
+    return spans.length % 2 === 1
+      ? (spans[mid] as number)
+      : ((spans[mid - 1] as number) + (spans[mid] as number)) / 2;
   }
 
   /** The newest PR of a branch, as its number and state: one narrow row. */

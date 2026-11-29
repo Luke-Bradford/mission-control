@@ -251,6 +251,57 @@ describe("Store", () => {
     expect(store.ciCheckP90Ms("other")).toEqual({});
   });
 
+  it("reads the median of a repo's passing CI runs, first start to last end", () => {
+    const min = 60_000;
+    const check = (name: string, from: number, to: number, over: object = {}) => ({
+      name,
+      kind: "check" as const,
+      state: "passing" as const,
+      conclusion: "SUCCESS",
+      attempt: 1,
+      url: null,
+      startedAt: from * min,
+      completedAt: to * min,
+      ...over,
+    });
+    const pr = (number: number, checks: ReturnType<typeof check>[]) => ({
+      repoId: "r",
+      number,
+      title: `PR ${number}`,
+      url: "u",
+      branch: `b${number}`,
+      ticket: null,
+      state: "merged" as const,
+      isDraft: false,
+      review: null,
+      ci: "passing" as const,
+      createdAt: 1,
+      updatedAt: 1,
+      mergedAt: number,
+      headSha: `sha${number}`,
+      mergeCommitSha: null,
+      mergeable: null,
+      author: "a",
+      assignees: [],
+      checks,
+      closingIssues: [],
+    });
+    expect(store.ciRunMedianMs("r")).toBeNull();
+    store.upsertPullRequests(
+      "r",
+      [
+        pr(1, [check("lint", 0, 10), check("test", 2, 20)]),
+        pr(2, [check("lint", 0, 30)]),
+        pr(3, [check("lint", 0, 40)]),
+        // a failed run, or one without timings, is not a normal run
+        pr(4, [check("lint", 0, 900, { state: "failing", conclusion: "FAILURE" })]),
+        pr(5, [check("lint", 0, 900, { startedAt: undefined })]),
+      ],
+      1,
+    );
+    expect(store.ciRunMedianMs("r")).toBe(30 * min);
+  });
+
   it("reads a branch's newest PR as a number and a state only", () => {
     const pr = (number: number, branch: string, state: "open" | "closed" | "merged") => ({
       repoId: "r",

@@ -53,6 +53,7 @@ import {
   NO_FAILED_RUN,
   READY_UNDO_FAILED,
   REVIEW_STATUS_FAILED,
+  runningStepsOf,
   runPrBody,
 } from "../src/engine/publish.ts";
 import { createGh, type GhRunner } from "../src/mcp/gh.ts";
@@ -4079,5 +4080,32 @@ describe("pushesFrom", () => {
     expect(await q.pushesFrom(run(), A, B, ["op"])).toBe(false);
     fail = false;
     expect(await q.pushesFrom(run(), A, B, ["op"])).toBe(true);
+  });
+});
+
+describe("runningStepsOf", () => {
+  it("names each running job and the step it is in", () => {
+    expect(
+      runningStepsOf({
+        jobs: [
+          {
+            name: "lint",
+            status: "in_progress",
+            steps: [
+              { name: "Install", status: "completed" },
+              { name: "Fast-tier pytest (#3613)", status: "in_progress" },
+            ],
+          },
+          { name: "e2e", status: "in_progress", steps: [] },
+          { name: "build", status: "completed", steps: [] },
+          { name: "deploy", status: "queued" },
+        ],
+      }),
+    ).toEqual([
+      { job: "lint", step: "Fast-tier pytest (#3613)" },
+      { job: "e2e", step: null },
+    ]);
+    expect(runningStepsOf(null)).toEqual([]);
+    expect(runningStepsOf({ jobs: "x" })).toEqual([]);
   });
 });
