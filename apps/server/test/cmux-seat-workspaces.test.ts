@@ -174,4 +174,24 @@ describe("durable cmux seat workspaces", () => {
     expect(fake.state().statuses?.[replacement as string]?.["mc-seat"]).toBe("Idle · mc#2278");
     store.close();
   });
+
+  it("keeps a live seat's Running status through reconciliation", async () => {
+    dir = mkdtempSync(join(tmpdir(), "mc-cmux-seat-group-"));
+    const store = new Store(join(dir, "mc.sqlite"));
+    const fake = fakeCmux(dir, {
+      workspaces: [{ id: "seat", ref: "workspace:1", name: "guido-1 · mission-control" }],
+      statuses: { seat: { "mc-seat": "Running · mc#2278" } },
+    });
+    store.setSetting("cmux.seat-workspaces", JSON.stringify({ "guido-1": "seat" }));
+    store.setSetting(cmuxSeatWorkspaceKey("guido-1"), "seat");
+    store.setSetting("cmux.seat-ticket:guido-1", "mc#2278");
+    await reconcileCmuxSeatWorkspaces({
+      cmux: fake.cmux,
+      store,
+      seats: [{ id: "guido-1", repo: "mission-control", cwd: dir }],
+      hubUrl: "http://hub.test",
+    });
+    expect(fake.state().statuses?.seat?.["mc-seat"]).toBe("Running · mc#2278");
+    store.close();
+  });
 });
