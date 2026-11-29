@@ -181,8 +181,14 @@ it("notifies direct recipients, mentions and reply authors once each", async () 
     label: "handoff",
   });
 
-  expect(notify).toHaveBeenNthCalledWith(1, "other", "@other please look", "seat");
-  expect(notify).toHaveBeenNthCalledWith(2, "seat", "@seat acknowledged", "other");
+  expect(notify).toHaveBeenNthCalledWith(1, "other", "@other please look", "seat", original.id);
+  expect(notify).toHaveBeenNthCalledWith(
+    2,
+    "seat",
+    "@seat acknowledged",
+    "other",
+    expect.stringMatching(/^comms:\d+$/),
+  );
   expect(notify).toHaveBeenCalledTimes(2);
 });
 
@@ -207,7 +213,7 @@ it("wakes for labelled CAPCOM direct Comms but not FYI, channel posts or reactio
   reactComms(store, "seat", direct.id, "seen", undefined, 12);
 
   expect(notify).toHaveBeenCalledTimes(1);
-  expect(notify).toHaveBeenCalledWith("seat", "direct", "CAPCOM");
+  expect(notify).toHaveBeenCalledWith("seat", "direct", "CAPCOM", direct.id);
 });
 
 it.each(["seat", "other"])(

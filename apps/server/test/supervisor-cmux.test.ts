@@ -726,11 +726,17 @@ describe("a message to a cmux seat (#2342)", () => {
     return m.id;
   };
   const deliveredAt = (id: string) => store.commsMessage(id)?.deliveredAt ?? null;
+  /** The seat's turn runs, then ends: it is idle at its prompt. */
+  const turnEnds = async () => {
+    lifecycle("running");
+    await until(() => expect(seatState("guido-1")).toBe("running"));
+    lifecycle("idle");
+    await until(() => expect(seatState("guido-1")).toBe("idle"));
+  };
 
   it("is delivered only once the seat's prompt has taken it", async () => {
     const { sup } = await started({ messageTypedWaitMs: 300 });
-    lifecycle("idle");
-    await until(() => expect(seatState("guido-1")).toBe("idle"));
+    await turnEnds();
     // the prompt will not take input (a dialog or a draft): nothing is typed
     patch((s) => {
       s.busy = true;
@@ -755,8 +761,7 @@ describe("a message to a cmux seat (#2342)", () => {
 
   it("is delivered at once when the prompt takes it", async () => {
     const { sup } = await started();
-    lifecycle("idle");
-    await until(() => expect(seatState("guido-1")).toBe("idle"));
+    await turnEnds();
     const id = stored("Carry on.");
     expect(
       await sup.message("guido-1", "Carry on.", {
@@ -770,13 +775,11 @@ describe("a message to a cmux seat (#2342)", () => {
 
   it("with a run set aside on the seat, reaches the seat's current run", async () => {
     const { sup, runId: asideRun } = await started();
-    lifecycle("idle");
-    await until(() => expect(seatState("guido-1")).toBe("idle"));
+    await turnEnds();
     expect(await sup.setAside(asideRun)).not.toBeNull();
     const { runId: current } = await sup.startRun("guido-1", 43);
     await until(() => expect(cmuxState().sent).toHaveLength(2));
-    lifecycle("idle");
-    await until(() => expect(seatState("guido-1")).toBe("idle"));
+    await turnEnds();
     expect(store.run(asideRun)?.endedAt).toBeNull();
     const id = stored("Your workspace was full.");
     expect(

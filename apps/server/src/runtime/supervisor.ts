@@ -6300,12 +6300,6 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       if (moving) await moving;
       const l = liveOrRefuse(need(seatId));
       const checkBinding = () => {
-        // the line goes only to the run that holds the seat's workspace, never a run set aside
-        if (store.seatSession(seatId)?.runId !== l.run.id)
-          throw new SupervisorError(
-            409,
-            `${call(l.info)}'s session is not the run on its seat; the message stays stored.`,
-          );
         if (
           opts.expectedRunId !== undefined &&
           (l.run.id !== opts.expectedRunId ||
@@ -6315,6 +6309,12 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
           throw new SupervisorError(
             409,
             "The intended run changed or ended before message delivery.",
+          );
+        // the line goes only to the run that holds the seat's workspace, never a run set aside
+        if (store.seatSession(seatId)?.runId !== l.run.id)
+          throw new SupervisorError(
+            409,
+            `${call(l.info)}'s session is not the run on its seat; the message stays stored.`,
           );
         opts.beforeWrite?.();
       };
