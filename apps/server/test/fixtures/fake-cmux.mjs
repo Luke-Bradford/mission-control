@@ -70,18 +70,24 @@ const save = (s) => {
   writeFileSync(tmp, JSON.stringify(s));
   renameSync(tmp, stateAt);
 };
-// two `new-workspace` calls at once each make their own workspace and ref, as in real cmux: one at
-// a time through a lock file (given up after 5 s, so a crashed call never stops the rest)
+// Real cmux is one server, so no change is lost to another. Here each call is a process that reads
+// the whole file and writes it back: every call that changes something (and a test's own patch,
+// fake-cmux-lock.ts) holds a lock file from its read to its write, given up after 5 s so a crashed
+// call never stops the rest. Without it a `send` racing `close-workspace` wrote back the closed
+// workspace, and the close waited 15 s for it to go (#2302). Two `new-workspace` calls at once
+// likewise each make their own workspace and ref.
 let at = 0;
 while (args[at]?.startsWith("--")) at += args[at] === "--json" ? 1 : 2;
-if (args[at] === "new-workspace") {
+if (!READ_ONLY.has(args[at]) && !READ_ONLY.has(`${args[at]} ${args[at + 1]}`)) {
   const lock = `${stateAt}.lock`;
   for (const t0 = Date.now(); Date.now() - t0 < 5000; ) {
     try {
       closeSync(openSync(lock, "wx"));
       process.on("exit", () => rmSync(lock, { force: true }));
       break;
-    } catch {
+    } catch (e) {
+      // only a held lock is waited for: a folder the test has removed fails the read below at once
+      if (e.code !== "EEXIST") break;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
     }
   }

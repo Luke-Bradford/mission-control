@@ -9,7 +9,6 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -23,6 +22,7 @@ import {
   cmuxWorkspaceKey,
 } from "../src/runtime/cmux-session.ts";
 import { crewKeeperDir } from "../src/store/crew-paths.ts";
+import { patchCmuxState } from "./fake-cmux-lock.ts";
 import { blockedHere, skipTestsIf } from "./sandbox-gaps.ts";
 import {
   BRANCH,
@@ -61,13 +61,7 @@ const fakeCmux = (over: Record<string, unknown> = {}) =>
     JSON.stringify({ autoClaude: true, transcriptDir: dir, claudePid: process.pid, ...over }),
   );
 const cmuxState = (): FakeCmux => JSON.parse(readFileSync(stateFile(), "utf8"));
-const patch = (fn: (s: FakeCmux) => void) => {
-  const s = cmuxState();
-  fn(s);
-  // whole, then renamed: the fake never reads it half written
-  writeFileSync(`${stateFile()}.t`, JSON.stringify(s));
-  renameSync(`${stateFile()}.t`, stateFile());
-};
+const patch = (fn: (s: FakeCmux) => void) => patchCmuxState(stateFile(), fn);
 const lifecycle = (l: string) =>
   patch((s) => {
     for (const r of s.sessions) r.lifecycle = l;
@@ -507,7 +501,8 @@ describe("a Claude run in cmux", () => {
         (c) =>
           c.includes("close-workspace") && c.includes("--force") && c.includes(workspace ?? ""),
       );
-    await until(() => expect(forcedCloses().length).toBeGreaterThanOrEqual(2));    expect(store.getSetting(cmuxWorkspaceKey(runId))).not.toBeNull();
+    await until(() => expect(forcedCloses().length).toBeGreaterThanOrEqual(2));
+    expect(store.getSetting(cmuxWorkspaceKey(runId))).not.toBeNull();
   });
 
   it("a workspace cmux will not close after Claude exits keeps the seat's next start until it closes", async () => {

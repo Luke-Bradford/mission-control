@@ -5,7 +5,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  renameSync,
   rmSync,
   statSync,
   utimesSync,
@@ -53,6 +52,7 @@ import {
   withKeeperFallback,
 } from "../src/runtime/cmux-session.ts";
 import type { CrewSession } from "../src/runtime/session.ts";
+import { patchCmuxState } from "./fake-cmux-lock.ts";
 
 const FAKE = fileURLToPath(new URL("./fixtures/fake-cmux.mjs", import.meta.url));
 
@@ -77,13 +77,7 @@ interface FakeState {
   [k: string]: unknown;
 }
 const state = (): FakeState => JSON.parse(readFileSync(stateFile, "utf8"));
-const patch = (fn: (s: FakeState) => void) => {
-  const s = state();
-  fn(s);
-  // whole, then renamed: the fake never reads it half written
-  writeFileSync(`${stateFile}.t`, JSON.stringify(s));
-  renameSync(`${stateFile}.t`, stateFile);
-};
+const patch = (fn: (s: FakeState) => void) => patchCmuxState(stateFile, fn);
 // generous: a loaded CI runner takes far longer to spawn each fake cmux call (the test timeout is 15 s)
 const wait = async (cond: () => boolean, ms = 12_000) => {
   for (const t0 = Date.now(); !cond(); ) {
