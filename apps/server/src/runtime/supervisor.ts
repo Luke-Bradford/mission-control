@@ -381,7 +381,7 @@ const RESUME_MODE_CHANGED = "could not resume: the seat's mode changed";
  * nothing until its first user line, so an early exit is the only early sign.
  */
 export const RESUME_WINDOW_MS = 5000;
-/** A Claude that exits this soon after its run's report and push has finished, not crashed. */
+/** A Claude that exits this soon after both its run's report and push has finished, not crashed. */
 export const REPORTED_EXIT_WINDOW_MS = 10 * 60_000;
 /** A run's token and MCP files, and the temp names they are written under, in `{DB dir}/crew/`. */
 const RUN_SECRET_FILE = /\.(token|mcp\.json)(\.tmp-[0-9a-f-]+)?$/;
@@ -1002,8 +1002,8 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
           log,
         });
   /**
-   * Stops every live Claude cmux lists in a seat's own workspace; true once none runs there. One
-   * cmux cannot list is let pass: the run's own saved pid has been stopped already.
+   * Stops every live Claude cmux lists in a seat's own workspace; true once none runs there. False
+   * when cmux cannot list them: the start waits rather than type into a Claude it cannot see.
    */
   async function seatShellFree(workspace: string): Promise<boolean> {
     let pids: number[];
@@ -1012,8 +1012,9 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         .filter((a) => a.workspaceId === workspace && a.pid !== null && pidAlive(a.pid))
         .map((a) => a.pid as number);
     } catch (e) {
+      // nothing proves the shell free: a Claude no saved pid names may still run there
       log(`cmux would not say what runs in the seat workspace ${workspace}: ${errText(e)}`);
-      return true;
+      return false;
     }
     for (const pid of new Set(pids)) {
       if (pid === process.pid) continue;
@@ -1546,12 +1547,15 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       .catch((error) => log(`${seatId}: could not write cmux seat status: ${errText(error)}`));
   }
 
-  /** Whether the run reported its evidence and was pushed, the later of the two only just now. */
+  /**
+   * Whether the run's last report and its push are one recent pair: both only just now. A push long
+   * after its report (more work, unreported), or a report long after an old push, is no such pair.
+   */
   function reportedAndPushed(runId: string): boolean {
     const reported = store.evidenceNotes(runId).at(-1)?.at;
     const pushed = store.runPush(runId)?.at;
     if (reported === undefined || pushed === undefined) return false;
-    return now() - Math.max(reported, pushed) <= REPORTED_EXIT_WINDOW_MS;
+    return now() - Math.min(reported, pushed) <= REPORTED_EXIT_WINDOW_MS;
   }
 
   function onExit(

@@ -195,12 +195,12 @@ workspace's shell.
 - **Ending a run** stops its Claude: the hub presses Escape and types `/exit`, then sends SIGTERM
   and SIGKILL if Claude has not quit after 5 seconds. The workspace stays open with its shell free.
 - **Before a launch** the hub stops any Claude still running in the seat's workspace: the run's own
-  saved one, and any live one cmux lists there. If one will not stop, the start is refused
-  ("a Claude still runs in the seat's workspace and would not stop"). A launch is never typed into
-  a running Claude.
+  saved one, and any live one cmux lists there. If one will not stop, or `cmux sessions` cannot
+  say what runs there, the start is refused ("a Claude still runs in the seat's workspace and
+  would not stop"). A launch is never typed into a running Claude.
 - **After a hub restart** a run whose Claude is still alive in the seat's workspace is taken over,
   even while `cmux sessions` fails. Nothing is launched and the run keeps its MCP token, so its mc
   tools keep working.
 - **When a seat's Claude exits on its own**, the hub log has `Claude exited in the seat's workspace`
-  with the last lines of its screen. A Claude that exits within 10 minutes of its run's report and
-  push ends the run `ok`, and the seat goes idle.
+  with the last lines of its screen. A Claude that exits when both its run's last report and its
+  push are under 10 minutes old ends the run `ok`, and the seat goes idle.

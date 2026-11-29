@@ -17,6 +17,7 @@ import { describe, expect, it, vi } from "vitest";
 import { agentViews } from "../src/hud/hud.ts";
 import { cmuxSeatWorkspaceKey } from "../src/runtime/cmux-seat-workspaces.ts";
 import { cmuxKeeperKey, cmuxSourceKey, cmuxWorkspaceKey } from "../src/runtime/cmux-session.ts";
+import { REPORTED_EXIT_WINDOW_MS, SEAT_WORKSPACE_BUSY } from "../src/runtime/supervisor.ts";
 import { crewKeeperDir, crewTokenPath } from "../src/store/crew-paths.ts";
 import { patchCmuxState } from "./fake-cmux-lock.ts";
 import { blockedHere, skipTestsIf } from "./sandbox-gaps.ts";
@@ -664,6 +665,63 @@ describe("a Claude run in cmux", () => {
     // the Claude kept its MCP token: its mc tools still answer
     expect(readFileSync(crewTokenPath(dbPath, first.runId), "utf8")).toBe(token);
   }, 20_000);
+
+  it("a start refuses to launch while cmux cannot say what runs in the seat's workspace", async () => {
+    const orphan = spawn("sleep", ["60"], { stdio: "ignore" });
+    try {
+      const { sup, runId } = await started();
+      await sup.endRun("guido-1");
+      expect(store.run(runId)?.endedAt).not.toBeNull();
+      // a Claude no saved pid names still runs there, and cmux cannot list sessions for now
+      patch((s) => {
+        s.sessions = [
+          {
+            session_id: "orphan",
+            lifecycle: "idle",
+            pid: orphan.pid as number,
+            workspace_id: seatWs(),
+          },
+        ];
+        s.sessionsFailUntil = Date.now() + 60_000;
+      });
+      await expect(sup.startRun("guido-1", 42)).rejects.toMatchObject({
+        status: 409,
+        message: SEAT_WORKSPACE_BUSY,
+      });
+      expect(launches()).toHaveLength(1);
+      expect(gone(orphan.pid as number)).toBe(false);
+    } finally {
+      orphan.kill("SIGKILL");
+    }
+  });
+
+  /** A run whose Claude is killed after the given report and push times: how it ends. */
+  async function exitAfter(reportedAgoMs: number, pushedAgoMs: number) {
+    const claude = spawn("sleep", ["60"], { stdio: "ignore" });
+    fakeCmux({ claudePid: claude.pid });
+    const { sup } = make({ cmuxState: stateFile() });
+    sup.start();
+    const { runId } = await sup.startRun("guido-1", 42);
+    await untilStarted(() => expect(briefs()).toHaveLength(1));
+    const t = Date.now();
+    store.addEvidence(runId, "done", t - reportedAgoMs, {
+      tests: [],
+      testsAdded: [],
+      doneWhen: [],
+    });
+    store.setRunPush({ runId, sha: "a".repeat(40), at: t - pushedAgoMs });
+    claude.kill("SIGKILL");
+    await until(() => expect(store.run(runId)?.endedAt).not.toBeNull());
+    return store.run(runId)?.status;
+  }
+
+  it("a Claude that exits long after its report, though just after a push, ends its run failed", async () => {
+    expect(await exitAfter(REPORTED_EXIT_WINDOW_MS + 60_000, 0)).toBe("failed");
+  });
+
+  it("a Claude that exits just after a report on an old push ends its run failed", async () => {
+    expect(await exitAfter(0, REPORTED_EXIT_WINDOW_MS + 60_000)).toBe("failed");
+  });
 
   it("a Claude that exits just after its report and push ends its run ok, not failed", async () => {
     const claude = spawn("sleep", ["60"], { stdio: "ignore" });
