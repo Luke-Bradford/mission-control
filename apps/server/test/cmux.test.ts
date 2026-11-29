@@ -1,8 +1,9 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  createCmux,
   parseAgents,
   parseCmuxEvent,
   parseInbox,
@@ -209,5 +210,24 @@ describe("terminal panes", () => {
   it("fails when cmux names no surface for a new pane", async () => {
     const f = fakeCmux(dir, { paneSays: "OK" });
     await expect(f.cmux.newPane("ws-1", dir, "true")).rejects.toThrow(/named no surface/);
+  });
+});
+
+describe("linking a pull request", () => {
+  it("runs cmux pr and cmux pr clear from the workspace's checkout (#2343)", async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "mc-cmux-pr-")));
+    const out = join(dir, "calls");
+    try {
+      // `cmux pr` takes the repository from its working directory: the fake records it
+      const cmux = createCmux(["/bin/sh", "-c", `echo "$(pwd) $*" >> "${out}"`, "cmux"]);
+      await cmux.linkPr("ws", "https://example.test/pull/1", dir);
+      await cmux.clearPr("ws", dir);
+      expect(readFileSync(out, "utf8").trim().split("\n")).toEqual([
+        `${dir} pr https://example.test/pull/1 --workspace ws`,
+        `${dir} pr clear --workspace ws`,
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
