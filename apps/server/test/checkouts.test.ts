@@ -1735,6 +1735,21 @@ exec "${realGit}" "$@"
     });
   });
 
+  it("picks the next stage when the engine merged the open PR's branch in this same pass", async () => {
+    const merged = `${BRANCH}-stage-2`;
+    git(clone, "branch", merged);
+    git(clone, "push", "-q", "origin", merged);
+
+    // the PR cache still says open: the poll after the merge has not run yet
+    expect(
+      await prepareCheckout({
+        ...input(),
+        mergedPullRequestBranches: [merged],
+        openPullRequestBranches: [merged],
+      }),
+    ).toMatchObject({ branch: `${BRANCH}-stage-3`, created: true });
+  });
+
   it("reuses an open PR branch over an ended local ticket branch", async () => {
     const open = "feature/42-stage-2";
     git(clone, "branch", BRANCH);

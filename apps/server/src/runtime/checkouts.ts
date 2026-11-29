@@ -1290,7 +1290,8 @@ async function ticketBranch(
       .filter((branch) => pattern.test(branch)),
   );
   const merged = new Set(mergedPullRequestBranches);
-  const open = new Set(openPullRequestBranches);
+  // a merged branch is never live work, though the PR cache may not show the merge yet
+  const open = new Set(openPullRequestBranches.filter((branch) => !merged.has(branch)));
   // The merged-PR history lags: a branch whose tip is already in origin's default branch is merged.
   if (baseSha !== undefined) {
     let line: Promise<Set<string>> | undefined;
@@ -1347,10 +1348,18 @@ async function ticketBranch(
 }
 
 function freshTicketBranch(issue: number, title: string, branches: ReadonlySet<string>): string {
-  const base = branchFor(issue, title);
+  return firstFreeStage(branchFor(issue, title), branches);
+}
+
+/** The first `-stage-N` of `branch`'s base name (its own stage suffix dropped) not in `taken`. */
+export function nextStageBranch(branch: string, taken: ReadonlySet<string>): string {
+  return firstFreeStage(branch.replace(/-stage-\d+$/, ""), taken);
+}
+
+function firstFreeStage(base: string, taken: ReadonlySet<string>): string {
   for (let stage = 2; ; stage += 1) {
     const branch = `${base}-stage-${stage}`;
-    if (!branches.has(branch)) return branch;
+    if (!taken.has(branch)) return branch;
   }
 }
 

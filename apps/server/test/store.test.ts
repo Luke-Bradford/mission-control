@@ -2928,6 +2928,15 @@ describe("Store", () => {
       expect(store.mergedPullRequestBranches("other")).toEqual([]);
     });
 
+    it("counts a branch the engine merged before the PR cache shows it", () => {
+      store.upsertRun(run({ id: "merged", repoId: "r1", branch: "feature/44-x-stage-2" }));
+      store.setRunLoop("merged", { ...NEW_LOOP, merging: { sha: "s", done: ["ready", "merge"] } });
+      store.upsertRun(run({ id: "ready", repoId: "r1", branch: "feature/45-y" }));
+      store.setRunLoop("ready", { ...NEW_LOOP, merging: { sha: "s", done: ["ready"] } });
+      expect(store.mergedPullRequestBranches("r1")).toEqual(["feature/44-x-stage-2"]);
+      expect(store.mergedPullRequestBranches("other")).toEqual([]);
+    });
+
     it("is not a change when only the read time moves", () => {
       store.upsertPullRequests("r1", [pr(1)], 100);
       expect(store.upsertPullRequests("r1", [pr(1)], 200)).toBe(false);

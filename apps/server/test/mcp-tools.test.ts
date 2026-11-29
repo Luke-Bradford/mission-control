@@ -2978,8 +2978,14 @@ describe("push and draft_pr", () => {
       }
     });
 
-    it("refuses a push when the run has no PR yet but the branch's last PR merged", async () => {
-      await commitOk("apps/a.ts", "a2\n");
+    it("moves a run with no PR yet off a branch whose last PR merged, to the next stage, and pushes", async () => {
+      // the earlier slice's commit, pushed and merged
+      const merged = await commitOk("apps/a.ts", "a2\n");
+      git(clone, "push", "-q", "origin", `${merged}:refs/heads/${BRANCH}`);
+      git(clone, "push", "-q", "origin", `${merged}:refs/heads/main`);
+      git(clone, "fetch", "-q", "origin");
+      const sha = await commitOk("apps/b.ts", "b\n");
+      write("apps/c.ts", "uncommitted\n");
       store.setRunLoop(RUN, { ...NEW_LOOP, prNumber: null });
       store.upsertPullRequests(
         "mc",
@@ -2987,7 +2993,7 @@ describe("push and draft_pr", () => {
           {
             repoId: "mc",
             number: 727,
-            headSha: "a",
+            headSha: merged,
             title: "x",
             url: "https://github.com/o/mc/pull/727",
             branch: BRANCH,
@@ -3004,8 +3010,15 @@ describe("push and draft_pr", () => {
         ],
         NOW,
       );
-      expect(await push()).toEqual({ text: pushPrDoneText(BRANCH, 727, "merged"), isError: true });
-      expect(remoteTip()).toBeNull();
+      const next = `${BRANCH}-stage-2`;
+      expect(await push()).toEqual({ text: `Pushed ${sha.slice(0, 7)} to ${next}.` });
+      expect(remoteTip(next)).toBe(sha);
+      expect(remoteTip()).toBe(merged);
+      expect(store.run(RUN)?.branch).toBe(next);
+      expect(store.branchCommits("mc", next).has(sha)).toBe(true);
+      // the seat's worktree follows, its uncommitted work kept
+      expect(git(wt, "symbolic-ref", "HEAD").trim()).toBe(`refs/heads/${next}`);
+      expect(readFileSync(join(wt, "apps", "c.ts"), "utf8")).toBe("uncommitted\n");
     });
 
     it("pushes while the run's PR is open, and refuses when gh cannot say", async () => {
