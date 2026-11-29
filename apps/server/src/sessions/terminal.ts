@@ -278,12 +278,20 @@ export interface SeatTerminal {
 }
 
 /** The pane keeps the operator's toolchain, but never the hub or provider credentials. */
-export function terminalPaneShell(profileFile?: string, command?: string): string {
+export function terminalPaneCommand(profileFile: string, command?: string): string {
   const login = `unset GH_TOKEN GITHUB_TOKEN ANTHROPIC_API_KEY; for name in \${(k)parameters}; do [[ $name == MC_* ]] && unset "$name"; done; exec "\${SHELL:-/bin/zsh}" -l${command === undefined ? "" : ` -c ${shellQuote(command)}`}`;
   const shell = `/bin/zsh -fc ${shellQuote(login)}`;
-  if (profileFile === undefined) return `exec ${shell}`;
-  if (!existsSync(SANDBOX_EXEC)) throw new Error("Seat terminal requires macOS sandbox-exec.");
   return `${shellQuote(SANDBOX_EXEC)} -f ${shellQuote(profileFile)} ${shell}`;
+}
+
+/** The pane keeps the operator's toolchain, but never the hub or provider credentials. */
+export function terminalPaneShell(profileFile?: string, command?: string): string {
+  if (profileFile === undefined) {
+    const login = `unset GH_TOKEN GITHUB_TOKEN ANTHROPIC_API_KEY; for name in \${(k)parameters}; do [[ $name == MC_* ]] && unset "$name"; done; exec "\${SHELL:-/bin/zsh}" -l${command === undefined ? "" : ` -c ${shellQuote(command)}`}`;
+    return `exec /bin/zsh -fc ${shellQuote(login)}`;
+  }
+  if (!existsSync(SANDBOX_EXEC)) throw new Error("Seat terminal requires macOS sandbox-exec.");
+  return terminalPaneCommand(profileFile, command);
 }
 
 const tail = (text: string) =>

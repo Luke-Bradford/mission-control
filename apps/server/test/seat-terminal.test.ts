@@ -19,6 +19,7 @@ import {
   createSeatTerminal,
   type TerminalRun,
   terminalCommandDecision,
+  terminalPaneCommand,
   terminalPaneShell,
   terminalSandboxProfile,
   terminalScratchDir,
@@ -454,7 +455,14 @@ describe("seat terminal", () => {
     expect(cmux.closePane).not.toHaveBeenCalled();
   });
 
-  it.skipIf(!existsSync("/usr/bin/sandbox-exec"))(
+  it("builds a profile-file pane command without an exec program", () => {
+    expect(terminalPaneCommand("/tmp/terminal.sb", "bash /tmp/runner.sh")).toMatch(
+      /^'\/usr\/bin\/sandbox-exec' -f '\/tmp\/terminal\.sb' \/bin\/zsh -fc /,
+    );
+    expect(terminalPaneCommand("/tmp/terminal.sb")).not.toMatch(/-f\s+[^ ]+\s+exec\s/);
+  });
+
+  it.skipIf(process.platform !== "darwin")(
     "starts a sandboxed pane from a profile file",
     async () => {
       const cmux = paneCmux();
