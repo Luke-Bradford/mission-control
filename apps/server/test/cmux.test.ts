@@ -131,10 +131,9 @@ describe("cmux parsers", () => {
   });
 
   it("reads panes from cmux", () => {
-    expect(parsePanes(JSON.stringify({ panes: [{ id: "pane:1" }, { pane_id: "pane:2" }] }))).toEqual([
-      "pane:1",
-      "pane:2",
-    ]);
+    expect(
+      parsePanes(JSON.stringify({ panes: [{ id: "pane:1" }, { pane_id: "pane:2" }] })),
+    ).toEqual(["pane:1", "pane:2"]);
   });
 });
 

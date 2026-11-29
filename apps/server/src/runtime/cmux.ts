@@ -571,7 +571,9 @@ export function createCmux(
       if (tab.code !== 0) throw failed("new-surface", tab);
       const surface = madeSurface(tab.stdout);
       if (surface === null)
-        throw new CmuxError(`cmux new-surface named no surface: ${tab.stdout.trim().slice(0, 300)}`);
+        throw new CmuxError(
+          `cmux new-surface named no surface: ${tab.stdout.trim().slice(0, 300)}`,
+        );
       return surface;
     },
     async closePane(ws, surface) {
