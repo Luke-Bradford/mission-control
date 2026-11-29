@@ -7,6 +7,7 @@ import {
   parseAgents,
   parseCmuxEvent,
   parseInbox,
+  parsePanes,
   parseStatuses,
   parseWindows,
   parseWorkspaces,
@@ -128,6 +129,13 @@ describe("cmux parsers", () => {
     expect(parseWindows(JSON.stringify([{ uuid: "w3" }]))).toEqual(["w3"]);
     expect(parseWindows("not json")).toEqual([]);
   });
+
+  it("reads panes from cmux", () => {
+    expect(parsePanes(JSON.stringify({ panes: [{ id: "pane:1" }, { pane_id: "pane:2" }] }))).toEqual([
+      "pane:1",
+      "pane:2",
+    ]);
+  });
 });
 
 describe("closing a workspace", () => {
@@ -210,6 +218,28 @@ describe("terminal panes", () => {
   it("fails when cmux names no surface for a new pane", async () => {
     const f = fakeCmux(dir, { paneSays: "OK" });
     await expect(f.cmux.newPane("ws-1", dir, "true")).rejects.toThrow(/named no surface/);
+  });
+
+  it("opens a terminal tab when the workspace has no split space", async () => {
+    const f = fakeCmux(dir, { noSpace: true, paneIds: ["pane:4"] });
+    await expect(f.cmux.newPane("ws-1", dir, "pnpm dev")).resolves.toBe("surface:10");
+    const calls = f.log().map((argv) => argv.slice(argv.indexOf(commandOf(argv))));
+    expect(calls).toContainEqual(["list-panes", "--workspace", "ws-1"]);
+    expect(calls).toContainEqual([
+      "new-surface",
+      "--type",
+      "terminal",
+      "--pane",
+      "pane:4",
+      "--workspace",
+      "ws-1",
+      "--working-directory",
+      dir,
+      "--focus",
+      "false",
+      "--command",
+      "pnpm dev",
+    ]);
   });
 
   it("reports an exited shell as an unusable terminal pane", async () => {

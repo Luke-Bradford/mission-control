@@ -278,12 +278,12 @@ export interface SeatTerminal {
 }
 
 /** The pane keeps the operator's toolchain, but never the hub or provider credentials. */
-export function terminalPaneShell(profile?: string, command?: string): string {
+export function terminalPaneShell(profileFile?: string, command?: string): string {
   const login = `unset GH_TOKEN GITHUB_TOKEN ANTHROPIC_API_KEY; for name in \${(k)parameters}; do [[ $name == MC_* ]] && unset "$name"; done; exec "\${SHELL:-/bin/zsh}" -l${command === undefined ? "" : ` -c ${shellQuote(command)}`}`;
-  const shell = `exec /bin/zsh -fc ${shellQuote(login)}`;
-  if (profile === undefined) return shell;
+  const shell = `/bin/zsh -fc ${shellQuote(login)}`;
+  if (profileFile === undefined) return `exec ${shell}`;
   if (!existsSync(SANDBOX_EXEC)) throw new Error("Seat terminal requires macOS sandbox-exec.");
-  return `exec ${shellQuote(SANDBOX_EXEC)} -p ${shellQuote(profile)} ${shell}`;
+  return `${shellQuote(SANDBOX_EXEC)} -f ${shellQuote(profileFile)} ${shell}`;
 }
 
 const tail = (text: string) =>
@@ -321,7 +321,7 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
   /** The command each seat has running, until it ends or its run is torn down. */
   const busy = new Map<string, { command: string; cancel: () => Promise<void> }>();
 
-  const paneOf = async (seatId: string, worktree: string, fresh: boolean) => {
+  const paneOf = async (seatId: string, worktree: string, fresh: boolean, profileFile?: string) => {
     const kept = panes.get(seatId);
     if (kept !== undefined && !fresh && kept.worktree === worktree) {
       if (await deps.cmux.paneAlive(kept.workspace, kept.surface)) return kept.surface;
@@ -332,19 +332,19 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
     const surface = await deps.cmux.newPane(
       workspace,
       worktree,
-      terminalPaneShell(deps.sandboxProfile?.(worktree)),
+      terminalPaneShell(profileFile),
     );
     panes.set(seatId, { surface, worktree, workspace });
     return surface;
   };
 
-  const type = async (seatId: string, worktree: string, text: string) => {
+  const type = async (seatId: string, worktree: string, text: string, profileFile?: string) => {
     try {
-      await deps.cmux.sendPane(await paneOf(seatId, worktree, false), text);
+      await deps.cmux.sendPane(await paneOf(seatId, worktree, false, profileFile), text);
     } catch (error) {
       if (error instanceof Error && /No live cmux workspace/.test(error.message)) throw error;
       // the operator closed the pane: open a fresh one and type once more
-      await deps.cmux.sendPane(await paneOf(seatId, worktree, true), text);
+      await deps.cmux.sendPane(await paneOf(seatId, worktree, true, profileFile), text);
     }
   };
 
@@ -391,6 +391,7 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
       const files = {
         command: `${base}.command.sh`,
         runner: `${base}.sh`,
+        profile: `${base}.sb`,
         out: `${base}.out`,
         exit: `${base}.exit`,
       };
@@ -413,6 +414,8 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
       try {
         await mkdir(deps.dir, { recursive: true, mode: 0o700 });
         await chmod(deps.dir, 0o700);
+        if (deps.sandboxProfile !== undefined)
+          await writeFile(files.profile, deps.sandboxProfile(worktree), { mode: 0o600 });
         await writeFile(files.command, `cd ${shellQuote(worktree)} || exit 1\n${command}\n`);
         // bash, whatever the pane's shell: PIPESTATUS keeps the command's own exit code past tee
         await writeFile(
@@ -426,7 +429,12 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
         );
         await deps.checks?.begin(key, command, [], { timeoutMs: CHECK_BASH_TIMEOUT_MS });
         checkBegun = true;
-        await type(seatId, worktree, `bash ${shellQuote(files.runner)}`);
+        await type(
+          seatId,
+          worktree,
+          `bash ${shellQuote(files.runner)}`,
+          deps.sandboxProfile === undefined ? undefined : files.profile,
+        );
         const startedAt = Date.now();
         while (
           !existsSync(files.out) &&

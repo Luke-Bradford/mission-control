@@ -60,6 +60,7 @@ const READ_ONLY = new Set([
   "ping",
   "list-status",
   "list-windows",
+  "list-panes",
   "agent inbox",
 ]);
 // written whole and renamed into place: a test reading the file never meets it half written
@@ -303,9 +304,18 @@ switch (cmd) {
     break;
   }
   case "new-pane":
+    if (state.noSpace) fail("no_space");
     state.panes ??= [];
     state.panes.push({ ws: flag("--workspace"), type: flag("--type"), url: flag("--url") });
     ok(state.paneSays ?? "OK surface:9");
+    break;
+  case "list-panes":
+    ok(JSON.stringify({ panes: (state.paneIds ?? ["pane:1"]).map((id) => ({ id })) }));
+    break;
+  case "new-surface":
+    state.panes ??= [];
+    state.panes.push({ ws: flag("--workspace"), type: flag("--type"), pane: flag("--pane") });
+    ok(state.surfaceSays ?? "OK surface:10");
     break;
   case "close-surface":
     // cmux 0.65 refuses an explicit surface with no workspace or window

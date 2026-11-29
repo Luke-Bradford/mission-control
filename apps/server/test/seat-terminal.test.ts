@@ -167,6 +167,28 @@ describe("seat terminal", () => {
     },
   );
 
+  it.skipIf(process.platform !== "darwin" || seatbeltBlocked || !existsSync("/bin/zsh"))(
+    "starts the pane command through a profile file and writes runner output",
+    () => {
+      const scratch = mkdtempSync(join(tmpdir(), "mc-seat-terminal-pane-"));
+      const profileFile = join(scratch, "terminal.sb");
+      const runner = join(scratch, "runner.sh");
+      const output = join(scratch, "output");
+      try {
+        writeFileSync(profileFile, terminalSandboxProfile({ worktree, scratch, denyRead: [] }));
+        writeFileSync(runner, `echo ok > ${JSON.stringify(output)}\n`);
+        execFileSync(
+          "/bin/sh",
+          ["-c", terminalPaneShell(profileFile, `bash ${JSON.stringify(runner)}`)],
+          { cwd: worktree, stdio: "pipe" },
+        );
+        expect(existsSync(output)).toBe(true);
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.skipIf(process.platform !== "darwin" || seatbeltBlocked)(
     "runs a terminal runner outside the default hub data directory",
     () => {
@@ -430,6 +452,19 @@ describe("seat terminal", () => {
     expect(cmux.newPane).toHaveBeenCalledWith("ws-eb", worktree, expect.any(String));
     expect(cmux.typed.map((x) => x.surface)).toEqual(["surface:1", "surface:1"]);
     expect(cmux.closePane).not.toHaveBeenCalled();
+  });
+
+  it("starts a sandboxed pane from a profile file", async () => {
+    const cmux = paneCmux();
+    const t = terminal(cmux, { sandboxProfile: () => "(version 1)" });
+    await expect(
+      t.run({ seatId: SEAT, runId: RUN, worktree, command: "echo ok", timeoutMs: 5_000 }),
+    ).resolves.toMatchObject({ output: "ok\n", exitCode: 0 });
+    const paneCommand = cmux.newPane.mock.calls[0]?.[2] as string;
+    expect(paneCommand).toContain(" -f ");
+    expect(paneCommand).toContain(".sb");
+    expect(paneCommand).not.toContain(" -p ");
+    expect(paneCommand).not.toMatch(/-f\s+[^ ]+\s+exec\s/);
   });
 
   it("replaces a seat's pane when its active worktree changes", async () => {
