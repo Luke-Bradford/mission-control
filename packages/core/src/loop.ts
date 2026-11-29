@@ -885,6 +885,8 @@ export type LoopAction =
   | { kind: "clear-note"; key: string }
   | { kind: "end-run" }
   | { kind: "take-next" }
+  /** Starts the next slice of a ticket a part-only PR left open. */
+  | { kind: "continue-ticket" }
   | { kind: "event"; text: string }
   | { kind: "request-review"; sha: string; attempt: number }
   | { kind: "supersede-review"; reviewId: number }
@@ -1164,7 +1166,7 @@ function afterMerge(s: LoopSnapshot): LoopAction[] {
   }
   actions.push(...doneMove(s.loop), { kind: "end-run" });
   if (todo("delete-local")) actions.push({ kind: "delete-local-branch" });
-  actions.push({ kind: "take-next" });
+  actions.push({ kind: s.loop.leftOpen === true ? "continue-ticket" : "take-next" });
   return actions;
 }
 
