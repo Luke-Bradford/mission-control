@@ -546,7 +546,13 @@ function createCmuxDriver(
   let lastScreen = "";
   let readyYet = mode.kind === "attach";
   // an attach has its own record to wait for: the first poll says `attached`
-  const queue: string[] = [];
+  /** Lines waiting for the prompt; `typed` hears true once cmux took one, false if it never will. */
+  const queue: { text: string; typed?: (ok: boolean) => void }[] = [];
+  const queued = (text: string) => queue.some((q) => q.text === text);
+  /** The lines still waiting are never typed now: whoever waits on one is told so. */
+  const dropQueue = () => {
+    for (const q of queue.splice(0)) q.typed?.(false);
+  };
   let pumping = false;
   let pumpingPromise: Promise<void> | null = null;
   const startedAt = Date.now();
@@ -591,6 +597,7 @@ function createCmuxDriver(
     alive = false;
     if (timer !== undefined) clearTimeout(timer);
     resolveReady();
+    dropQueue();
     emit({
       kind: "exit",
       code: info.code ?? null,
@@ -974,7 +981,7 @@ function createCmuxDriver(
       // hub's word about the refusal: that wait is the hub's own, not one for the operator.
       if (
         now === "needsInput" &&
-        (queue.includes(CMUX_TOOL_REFUSED_TEXT) || Date.now() - deniedAt < REFUSED_SETTLE_MS)
+        (queued(CMUX_TOOL_REFUSED_TEXT) || Date.now() - deniedAt < REFUSED_SETTLE_MS)
       )
         return;
       change(now);
@@ -1025,8 +1032,8 @@ function createCmuxDriver(
       return false;
     }
     // one word per refusal: a dialog still showing at the next look adds none while one waits
-    if (!queue.includes(CMUX_TOOL_REFUSED_TEXT)) {
-      queue.push(CMUX_TOOL_REFUSED_TEXT);
+    if (!queued(CMUX_TOOL_REFUSED_TEXT)) {
+      queue.push({ text: CMUX_TOOL_REFUSED_TEXT });
       startPump();
     }
     return true;
@@ -1158,15 +1165,16 @@ function createCmuxDriver(
     try {
       await ready;
       while (queue.length > 0 && alive && !closing) {
-        const text = queue[0] as string;
+        const next = queue[0] as (typeof queue)[number];
         let outcome: "sent" | "busy" = "busy";
         try {
-          outcome = await i.cmux.send(workspace, text);
+          outcome = await i.cmux.send(workspace, next.text);
         } catch (e) {
           log(`${i.name}: send failed: ${e instanceof Error ? e.message : e}`);
         }
         if (outcome === "sent") {
           queue.shift();
+          next.typed?.(true);
           sentAt = Date.now();
           growth = 0;
           quiet = 0;
@@ -1199,8 +1207,11 @@ function createCmuxDriver(
         writeFileSync(path, text, { mode: 0o600 });
         typed = cmuxMessageText(path);
       }
-      queue.push(typed);
+      const taken = new Promise<boolean>((resolve) => {
+        queue.push({ text: typed, typed: resolve });
+      });
       startPump();
+      return taken;
     },
     control(subtype, opts) {
       if (!alive || closing)
@@ -1245,6 +1256,7 @@ function createCmuxDriver(
       detached = true;
       alive = false;
       if (timer !== undefined) clearTimeout(timer);
+      dropQueue();
       listeners.clear();
       resolveReady();
       resolveExit(null);
@@ -1366,7 +1378,8 @@ export function withKeeperFallback(
   let current = first;
   let up = false;
   let closing = false;
-  const early: string[] = [];
+  /** Lines sent before cmux's Claude was up; `taken` answers the caller once a session took one. */
+  const early: { text: string; taken: (ok: boolean) => void }[] = [];
   const emit = (e: SessionEvent) => {
     for (const fn of [...listeners]) {
       try {
@@ -1394,6 +1407,7 @@ export function withKeeperFallback(
       } catch (err) {
         const why = err instanceof Error ? err.message : String(err);
         const { startFailed: _, ...rest } = e;
+        for (const line of early.splice(0)) line.taken(false);
         resolveReady();
         emit({
           ...rest,
@@ -1403,11 +1417,15 @@ export function withKeeperFallback(
       }
       current = next;
       next.on(emit);
-      for (const text of early.splice(0)) {
+      for (const line of early.splice(0)) {
         try {
-          next.send(text);
+          // a keeper that returns nothing handed the line to its CLI
+          const typed = next.send(line.text);
+          if (typed === undefined) line.taken(true);
+          else void typed.then(line.taken, () => line.taken(false));
         } catch {
           // the keeper ended already: its exit says so
+          line.taken(false);
         }
       }
       void next.ready.then(resolveReady);
@@ -1417,8 +1435,22 @@ export function withKeeperFallback(
   });
   return {
     send(text) {
-      current.send(text);
-      if (current === first && !up) early.push(text);
+      const typed = current.send(text);
+      // the caller learns when the prompt took the line: delivered only then
+      if (current !== first || up) return typed;
+      // a start that fails hands its early lines to the keeper, whose own answer is the caller's
+      let taken: (ok: boolean) => void = () => {};
+      const answer = new Promise<boolean>((r) => {
+        taken = r;
+      });
+      const line = { text, taken };
+      early.push(line);
+      // cmux dropping it while still the session means no keeper will take it; once the keeper
+      // has it, only the keeper's answer counts
+      void typed?.then((ok) => {
+        if (ok || current === first) taken(ok);
+      });
+      return answer;
     },
     control: (subtype, opts) => current.control(subtype, opts),
     close() {

@@ -19,6 +19,7 @@ import {
   allowanceFileProblem,
   answeredText,
   answerMessageText,
+  answerQueuedText,
   askerRunEndedText,
   awayBugDecisionAbout,
   type BoardItem,
@@ -190,6 +191,8 @@ import {
   ledgerPointerText,
   ledgerPointerUnfedText,
   ledgerTitleText,
+  lessonDecidedText,
+  lessonMissingText,
   loopOf,
   loopPlanSizes,
   MC_FLIGHT_ONLY,
@@ -363,7 +366,14 @@ import { catchUpKind, parsePersonKey } from "../collectors/notifications.ts";
 import { attentionChatter, canReadComms, pinComms, sendComms } from "../comms/index.ts";
 import { pausedSeat, readCrewPause, writeCrewPause } from "../config/crew-pause.ts";
 import { chooseRunProfile, type ProfilesError } from "../config/profiles.ts";
-import { type CcConfig, crewSeatDef, flightPowersOf, SEAT_ID, seatUnavailable } from "../config.ts";
+import {
+  agentIds,
+  type CcConfig,
+  crewSeatDef,
+  flightPowersOf,
+  SEAT_ID,
+  seatUnavailable,
+} from "../config.ts";
 import { type Engine, operatorRefusalText } from "../engine/engine.ts";
 import { CI_LOG_MAX_BUFFER } from "../engine/publish.ts";
 import { accountAtStop, awayQuotaReserve, awayQuotaUnknown } from "../engine/queue.ts";
@@ -406,7 +416,12 @@ import { parseTicket } from "../run/view.ts";
 import { cutNoteText } from "../runtime/brief.ts";
 import { CheckoutError } from "../runtime/checkouts.ts";
 import { CMUX_DIALOG_ID, CMUX_DIALOG_NOT_WAITING } from "../runtime/cmux-session.ts";
-import { type SeatBusy, type Supervisor, SupervisorError } from "../runtime/supervisor.ts";
+import {
+  type MessageOutcome,
+  type SeatBusy,
+  type Supervisor,
+  SupervisorError,
+} from "../runtime/supervisor.ts";
 import { OpenSessionArgs } from "../sessions/open.ts";
 import { operatorAsked, type SessionsService } from "../sessions/sessions.ts";
 import { crewDir } from "../store/crew-paths.ts";
@@ -777,6 +792,11 @@ const UntrackArgs = z.strictObject({
 });
 const RememberArgs = FlightMemoryInput.extend({ basis: basisArg }).strict();
 const ForgetArgs = z.strictObject({ topic: FlightMemoryTopic, basis: basisArg });
+const DecideLessonArgs = z.strictObject({
+  id: z.number().int().positive(),
+  accept: z.boolean(),
+  basis: basisArg,
+});
 /** The screen lines `cmux_sessions` reads by default, and at most. */
 const CMUX_SCREEN_LINES = 60;
 const CMUX_SCREEN_LINES_MAX = 200;
@@ -1158,8 +1178,18 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     const repoId = flightSeat(config)?.session.repoId;
     return config.repos.find((r) => r.id === repoId);
   };
-  const seatCfg = (seatId: string) =>
-    flightSeat(config)?.session.seats.find((s) => s.id === seatId);
+  /**
+   * The crew session a seat belongs to: any of the hub's sessions, not only FLIGHT's own. One
+   * FLIGHT runs every repo's crew (#2323); each repo's own limits still apply through its config.
+   */
+  const sessionOfSeat = (seatId: string) =>
+    config.crew?.sessions.find((s) => s.seats.some((x) => x.id === seatId));
+  const seatCfg = (seatId: string) => sessionOfSeat(seatId)?.seats.find((s) => s.id === seatId);
+  /** The repo of a seat's own crew session. */
+  const repoOfSeat = (seatId: string) => {
+    const repoId = sessionOfSeat(seatId)?.repoId;
+    return config.repos.find((r) => r.id === repoId);
+  };
   /**
    * Grant the actual live run an exception, retaining the operator's original pause and scope.
    */
@@ -1273,7 +1303,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     if (!c.ok) return c.result;
     const { seat, about, decision, basis } = c.args;
     if (seat !== undefined) {
-      const mine = flightSeat(config)?.session.seats.some((s) => s.id === seat) === true;
+      const mine = seatCfg(seat) !== undefined;
       if (!mine) return { text: notInSessionText(seat), isError: true };
     }
     const { kind = "note", orderId } = c.args;
@@ -1372,21 +1402,41 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     if (unendedRun(q.agentId)?.id !== q.runId) return fail(askerRunEndedText(call));
     const at = now();
     const about = `${call}: ${q.text}`;
+    // The message closes no question: only this one, once the seat took the answer, so the seat's
+    // other open questions wait for their own answers. One passed without a brief (before #758)
+    // is handed back first. The Comms receipt is delivered only then too (#2342).
+    const taken = (commsId: string | null, when: number) => {
+      if (store.question(id)?.answeredAt != null) return;
+      if (q.passedAt !== null) store.unpassQuestion(id);
+      store.answerQuestion(id, when);
+      if (commsId !== null) store.markCommsDelivered(commsId, when);
+      bus.emit("attention");
+      bus.emit("agents");
+      record(when, {
+        kind: "answer",
+        seatId: q.agentId,
+        questionId: id,
+        about,
+        decision: answer,
+        basis,
+      });
+      bus.emit("flight");
+    };
+    let typed: (ok: boolean) => void = () => {};
+    const heard = new Promise<boolean>((r) => {
+      typed = r;
+    });
+    let outcome: MessageOutcome;
     try {
-      await deps.supervisor.message(q.agentId, answerMessageText(answer), {
+      outcome = await deps.supervisor.message(q.agentId, answerMessageText(answer), {
         interrupt: false,
         questions: "none",
+        onTyped: typed,
       });
     } catch (e) {
       return fail(notSentText(e instanceof Error ? e.message : String(e)));
     }
-    // The message closes no question: only this one, once the answer is delivered, so the seat's
-    // other open questions wait for their own answers. One passed without a brief (before #758)
-    // is handed back first.
-    if (q.passedAt !== null) store.unpassQuestion(id);
-    store.answerQuestion(id, at);
-    bus.emit("attention");
-    store.addComms({
+    const receipt = store.addComms({
       at,
       from: ctx.seatId,
       senderKind: "flight",
@@ -1394,17 +1444,20 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
       ticket: store.run(q.runId)?.ticket ?? null,
       text: Array.from(answer).length > COMMS_MESSAGE_MAX ? FLIGHT_ANSWER_COMMS_POINTER : answer,
     });
+    const commsId = receipt?.id ?? null;
+    if (outcome === "delivered") {
+      // the text itself reached the seat: nothing of it is left unread
+      if (commsId !== null) store.markCommsInboxRead(q.agentId, [commsId], at);
+      taken(null, at);
+      return { text: answeredText(call) };
+    }
+    // the seat's prompt types it when free: stored until then, and never carried a second time
+    if (commsId !== null) store.markCommsInboxRead(q.agentId, [commsId], at, false);
     bus.emit("agents");
-    record(at, {
-      kind: "answer",
-      seatId: q.agentId,
-      questionId: id,
-      about,
-      decision: answer,
-      basis,
+    void heard.then((ok) => {
+      if (ok) taken(commsId, now());
     });
-    bus.emit("flight");
-    return { text: answeredText(call) };
+    return { text: answerQueuedText(call) };
   }
 
   /** The attention item with this key, held or not; undefined when it has left Needs you. */
@@ -1639,7 +1692,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
         ? { profile: c.args.profile, reason: c.args.profile_reason, by: "FLIGHT" }
         : undefined;
     const cfg = seatCfg(seat);
-    const repo = repoOf();
+    const repo = repoOfSeat(seat);
     if (cfg === undefined || repo === undefined) return fail(notInSessionText(seat));
     const call = seatCallSign(seat);
     const ref = `${repo.id}#${issue}`;
@@ -1735,7 +1788,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
       login: deps.login,
       // a card the engine has taken for a seat has no run yet, while it reads the card
       hasRun:
-        store.activeTickets().has(ref) ||
+        store.activeTickets(agentIds(config)).has(ref) ||
         store
           .staleTakes(Number.POSITIVE_INFINITY)
           .some((r) => r.repoId === repo.id && r.issue === issue),
@@ -1968,7 +2021,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     return { text: sentText(call) };
   }
 
-  /** The unended run of a developer seat in FLIGHT's session, by id; else the refusal to give. */
+  /** The unended run of a developer seat in any crew session, by id; else the refusal to give. */
   function devRun(runId: string): { run: Run; seat: string; call: string } | Result {
     const run = store.run(runId);
     const cfg = run === null ? undefined : seatCfg(run.agentId);
@@ -3516,6 +3569,21 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     return { text: `Remembered ${note.topic}.` };
   }
 
+  /** Accepts or rejects a seat's proposed lesson about FLIGHT's repo; accepted ones go in every start brief. */
+  async function decideLesson(ctx: McToolContext, args: unknown): Promise<Result> {
+    const c = flightCall(deps, ctx, DecideLessonArgs, args);
+    if (!c.ok) return c.result;
+    const repo = store.run(ctx.runId)?.repoId;
+    if (!repo) return fail(MC_FLIGHT_ONLY);
+    const { id, accept, basis } = c.args;
+    if (!store.seatMemory.decideLesson(repo, id, accept, ctx.seatId, now()))
+      return fail(lessonMissingText(id));
+    bus.emit("flight");
+    const decision = lessonDecidedText(id, accept);
+    record(now(), { kind: "memory", about: `lesson ${id}`, decision, basis });
+    return { text: decision };
+  }
+
   async function forget(ctx: McToolContext, args: unknown): Promise<Result> {
     const c = flightCall(deps, ctx, ForgetArgs, args);
     if (!c.ok) return c.result;
@@ -3789,7 +3857,8 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
   }
 
   function held(run: Run, action: "work" | "merge" = "work"): boolean {
-    return heldRun(store, config, now(), run, repoOf()?.id, { action });
+    // held when the run's repo is not its seat's own repo (any crew session's, #2323)
+    return heldRun(store, config, now(), run, repoOfSeat(run.agentId)?.id, { action });
   }
   function prRun(pr: number): Run | null {
     const repo = repoOf();
@@ -3971,6 +4040,9 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
         if (review.state !== "queued") return fail("Review is no longer queued.");
         const target = seatCfg(a.seat);
         if (target === undefined) return fail(notInSessionText(a.seat));
+        // a review runs in its seat's own clone: never move it to another repo's reviewer (#2323)
+        if (repoOfSeat(target.id)?.id !== review.repoId)
+          return fail(`${seatCallSign(target.id)} reviews another repo, not ${review.repoId}.`);
         if (target.id === review.seatId)
           return fail(`${seatCallSign(target.id)} already has this review.`);
         if (seatDef(target).loop !== "review" || modeOfSeat(target) !== "scratch")
@@ -5151,6 +5223,15 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
       call: remember,
     },
     {
+      name: MC_TOOL_NAMES.decideLesson,
+      description:
+        "Accept or reject a lesson a seat proposed about this repo (its id is in the seat's Comms line). An accepted lesson goes in every later start brief for the repo; accept only what holds for the repo, not one ticket. basis required.",
+      inputSchema: z.toJSONSchema(DecideLessonArgs),
+      modes: [],
+      grantable: ["read-only"],
+      call: decideLesson,
+    },
+    {
       name: MC_TOOL_NAMES.forget,
       description: FORGET_DESCRIPTION,
       inputSchema: z.toJSONSchema(ForgetArgs),
@@ -5237,6 +5318,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     MC_TOOL_NAMES.remember,
     MC_TOOL_NAMES.forget,
     MC_TOOL_NAMES.recall,
+    MC_TOOL_NAMES.decideLesson,
     MC_TOOL_NAMES.cmuxSessions,
     MC_TOOL_NAMES.holdItem,
     MC_TOOL_NAMES.releaseHold,

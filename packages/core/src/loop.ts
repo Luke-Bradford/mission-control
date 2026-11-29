@@ -263,6 +263,8 @@ export const CONTROLLER_CHECK_PARK = "controller-check";
 export const MERGE_HOLD_PARK = "merge-hold";
 /** The park kind of a run that passed review and CI but waits for the operator's acceptance (UAT). */
 export const UAT_PARK = "uat";
+/** The park kind of a run whose repo's configured review-bot check never appeared on its PR. */
+export const REVIEW_CHECK_MISSING_PARK = "review-check-missing";
 /** The park reason: the sha waiting and why the repo's `uat` rule matched. */
 export const uatParkText = (sha: string, why: string): string =>
   `waiting for your acceptance on ${sha.slice(0, 7)} (${why})`;
@@ -553,6 +555,9 @@ const resumeText = (seat: { quietTurns: number }, ref: string): string =>
 export const NUDGE_TEXT =
   "Carry on with {ref}: commit and report evidence when done. There is no turn or time limit; work until it is done or truly blocked, and name the blocker if so.";
 export const NUDGE_TRIES = 3;
+/** What a seat whose turn ended while its hub tool call ran is told once the call has ended. */
+export const TOOL_READY_TEXT =
+  "Your Mission Control tool call has finished. If it was moved to the background, read its result there, then carry on with {ref}.";
 
 /** The HUD's line for each loop phase (`loopText`). */
 export const LOOP_TEXT_WORKING = "Working on {ref}";
@@ -729,6 +734,29 @@ export const NOT_ASIDE = "the run is not waiting on its review";
 export const seatBusyText = (call: string): string =>
   `${call} is busy (waking a run or starting one); try again in a moment`;
 
+/** When one hub tool call ran. */
+export interface HubToolSpan {
+  startedAt: number;
+  endedAt: number;
+}
+
+/** A run's hub tool calls: whether one is still running, and the last that ended. */
+export interface HubToolActivity {
+  busy: boolean;
+  last: HubToolSpan | null;
+}
+
+/** Two sources of a run's tool activity as one: busy if either is, and the later call that ended. */
+export const mergeToolActivity = (a: HubToolActivity, b: HubToolActivity): HubToolActivity => ({
+  busy: a.busy || b.busy,
+  last:
+    a.last === null
+      ? b.last
+      : b.last === null || a.last.endedAt >= b.last.endedAt
+        ? a.last
+        : b.last,
+});
+
 /** One run's facts, read by the caller; `reconcile` reads no clock and does no I/O. */
 export interface LoopSnapshot {
   runId: string;
@@ -751,6 +779,13 @@ export interface LoopSnapshot {
     openQuestion: boolean;
     /** The seat row holds this unended run. */
     holdsRun: boolean;
+    /**
+     * One of the run's hub tool calls is still running (an mc call not yet answered, or a terminal
+     * command the hub holds as busy): the seat is waiting on Mission Control, not stopped.
+     */
+    toolBusy?: boolean;
+    /** The run's last hub tool call that ended, while none is in flight; null or absent: none. */
+    lastTool?: HubToolSpan | null;
   };
   /** The run's session has a review seat, so the run may leave its seat in CI or review. */
   asideOk: boolean;
@@ -781,6 +816,8 @@ export interface LoopSnapshot {
       missing: string[];
       /** When each running check started (ms), by name; absent: queued or not known. */
       startedAt?: Record<string, number>;
+      /** Which checks decided `ci`, as one phrase for the park note; absent: not said. */
+      decidedBy?: string;
     };
     /** The state of `mc/review` on GitHub; null when not reported. Absent: not reported. */
     reviewStatus?: PrCheck["state"] | null;
@@ -901,6 +938,7 @@ const isDecisionPark = (kind: string | null | undefined): boolean =>
   kind === UAT_PARK ||
   kind === MERGE_HOLD_PARK ||
   kind === RULING_PARK ||
+  kind === REVIEW_CHECK_MISSING_PARK ||
   kind === "review" ||
   kind === "review-ruling" ||
   kind === "review-failed";
@@ -942,6 +980,11 @@ const nudges = (s: LoopSnapshot): number[] =>
   Object.entries(s.claimed).flatMap(([key, at]) =>
     key === nudgePrefix(s) || key.startsWith(`${nudgePrefix(s)}:`) ? [at] : [],
   );
+/** The nudges that count toward the silent park: those sent since the run's last hub tool call ended. */
+const countedNudges = (s: LoopSnapshot): number[] => {
+  const from = s.seat.lastTool?.endedAt ?? null;
+  return from === null ? nudges(s) : nudges(s).filter((at) => at > from);
+};
 const nudgeKey = (s: LoopSnapshot): string => `${nudgePrefix(s)}:${nudges(s).length + 1}`;
 
 /** Working, or in review with a fix committed but not yet reported: the seat owes a report. */
@@ -1442,7 +1485,10 @@ function stateStep(s: LoopSnapshot): Step {
       // a poll from before the re-run still shows the old failure
       if (pr.polledAt <= loop.rerun.at) return unchanged(loop);
       const failed = { ...loop, ciFails: loop.ciFails + 1, ciFailedSha: pushed.sha };
-      const named = pr.checks?.failing.length ? ` (failing: ${pr.checks.failing.join(", ")})` : "";
+      const decided = pr.checks?.decidedBy ? `; ${pr.checks.decidedBy}` : "";
+      const named = pr.checks?.failing.length
+        ? ` (failing: ${pr.checks.failing.join(", ")}${decided})`
+        : "";
       if (failed.ciFails >= (s.limits?.tries ?? CI_TRIES)) {
         return park(
           failed,
@@ -1470,13 +1516,15 @@ function stateStep(s: LoopSnapshot): Step {
     );
   }
   if (owesReport(s)) {
-    const tried = nudges(s);
+    const tried = countedNudges(s);
     const t = tried.length === 0 ? undefined : Math.max(...tried);
     if (
       tried.length >= NUDGE_TRIES &&
       t !== undefined &&
       seat.state === "idle" &&
       !seat.inTurn &&
+      // a seat waiting on its own hub tool call has not stopped
+      seat.toolBusy !== true &&
       !seat.openQuestion &&
       seat.lastTurnEndedAt !== null &&
       seat.lastTurnEndedAt > t
@@ -1795,6 +1843,9 @@ function dueLine(s: LoopSnapshot, loop: RunLoop): LoopAction | null {
     }
   }
 
+  // A seat waits on its own hub tool call: no "carry on" until it ends.
+  if (seat.toolBusy === true) return null;
+
   if (
     reporting &&
     seat.resumedAt !== null &&
@@ -1839,6 +1890,23 @@ function dueLine(s: LoopSnapshot, loop: RunLoop): LoopAction | null {
   }
 
   const looped = { ...s, loop };
+  const tool = seat.lastTool ?? null;
+  if (
+    owesReport(looped) &&
+    tool !== null &&
+    seat.state === "idle" &&
+    !seat.inTurn &&
+    !seat.openQuestion &&
+    seat.lastTurnEndedAt !== null &&
+    // the turn ended while the call ran (Claude Code moves a long call to the background)
+    seat.lastTurnEndedAt >= tool.startedAt &&
+    seat.lastTurnEndedAt < tool.endedAt
+  ) {
+    const key = `toolready:${runId}:${tool.endedAt}`;
+    if (free(key)) {
+      return { kind: "send", key, text: fillLoopText(TOOL_READY_TEXT, { ref: ticket.ref }) };
+    }
+  }
   if (
     owesReport(looped) &&
     seat.state === "idle" &&

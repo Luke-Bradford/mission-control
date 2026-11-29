@@ -122,10 +122,15 @@ export interface Cmux {
   newWorkspace(i: CmuxWorkspaceInput): Promise<string>;
   /** Opens a terminal pane in `cwd` running `command`, unfocused, and returns its surface. */
   newPane(ws: string, cwd: string, command: string): Promise<string>;
-  /** Closes one pane's surface, even with a process still running. A surface already gone is not an error. */
-  closePane(surface: string): Promise<void>;
+  /**
+   * Closes one pane's surface in workspace `ws`, even with a process still running. A surface
+   * already gone is not an error. cmux 0.65 refuses `--surface` without `--workspace`.
+   */
+  closePane(ws: string, surface: string): Promise<void>;
   /** Pastes `text` into one pane's surface and presses Enter. */
   sendPane(surface: string, text: string): Promise<void>;
+  /** Whether cmux reports this terminal surface's shell as still alive. */
+  paneAlive(workspace: string, surface: string): Promise<boolean>;
   /** The last `lines` lines of one pane's surface. */
   readPane(surface: string, lines: number): Promise<string>;
   /** The Claude records cmux holds (`cmux sessions`), from one shared call per second. */
@@ -139,8 +144,9 @@ export interface Cmux {
   close(ws: string): Promise<void>;
   setStatus(ws: string, key: string, value: string): Promise<void>;
   clearStatus(ws: string, key: string): Promise<void>;
-  linkPr(ws: string, url: string): Promise<void>;
-  clearPr(ws: string): Promise<void>;
+  /** `cmux pr` takes the repository from its working directory: `cwd` is the workspace's checkout. */
+  linkPr(ws: string, url: string, cwd: string | null): Promise<void>;
+  clearPr(ws: string, cwd: string | null): Promise<void>;
   notify(ws: string, title: string, body: string): Promise<void>;
   events(
     cursorFile: string,
@@ -162,12 +168,12 @@ interface Ran {
   stderr: string;
 }
 
-function run(file: string, args: string[], timeout = CALL_TIMEOUT_MS): Promise<Ran> {
+function run(file: string, args: string[], timeout = CALL_TIMEOUT_MS, cwd?: string): Promise<Ran> {
   return new Promise((resolve) => {
     execFile(
       file,
       args,
-      { timeout, maxBuffer: 32 * 1024 * 1024, encoding: "utf8" },
+      { timeout, maxBuffer: 32 * 1024 * 1024, encoding: "utf8", cwd },
       (error, stdout, stderr) => {
         const code = error === null ? 0 : typeof error.code === "number" ? error.code : null;
         resolve({ code, stdout, stderr });
@@ -331,6 +337,16 @@ export function parseWindows(text: string): string[] {
   return out;
 }
 
+/** The pane ids a workspace exposes, in the forms cmux has returned. */
+export function parsePanes(text: string): string[] {
+  const out: string[] = [];
+  for (const o of rowsOf(text, "panes")) {
+    const id = pick(o, "id", "uuid", "pane_id", "paneId", "ref", "handle");
+    if (typeof id === "string" && id !== "") out.push(id);
+  }
+  return out;
+}
+
 /**
  * `list-status` output, read either way cmux may print it: JSON (a list of `{key, value}` or an
  * object keyed by key, bare or under `statuses`/`entries`), or one `key=value` / `key: value` /
@@ -439,7 +455,8 @@ export function createCmux(
 ): Cmux {
   const [file, ...base] = command;
   if (file === undefined) throw new Error("cmux command is empty");
-  const cmux = (args: string[]) => run(file, [...base, ...args]);
+  const cmux = (args: string[], cwd?: string | null) =>
+    run(file, [...base, ...args], CALL_TIMEOUT_MS, cwd ?? undefined);
   const failed = (what: string, r: Ran) =>
     new CmuxError(`cmux ${what} failed: ${(r.stderr || r.stdout).trim().slice(0, 300)}`);
   let agentsAt = 0;
@@ -615,14 +632,42 @@ export function createCmux(
         "--command",
         `cd ${shellQuote(cwd)} && ${command}`,
       ]);
-      if (r.code !== 0) throw failed("new-pane", r);
-      const surface = madeSurface(r.stdout);
+      if (r.code === 0) {
+        const surface = madeSurface(r.stdout);
+        if (surface === null)
+          throw new CmuxError(`cmux new-pane named no surface: ${r.stdout.trim().slice(0, 300)}`);
+        return surface;
+      }
+      if (!/no[_ ]space/i.test(`${r.stdout}\n${r.stderr}`)) throw failed("new-pane", r);
+      const listed = await cmux(["list-panes", "--workspace", ws]);
+      if (listed.code !== 0) throw failed("list-panes", listed);
+      const pane = parsePanes(listed.stdout)[0];
+      if (pane === undefined) throw failed("new-pane", r);
+      const tab = await cmux([
+        "new-surface",
+        "--type",
+        "terminal",
+        "--pane",
+        pane,
+        "--workspace",
+        ws,
+        "--working-directory",
+        cwd,
+        "--focus",
+        "false",
+        "--command",
+        command,
+      ]);
+      if (tab.code !== 0) throw failed("new-surface", tab);
+      const surface = madeSurface(tab.stdout);
       if (surface === null)
-        throw new CmuxError(`cmux new-pane named no surface: ${r.stdout.trim().slice(0, 300)}`);
+        throw new CmuxError(
+          `cmux new-surface named no surface: ${tab.stdout.trim().slice(0, 300)}`,
+        );
       return surface;
     },
-    async closePane(surface) {
-      const r = await cmux(["close-surface", "--surface", surface, "--force"]);
+    async closePane(ws, surface) {
+      const r = await cmux(["close-surface", "--workspace", ws, "--surface", surface, "--force"]);
       if (r.code !== 0 && !/not found|no such/i.test(`${r.stdout}\n${r.stderr}`))
         throw failed("close-surface", r);
     },
@@ -632,6 +677,12 @@ export function createCmux(
       await sleep(PASTE_SETTLE_MS);
       const key = await cmux(["send-key", "--surface", surface, "--", "enter"]);
       if (key.code !== 0) throw failed("send-key", key);
+    },
+    async paneAlive(workspace, surface) {
+      const r = await cmux(["surface-health", "--workspace", workspace]);
+      if (r.code !== 0) throw failed("surface-health", r);
+      const quoted = surface.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return !new RegExp(`${quoted}(?=\\s|$)[^\\n]*shell[_ ]exited`, "i").test(r.stdout);
     },
     async readPane(surface, lines) {
       const r = await cmux(["read-screen", "--surface", surface, "--lines", String(lines)]);
@@ -721,12 +772,12 @@ export function createCmux(
       const r = await cmux(["clear-status", key, "--workspace", ws]);
       if (r.code !== 0) throw failed("clear-status", r);
     },
-    async linkPr(ws, url) {
-      const r = await cmux(["pr", url, "--workspace", ws]);
+    async linkPr(ws, url, cwd) {
+      const r = await cmux(["pr", url, "--workspace", ws], cwd);
       if (r.code !== 0) throw failed("pr", r);
     },
-    async clearPr(ws) {
-      const r = await cmux(["pr", "clear", "--workspace", ws]);
+    async clearPr(ws, cwd) {
+      const r = await cmux(["pr", "clear", "--workspace", ws], cwd);
       if (r.code !== 0) throw failed("pr clear", r);
     },
     async notify(ws, title, body) {

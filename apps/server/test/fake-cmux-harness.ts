@@ -33,6 +33,7 @@ export interface FakeState {
     anchor_workspace_id?: string;
     workspace_ids?: string[];
   }[];
+  surfaceHealth?: string;
   [k: string]: unknown;
 }
 

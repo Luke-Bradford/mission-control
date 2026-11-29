@@ -156,6 +156,7 @@ import type { Move } from "../src/github/board.ts";
 import { attentionItems } from "../src/hud/hud.ts";
 import { activity } from "../src/hud/views.ts";
 import { externalReviewKey } from "../src/review/external.ts";
+import { REPO_BOT_CHECK_MISSING_MS } from "../src/review/repo-bot.ts";
 import {
   type SeatBusy,
   type SeatFacts,
@@ -1740,7 +1741,7 @@ describe("CI and review", () => {
     clock += 1000;
     setPr(failing);
     await h.engine.reconcileRun(RUN);
-    expect(loopTexts()).toContain("CI failed on aaaaaaa (failing: check)");
+    expect(loopTexts()).toContain("CI failed on aaaaaaa (failing: check; every check decides)");
   });
 
   it("a first CI failure is re-run once, without a word to the seat", async () => {
@@ -3802,17 +3803,14 @@ describe("FLIGHT settles a ruling", () => {
     },
   );
 
-  it.each([
-    ["pending", "still pending: lint"],
-    ["failing", "failed: lint"],
-  ] as const)("refuses a moved head with a %s non-required check", async (state, message) => {
-    await ruled();
+  // an optional check never holds a crew PR, on a moved head or on the ruled one
+  const optional = (state: "pending" | "failing", headSha?: string) => {
     const repo = config.repos[0];
     if (repo === undefined) throw new Error("missing repo");
     repo.requiredChecks = ["server"];
     setPr({
       ci: "passing",
-      headSha: SHA_B,
+      ...(headSha === undefined ? {} : { headSha }),
       checks: [
         {
           name: "server",
@@ -3822,17 +3820,27 @@ describe("FLIGHT settles a ruling", () => {
           attempt: 1,
           url: null,
         },
-        { name: "lint", kind: "check", state, conclusion: state, attempt: 1, url: null },
+        { name: "supply-chain", kind: "check", state, conclusion: state, attempt: 1, url: null },
       ],
     });
+  };
 
-    expect(await accept()).toEqual({
-      kind: "not",
-      text:
-        state === "failing"
-          ? `checks on the PR's new head ${SHA_B.slice(0, 7)} ${message}`
-          : `checks on the PR's new head ${SHA_B.slice(0, 7)} are ${message}`,
-    });
+  it.each(["pending", "failing"] as const)(
+    "accepts a moved head whose only %s check is not required",
+    async (state) => {
+      await ruled();
+      optional(state, SHA_B);
+      expect(await accept()).toEqual({ kind: "accepted", sha: SHA_B });
+      expect(loopOf()).toMatchObject({ phase: "review", ciFailedSha: null, hold: null });
+    },
+  );
+
+  it("accepts the ruled head once its required checks pass, though an optional one still fails", async () => {
+    await ruled();
+    optional("failing");
+    expect(await accept()).toEqual({ kind: "accepted", sha: SHA });
+    expect(loopOf()).toMatchObject({ phase: "review", ciFailedSha: null, hold: null });
+    expect(h.rulingReruns).toEqual([]);
   });
 
   it("accepts a ruling whose same head went green on its own, with no re-run asked for", async () => {
@@ -4911,6 +4919,116 @@ describe("the engine runs reviews", () => {
     await h.engine.reconcileRun(RUN);
     expect(reviewRows()).toMatchObject([{ seatId: "repo-bot", state: "reported", blocking: 1 }]);
     expect(h.sent[0]?.text).toContain("review bot did not approve this head");
+  });
+
+  it("parks the run when the configured bot check never appears on the PR", async () => {
+    const repo = config.repos[0];
+    if (repo === undefined) throw new Error("missing test repository");
+    repo.review = { kind: "repo-bot", check: "Claude Code Review", verdict: "check" };
+    report();
+    await h.engine.reconcileRun(RUN);
+    const check = (name: string) => ({
+      name,
+      state: "passing" as const,
+      kind: "check" as const,
+      conclusion: "success",
+      attempt: 1,
+      url: null,
+      startedAt: clock,
+      completedAt: clock + MIN,
+    });
+    setPr({ ci: "passing", checks: [check("review"), check("lint")] });
+    await h.engine.reconcileRun(RUN);
+    expect(loopOf().phase).not.toBe("parked");
+    clock += REPO_BOT_CHECK_MISSING_MS + 1000;
+    await h.engine.reconcileRun(RUN);
+    await h.engine.reconcileRun(RUN);
+    expect(loopOf().phase).toBe("parked");
+    const text =
+      "The review check 'Claude Code Review' is not on this PR. Its checks are: review, lint.";
+    expect(loopOf().hold?.reason).toBe(text);
+    expect(store.notes().find((n) => n.kind === "blocked")?.text).toContain(text);
+    expect(reviewRows()).toEqual([]);
+  });
+
+  it("ages a status-only PR from when its first status appears, not from its push", async () => {
+    const repo = config.repos[0];
+    if (repo === undefined) throw new Error("missing test repository");
+    repo.review = { kind: "repo-bot", check: "Claude Code Review", verdict: "check" };
+    report();
+    await h.engine.reconcileRun(RUN);
+    setPr({ ci: "passing", checks: [] });
+    for (let n = 0; n < 4; n++) {
+      clock += 10 * MIN;
+      await h.engine.reconcileRun(RUN);
+    }
+    expect(loopOf().phase).not.toBe("parked");
+    setPr({
+      ci: "passing",
+      checks: [
+        {
+          name: "lint",
+          state: "passing",
+          kind: "status",
+          conclusion: "success",
+          attempt: null,
+          url: null,
+        },
+      ],
+    });
+    await h.engine.reconcileRun(RUN);
+    for (let n = 0; n < 2; n++) {
+      clock += 10 * MIN;
+      await h.engine.reconcileRun(RUN);
+    }
+    expect(loopOf().phase).not.toBe("parked");
+    clock += 10 * MIN;
+    await h.engine.reconcileRun(RUN);
+    await h.engine.reconcileRun(RUN);
+    expect(loopOf().phase).toBe("parked");
+    expect(loopOf().hold?.reason).toBe(
+      "The review check 'Claude Code Review' is not on this PR. Its checks are: lint.",
+    );
+  });
+
+  it("gives a new head its own status-only CI clock", async () => {
+    const repo = config.repos[0];
+    if (repo === undefined) throw new Error("missing test repository");
+    repo.review = { kind: "repo-bot", check: "Claude Code Review", verdict: "check" };
+    const lint = {
+      name: "lint",
+      state: "passing" as const,
+      kind: "status" as const,
+      conclusion: "success",
+      attempt: null,
+      url: null,
+    };
+    report();
+    await h.engine.reconcileRun(RUN);
+    setPr({ ci: "passing", checks: [lint] });
+    await h.engine.reconcileRun(RUN);
+    expect(loopOf().ciSeen?.sha).toBe(SHA);
+    clock += 20 * MIN;
+    await h.engine.reconcileRun(RUN);
+    expect(loopOf().phase).not.toBe("parked");
+    report("Changed it again", SHA_B);
+    await h.engine.reconcileRun(RUN);
+    setPr({ ci: "passing", headSha: SHA_B, checks: [lint] });
+    await h.engine.reconcileRun(RUN);
+    await h.engine.reconcileRun(RUN);
+    expect(loopOf().ciSeen?.sha).toBe(SHA_B);
+    for (let n = 0; n < 2; n++) {
+      clock += 10 * MIN;
+      await h.engine.reconcileRun(RUN);
+    }
+    expect(loopOf().phase).not.toBe("parked");
+    clock += 10 * MIN;
+    await h.engine.reconcileRun(RUN);
+    await h.engine.reconcileRun(RUN);
+    expect(loopOf().phase).toBe("parked");
+    expect(loopOf().hold?.reason).toBe(
+      "The review check 'Claude Code Review' is not on this PR. Its checks are: lint.",
+    );
   });
 
   it("passes the configured bot's actionable findings to the author", async () => {

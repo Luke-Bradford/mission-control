@@ -205,7 +205,9 @@ How a step runs
    work. The seat ends the step with `report_evidence`, accepted only at a node the seat works. A
    plain reply does not end a step: once the brief has been delivered and the seat has since gone
    idle with no evidence for that step, the engine nudges once; idle again with still none, the step
-   fails. Lines from the operator, answers to `ask_operator` and suite results go to the seat as today and
+   fails. A seat waiting on its own hub tool call (an mc call not yet answered, or a terminal command
+   still running) is not idle: it gets no nudge, and its nudges count again from when the call ends,
+   when the engine tells it the result is ready. Lines from the operator, answers to `ask_operator` and suite results go to the seat as today and
    change nothing in the loop.
 2. At a checks node the engine pushes the run's new hub-made commits first (Plan 6's push), then
    judges the node's `ci` checks from GitHub for that head sha and its `rule` checks from the diff.
@@ -321,6 +323,12 @@ name (never a half state the next tick cannot see), except a failed local-branch
 comes after the run has ended and raises a cleanup note instead. A waived review or the operator's ruling on a
 CI failure is not a clean pass: those PRs are left for the operator to merge. A PR the operator
 merges by hand still gets the steps after the merge. (Decided 22 Oct; #66, #68, #69.)
+The close step leaves the ticket open when the PR says "Part of #n" or "Refs #n", and when someone
+reopened the ticket after the merge, however often the step runs; if GitHub says it was reopened but
+gives no time for it, the step waits rather than closes. The PR the hub opens ends "Refs #n." rather
+than "Closes #n." when the run's report says "Part of" or "Refs", or leaves a Done-when line not met;
+an older PR's "Part of #n." line is still read, and becomes "Refs #n." when the hub rewrites the body.
+(28 Nov.)
 
 In a `draft` workspace the gate stops at "ready for a human": the PR stays a draft and the card is
 not moved, since the hub never moves a draft repo's card (§12).

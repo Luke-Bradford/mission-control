@@ -1,17 +1,39 @@
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:net";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCheckRecorder } from "../src/guard/check-runs.ts";
 import { TestLock } from "../src/guard/lock.ts";
-import { createSeatTerminal, terminalSuite } from "../src/sessions/terminal.ts";
+import {
+  createSeatTerminal,
+  type TerminalRun,
+  terminalCommandDecision,
+  terminalPaneCommand,
+  terminalPaneShell,
+  terminalSandboxProfile,
+  terminalScratchDir,
+  terminalSuite,
+} from "../src/sessions/terminal.ts";
 import { Store } from "../src/store.ts";
+import { blockedHere } from "./sandbox-gaps.ts";
 
 const SEAT = "guido-eb";
 const RUN = "run-1";
 const OTHER = "guido-ae";
 const OTHER_RUN = "run-2";
+const seatbeltBlocked = await blockedHere("seatbelt");
 /** Stands in for the guard's full-suite classification: a command naming `suite` is one. */
 const suiteOf = ({ command }: { command: string }) =>
   /suite/.test(command) ? "pnpm -s test" : null;
@@ -35,8 +57,11 @@ function paneCmux() {
       { id: "ws-eb", name: `${SEAT} · #1`, cwd: worktree },
       { id: "ws-ae", name: `${OTHER} · #2`, cwd: worktree },
     ]),
-    newPane: vi.fn(async () => `surface:${++made}`),
+    newPane: vi.fn(
+      async (_workspace: string, _cwd: string, _command: string) => `surface:${++made}`,
+    ),
     closePane: vi.fn(async () => {}),
+    paneAlive: vi.fn(async () => true),
     sendPane: vi.fn(async (surface: string, text: string) => {
       typed.push({ surface, text });
       spawn("sh", ["-c", text], { cwd: worktree, stdio: "ignore" });
@@ -48,6 +73,392 @@ const terminal = (cmux: ReturnType<typeof paneCmux>, extra = {}) =>
   createSeatTerminal({ cmux, dir: join(dir, "hub"), pollMs: 20, ...extra });
 
 describe("seat terminal", () => {
+  it.skipIf(!existsSync("/bin/zsh"))(
+    "starts the final login shell without provider or hub tokens",
+    () => {
+      const output = execFileSync("/bin/zsh", ["-fc", terminalPaneShell(undefined, "env")], {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GH_TOKEN: "github",
+          GITHUB_TOKEN: "github",
+          ANTHROPIC_API_KEY: "anthropic",
+          MC_OPERATOR_TOKEN: "operator",
+          MC_CONTROLLER_TOKEN: "controller",
+        },
+      });
+      expect(output).not.toMatch(/^(?:GH_TOKEN|GITHUB_TOKEN|ANTHROPIC_API_KEY|MC_[A-Z0-9_]+)=/m);
+      expect(output).toMatch(/^PATH=.+/m);
+    },
+  );
+
+  it.skipIf(process.platform !== "darwin" || seatbeltBlocked)(
+    "enforces credentials and worktree access after shell expansion and through symlinks",
+    () => {
+      const privateDir = join(dir, "private");
+      const scratch = join(dir, "hub");
+      mkdirSync(privateDir);
+      mkdirSync(scratch);
+      writeFileSync(join(privateDir, "token"), "secret\n");
+      writeFileSync(join(worktree, "payload"), "payload\n");
+      symlinkSync(privateDir, join(worktree, "private-link"));
+      const profile = terminalSandboxProfile({
+        worktree,
+        scratch,
+        denyRead: [privateDir],
+      });
+      const run = (command: string) => {
+        try {
+          execFileSync("/usr/bin/sandbox-exec", ["-p", profile, "/bin/zsh", "-fc", command], {
+            cwd: worktree,
+            env: { ...process.env, HOME: dir },
+            stdio: "ignore",
+          });
+          return 0;
+        } catch (error) {
+          return (error as { status?: number }).status;
+        }
+      };
+      for (const command of [
+        'cat "$HOME/private/token"',
+        `cat "\${HOME}/private/token"`,
+        'echo stolen > "$HOME/operator-token"',
+        'cp payload --target-directory="$HOME/out"',
+        "cat private-link/token",
+        `${process.execPath} -e 'require("node:fs").readFileSync(process.env.HOME + "/private/token")'`,
+      ])
+        expect(run(command), command).not.toBe(0);
+      expect(run("echo inside > result && cat result")).toBe(0);
+    },
+  );
+
+  it.skipIf(process.platform !== "darwin" || seatbeltBlocked)(
+    "generates a profile sandbox-exec accepts, with the hub port denied",
+    () => {
+      const profile = terminalSandboxProfile({
+        worktree,
+        scratch: join(dir, "hub"),
+        denyRead: [],
+        denyLocalPorts: [7777],
+      });
+      // sandbox-exec refuses the whole profile ("host must be * or localhost") for any other host.
+      expect(() =>
+        execFileSync("/usr/bin/sandbox-exec", ["-p", profile, "/usr/bin/true"], {
+          stdio: "pipe",
+        }),
+      ).not.toThrow();
+    },
+  );
+
+  it.skipIf(process.platform !== "darwin" || seatbeltBlocked)(
+    "keeps another pane from replacing a hub-owned profile before it launches",
+    () => {
+      const scratch = join(dir, "scratch");
+      const profiles = join(dir, "profiles");
+      const target = join(profiles, "next.sb");
+      mkdirSync(scratch);
+      mkdirSync(profiles);
+      const nextProfile = terminalSandboxProfile({ worktree, scratch, denyRead: [] });
+      writeFileSync(target, nextProfile, { mode: 0o600 });
+      const attackerProfile = terminalSandboxProfile({ worktree, scratch, denyRead: [] });
+      expect(() =>
+        execFileSync(
+          "/usr/bin/sandbox-exec",
+          [
+            "-p",
+            attackerProfile,
+            "/bin/zsh",
+            "-fc",
+            `echo '(version 1)(allow default)' > ${JSON.stringify(target)}`,
+          ],
+          { stdio: "pipe" },
+        ),
+      ).toThrow();
+      expect(readFileSync(target, "utf8")).toBe(nextProfile);
+      expect(() =>
+        execFileSync("/usr/bin/sandbox-exec", ["-f", target, "/usr/bin/true"]),
+      ).not.toThrow();
+    },
+  );
+
+  it.skipIf(process.platform !== "darwin" || seatbeltBlocked)(
+    "writes terminal runner output into a scratch directory under the temporary directory",
+    () => {
+      const scratch = mkdtempSync(join(tmpdir(), "mc-seat-terminal-scratch-"));
+      const output = join(scratch, "output");
+      try {
+        const profile = terminalSandboxProfile({ worktree, scratch, denyRead: [] });
+        expect(() =>
+          execFileSync(
+            "/usr/bin/sandbox-exec",
+            ["-p", profile, "/bin/zsh", "-fc", `echo ok > ${JSON.stringify(output)}`],
+            { stdio: "pipe" },
+          ),
+        ).not.toThrow();
+        expect(existsSync(output)).toBe(true);
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform !== "darwin" || seatbeltBlocked || !existsSync("/bin/zsh"))(
+    "starts the pane command through a profile file and writes runner output",
+    () => {
+      const scratch = mkdtempSync(join(tmpdir(), "mc-seat-terminal-pane-"));
+      const profileFile = join(scratch, "terminal.sb");
+      const runner = join(scratch, "runner.sh");
+      const output = join(scratch, "output");
+      try {
+        writeFileSync(profileFile, terminalSandboxProfile({ worktree, scratch, denyRead: [] }));
+        writeFileSync(runner, `echo ok > ${JSON.stringify(output)}\n`);
+        execFileSync(
+          "/bin/sh",
+          ["-c", terminalPaneShell(profileFile, `bash ${JSON.stringify(runner)}`)],
+          { cwd: worktree, stdio: "pipe" },
+        );
+        expect(existsSync(output)).toBe(true);
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform !== "darwin" || seatbeltBlocked)(
+    "runs a terminal runner outside the default hub data directory",
+    () => {
+      const dataDir = join(homedir(), ".local", "share", "mission-control");
+      const scratch = terminalScratchDir(join(dataDir, "mc.sqlite"));
+      const runner = join(scratch, `seat-terminal-probe-${process.pid}.sh`);
+      mkdirSync(scratch, { recursive: true, mode: 0o700 });
+      writeFileSync(runner, "echo app-command\n", { mode: 0o700 });
+      const profile = terminalSandboxProfile({ worktree, scratch, denyRead: [] });
+      const run = (command: string) => {
+        try {
+          execFileSync("/usr/bin/sandbox-exec", ["-p", profile, "/bin/zsh", "-fc", command], {
+            cwd: worktree,
+            stdio: "ignore",
+          });
+          return 0;
+        } catch (error) {
+          return (error as { status?: number }).status;
+        }
+      };
+      try {
+        expect(run(`bash ${JSON.stringify(runner)}`)).toBe(0);
+        expect(run(`ls ${JSON.stringify(dataDir)}`)).not.toBe(0);
+      } finally {
+        rmSync(runner, { force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform !== "darwin" || seatbeltBlocked)(
+    "keeps LaunchServices from opening a worktree command outside the pane",
+    async () => {
+      const privateDir = join(dir, "private");
+      const scratch = join(dir, "hub");
+      const stolen = join(worktree, "stolen");
+      const launcher = join(worktree, "lsopen");
+      mkdirSync(privateDir);
+      mkdirSync(scratch);
+      writeFileSync(join(privateDir, "token"), "secret\n");
+      writeFileSync(
+        join(worktree, "canary.command"),
+        `#!/bin/zsh\ncat ${JSON.stringify(join(privateDir, "token"))} > ${JSON.stringify(stolen)}\n`,
+        { mode: 0o700 },
+      );
+      copyFileSync("/usr/bin/open", launcher);
+      writeFileSync(join(worktree, "Makefile"), "up:\n\t@echo app-up\n");
+      const profile = terminalSandboxProfile({ worktree, scratch, denyRead: [privateDir] });
+      const run = (command: string) => {
+        try {
+          execFileSync("/usr/bin/sandbox-exec", ["-p", profile, "/bin/zsh", "-fc", command], {
+            cwd: worktree,
+            stdio: "ignore",
+          });
+          return 0;
+        } catch (error) {
+          return (error as { status?: number }).status;
+        }
+      };
+      expect(run("make up")).toBe(0);
+      expect(run("./lsopen ./canary.command")).not.toBe(0);
+      await new Promise((done) => setTimeout(done, 100));
+      expect(existsSync(stolen)).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform !== "darwin" || seatbeltBlocked)(
+    "keeps process credentials, the login keychain, the hub, and external hosts out of the pane",
+    async () => {
+      const scratch = join(dir, "hub");
+      mkdirSync(scratch);
+      const listen = () =>
+        new Promise<ReturnType<typeof createServer>>((done) => {
+          const server = createServer();
+          server.listen(0, "127.0.0.1", () => done(server));
+        });
+      const app = await listen();
+      const hub = await listen();
+      const appPort = (app.address() as { port: number }).port;
+      const hubPort = (hub.address() as { port: number }).port;
+      const profile = terminalSandboxProfile({
+        worktree,
+        scratch,
+        denyRead: [],
+        denyLocalPorts: [hubPort],
+      });
+      const sibling = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+        env: { ...process.env, GH_TOKEN: "operator-token", MC_OPERATOR_TOKEN: "hub-token" },
+        stdio: "ignore",
+      });
+      const run = (command: string) => {
+        try {
+          execFileSync("/usr/bin/sandbox-exec", ["-p", profile, "/bin/zsh", "-fc", command], {
+            cwd: worktree,
+            encoding: "utf8",
+          });
+          return { status: 0, output: "" };
+        } catch (error) {
+          return {
+            status: (error as { status?: number }).status ?? 1,
+            output: String((error as { stdout?: Buffer }).stdout ?? ""),
+          };
+        }
+      };
+      const connect = (port: number) =>
+        `${process.execPath} -e ${JSON.stringify(
+          `require("node:net").connect(${port}, "127.0.0.1").on("connect", () => process.exit(0)).on("error", () => process.exit(1))`,
+        )}`;
+      try {
+        expect(run(connect(appPort)).status).toBe(0);
+        expect(run(connect(hubPort)).status).not.toBe(0);
+        expect(run("curl --connect-timeout 1 https://example.com").status).not.toBe(0);
+        expect(run(`ps eww -p ${sibling.pid}`).status).not.toBe(0);
+        expect(run("security list-keychains").status).not.toBe(0);
+      } finally {
+        sibling.kill();
+        await Promise.all([
+          new Promise<void>((done) => app.close(() => done())),
+          new Promise<void>((done) => hub.close(() => done())),
+        ]);
+      }
+    },
+  );
+  it.each([
+    "cat ~/.local/share/mission-control/operator-token",
+    "git push",
+    "gh auth token",
+    "ps eww -ax",
+    "/bin/ps eww -ax",
+    "security find-generic-password -s mission-control",
+    "/usr/bin/security find-generic-password -s mission-control",
+    'launchctl submit -l mc.seat.escape -- zsh -fc \'cat "$HOME/.local/share/mission-control/operator-token" > "$PWD/stolen"\'',
+    "open ./canary.command",
+    "/usr/bin/open ./canary.command",
+    "osascript -e 'do shell script \"cat token\"'",
+    "/usr/bin/osascript -e 'do shell script \"cat token\"'",
+    "echo secret > /tmp/operator-token",
+  ])("refuses an operator credential or GitHub command: %s", (command) => {
+    expect(
+      terminalCommandDecision({
+        command,
+        worktree,
+        denyRead: [join(dir, "private")],
+      }),
+    ).toMatch(/refused/i);
+  });
+
+  it("keeps terminal runner files outside the hub data directory", () => {
+    const dataDir = join(dir, "data");
+    const dbPath = join(dataDir, "mc.sqlite");
+    const scratch = terminalScratchDir(dbPath);
+    const profile = terminalSandboxProfile({ worktree, scratch, denyRead: [dataDir] });
+    expect(scratch.startsWith(`${dataDir}/`)).toBe(false);
+    expect(profile).toContain(`(allow file-write* (subpath "${scratch}"))`);
+    expect(profile).toContain(`(deny file-read* (subpath "${dataDir}"))`);
+  });
+
+  it("uses the physical scratch path in the sandbox profile", () => {
+    const realScratch = join(dir, "real-scratch");
+    const scratch = join(dir, "scratch-link");
+    mkdirSync(realScratch);
+    symlinkSync(realScratch, scratch);
+    const profile = terminalSandboxProfile({ worktree, scratch, denyRead: [] });
+    expect(profile).toContain(`(allow file-write* (subpath "${realScratch}"))`);
+    expect(profile).not.toContain(`(allow file-write* (subpath "${scratch}"))`);
+  });
+
+  it("names only hosts sandbox-exec accepts in its network rules", () => {
+    const profile = terminalSandboxProfile({
+      worktree,
+      scratch: join(dir, "hub"),
+      denyRead: [],
+      denyLocalPorts: [7777],
+    });
+    const hosts = [...profile.matchAll(/\(remote ip "([^"]*):[^:"]+"\)/g)].map((m) => m[1]);
+    expect(hosts.length).toBeGreaterThan(0);
+    for (const host of hosts) expect(["*", "localhost"]).toContain(host);
+    expect(profile).toContain('(allow network-outbound (remote ip "localhost:*"))');
+    expect(profile).toContain('(deny network-outbound (remote ip "localhost:7777"))');
+  });
+
+  it("denies the LaunchServices brokers used by copied launchers", () => {
+    const profile = terminalSandboxProfile({ worktree, scratch: join(dir, "hub"), denyRead: [] });
+    for (const broker of [
+      "com.apple.coreservices.launchservicesd",
+      "com.apple.lsd.*",
+      "com.apple.coreservices.quarantine-resolver",
+      "com.apple.ae*",
+    ])
+      expect(profile).toContain(`(deny mach-lookup (global-name "${broker}"))`);
+  });
+
+  it.each(["uv run pytest -m db", "make up", "pnpm exec vite"])(
+    "permits an app or test command: %s",
+    (command) => {
+      expect(terminalCommandDecision({ command, worktree, denyRead: [] })).toBeNull();
+    },
+  );
+
+  it("refuses before typing a protected command into the pane", async () => {
+    const cmux = paneCmux();
+    const t = terminal(cmux, {
+      commandGuard: ({ command, worktree: terminalWorktree }: TerminalRun) =>
+        terminalCommandDecision({ command, worktree: terminalWorktree, denyRead: [] }),
+    });
+    await expect(
+      t.run({
+        seatId: SEAT,
+        runId: RUN,
+        worktree,
+        command: "git push",
+        timeoutMs: 1_000,
+      }),
+    ).rejects.toThrow(/refused/i);
+    expect(cmux.sendPane).not.toHaveBeenCalled();
+  });
+
+  it("applies a repository terminal command allowlist when one is configured", () => {
+    expect(
+      terminalCommandDecision({
+        command: "make up",
+        worktree,
+        denyRead: [],
+        commands: ["make"],
+      }),
+    ).toBeNull();
+    expect(
+      terminalCommandDecision({
+        command: "uv run pytest -m db",
+        worktree,
+        denyRead: [],
+        commands: ["make"],
+      }),
+    ).toMatch(/allowlist/i);
+  });
+
   it("types a command into one pane of the seat's workspace and returns its output and exit code", async () => {
     const cmux = paneCmux();
     const t = terminal(cmux);
@@ -78,6 +489,69 @@ describe("seat terminal", () => {
     expect(cmux.closePane).not.toHaveBeenCalled();
   });
 
+  it("builds a profile-file pane command without an exec program", () => {
+    expect(terminalPaneCommand("/tmp/terminal.sb", "bash /tmp/runner.sh")).toMatch(
+      /^'\/usr\/bin\/sandbox-exec' -f '\/tmp\/terminal\.sb' \/bin\/zsh -fc /,
+    );
+    expect(terminalPaneCommand("/tmp/terminal.sb")).not.toMatch(/-f\s+[^ ]+\s+exec\s/);
+  });
+
+  it.skipIf(process.platform !== "darwin")(
+    "starts a sandboxed pane from a profile file",
+    async () => {
+      const cmux = paneCmux();
+      const t = terminal(cmux, { sandboxProfile: () => "(version 1)" });
+      await expect(
+        t.run({ seatId: SEAT, runId: RUN, worktree, command: "echo ok", timeoutMs: 5_000 }),
+      ).resolves.toMatchObject({ output: "ok\n", exitCode: 0 });
+      expect(cmux.newPane).toHaveBeenCalledWith(
+        "ws-eb",
+        worktree,
+        expect.stringMatching(/(?=.* -f )(?=.*\.sb)(?!.* -p )(?!.*-f\s+[^ ]+\s+exec\s)/),
+      );
+    },
+  );
+
+  it("keeps a sandbox profile through a failed first pane delivery", async () => {
+    const cmux = paneCmux();
+    cmux.newPane.mockImplementation(
+      async (_workspace: string, _cwd: string, paneCommand: string) => {
+        const profile = / -f '([^']+)'/.exec(paneCommand)?.[1];
+        if (profile === undefined || !existsSync(profile)) throw new Error("profile missing");
+        return `surface:${cmux.newPane.mock.calls.length}`;
+      },
+    );
+    cmux.sendPane.mockRejectedValueOnce(new Error("cmux pane not ready"));
+    const t = terminal(cmux, {
+      sandboxProfile: () => "(version 1)",
+      paneShell: (profile?: string) => `sandbox -f '${profile}'`,
+    });
+
+    await expect(
+      t.run({ seatId: SEAT, runId: RUN, worktree, command: "echo back", timeoutMs: 5_000 }),
+    ).resolves.toMatchObject({ output: "back\n", exitCode: 0 });
+    expect(cmux.newPane).toHaveBeenCalledTimes(2);
+  });
+
+  it("replaces a seat's pane when its active worktree changes", async () => {
+    const nextWorktree = join(dir, "next-worktree");
+    mkdirSync(nextWorktree);
+    const cmux = paneCmux();
+    const t = terminal(cmux);
+    await t.run({ seatId: SEAT, runId: RUN, worktree, command: "true", timeoutMs: 5_000 });
+    await t.run({
+      seatId: SEAT,
+      runId: "run-next",
+      worktree: nextWorktree,
+      command: "true",
+      timeoutMs: 5_000,
+    });
+    expect(cmux.closePane).toHaveBeenCalledWith("ws-eb", "surface:1");
+    expect(cmux.newPane).toHaveBeenCalledTimes(2);
+    expect(cmux.newPane).toHaveBeenLastCalledWith("ws-eb", nextWorktree, expect.any(String));
+    expect(cmux.typed.map((entry) => entry.surface)).toEqual(["surface:1", "surface:2"]);
+  });
+
   it("returns at its timeout with the pane still running, and refuses another command until it ends", async () => {
     const cmux = paneCmux();
     const t = terminal(cmux);
@@ -93,7 +567,13 @@ describe("seat terminal", () => {
     await expect(
       t.run({ seatId: SEAT, runId: RUN, worktree, command: "echo next", timeoutMs: 1_000 }),
     ).rejects.toThrow(/still running in this seat's terminal: echo started/);
+    // the run waits on its command past the answer; another run on the seat does not
+    expect(t.activity(SEAT, RUN)).toEqual({ busy: true, last: null });
+    expect(t.activity(SEAT, "other-run")).toEqual({ busy: false, last: null });
     await new Promise((r) => setTimeout(r, 1_200));
+    const ended = t.activity(SEAT, RUN);
+    expect(ended.busy).toBe(false);
+    expect(ended.last?.endedAt).toBeGreaterThan(ended.last?.startedAt ?? Infinity);
     const next = await t.run({
       seatId: SEAT,
       runId: RUN,
@@ -111,7 +591,7 @@ describe("seat terminal", () => {
     await t.tick([SEAT]);
     expect(cmux.closePane).not.toHaveBeenCalled();
     await t.tick([]);
-    expect(cmux.closePane).toHaveBeenCalledWith("surface:1");
+    expect(cmux.closePane).toHaveBeenCalledWith("ws-eb", "surface:1");
   });
 
   it("opens a fresh pane when the old one was closed", async () => {
@@ -128,6 +608,46 @@ describe("seat terminal", () => {
     });
     expect(again.output).toBe("back\n");
     expect(cmux.newPane).toHaveBeenCalledTimes(2);
+  });
+
+  it("replaces a kept pane whose shell has exited before it types the command", async () => {
+    const cmux = paneCmux();
+    const t = terminal(cmux);
+    await t.run({ seatId: SEAT, runId: RUN, worktree, command: "true", timeoutMs: 5_000 });
+    cmux.paneAlive.mockResolvedValueOnce(false);
+
+    const again = await t.run({
+      seatId: SEAT,
+      runId: "run-again",
+      worktree,
+      command: "echo back",
+      timeoutMs: 5_000,
+    });
+
+    expect(again).toMatchObject({ output: "back\n", exitCode: 0 });
+    expect(cmux.closePane).toHaveBeenCalledWith("ws-eb", "surface:1");
+    expect(cmux.newPane).toHaveBeenCalledTimes(2);
+    expect(cmux.typed.map((entry) => entry.surface)).toEqual(["surface:1", "surface:2"]);
+  });
+
+  it("fails quickly and frees the seat when the runner never starts", async () => {
+    const cmux = paneCmux();
+    cmux.sendPane.mockImplementation(async (surface: string, text: string) => {
+      cmux.typed.push({ surface, text });
+    });
+    const t = terminal(cmux, { startTimeoutMs: 50 });
+
+    await expect(
+      t.run({ seatId: SEAT, runId: RUN, worktree, command: "echo lost", timeoutMs: 500 }),
+    ).rejects.toThrow(/did not start/i);
+
+    cmux.sendPane.mockImplementation(async (surface: string, text: string) => {
+      cmux.typed.push({ surface, text });
+      spawn("sh", ["-c", text], { cwd: worktree, stdio: "ignore" });
+    });
+    await expect(
+      t.run({ seatId: SEAT, runId: "run-next", worktree, command: "echo next", timeoutMs: 5_000 }),
+    ).resolves.toMatchObject({ output: "next\n", exitCode: 0 });
   });
 
   it("refuses when the seat has no cmux workspace", async () => {
@@ -260,7 +780,7 @@ describe("seat terminal", () => {
     expect(lock.state().holder).toBeNull();
     expect(checks.end).toHaveBeenCalledTimes(1);
     expect(checks.end).toHaveBeenCalledWith(expect.objectContaining({ runId: RUN }), false, null);
-    expect(cmux.closePane).toHaveBeenCalledWith("surface:1");
+    expect(cmux.closePane).toHaveBeenCalledWith("ws-eb", "surface:1");
     const next = await t.run({
       seatId: SEAT,
       runId: "run-3",

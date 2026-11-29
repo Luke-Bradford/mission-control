@@ -14,10 +14,12 @@ import {
   FLIGHT_LOOPS_SETTING,
   FLIGHT_MAIN_SETTING,
   FLIGHT_MERGE_STALL_MS,
+  FLIGHT_MESSAGE_UNDELIVERED_MS,
   FLIGHT_METRICS_DAY_MS,
   FLIGHT_OLD_PARK_MS,
   FLIGHT_RED_PR_IDLE_MS,
   FLIGHT_RETIRED_SIGNAL_KINDS,
+  FLIGHT_SEAT_WAITING_MS,
   FLIGHT_SIGNAL_KEEP_MS,
   FLIGHT_SIGNALS_SETTING,
   type FlightSignal,
@@ -33,12 +35,14 @@ import {
   noReportExitReason,
   type PullRequestView,
   parkedEventText,
+  type Run,
   seatDef,
   WAITING_OPERATOR_LABEL,
   WAKE_STUCK_KEY_SUFFIX,
 } from "@mc/core";
 import type { CcConfig, CrewSessionConfig } from "../config.ts";
 import { overrunText, tickLogOf } from "../engine/ticks.ts";
+import { storedSeatWaiting } from "../hud/seat-waiting.ts";
 import { parseJson } from "../json.ts";
 import type { Store } from "../store.ts";
 
@@ -305,6 +309,27 @@ export function flightLoopHeartbeat(
   cache.written[source] = at;
 }
 
+/**
+ * The messages, sent at or before `before`, that each seat idle on its open run has not taken: the
+ * `message_undelivered` signal's facts, and the watch's next deadlines.
+ */
+export function idleSeatsOwed(
+  store: Store,
+  session: CrewSessionConfig,
+  before: number,
+): { seat: string; run: Run; owed: { id: string; at: number; from: string }[] }[] {
+  const out: { seat: string; run: Run; owed: { id: string; at: number; from: string }[] }[] = [];
+  for (const seat of session.seats) {
+    const row = store.seatSession(seat.id);
+    if (row?.state !== "idle" || row.runId === null) continue;
+    const run = store.run(row.runId);
+    if (run === null || run.endedAt !== null) continue;
+    const owed = store.undeliveredCommsTo(seat.id, run.id, run.startedAt, before);
+    if (owed.length > 0) out.push({ seat: seat.id, run, owed });
+  }
+  return out;
+}
+
 export function flightSignals(i: {
   config: CcConfig;
   store: Store;
@@ -545,6 +570,36 @@ export function flightSignals(i: {
         `${seat.id} idle since ${new Date(since).toISOString()}; eligibleToStart queued ${work.repoId}#${work.issue}`,
       );
     }
+  }
+  // a seat idle at its prompt with its run unreported: FLIGHT answers or unblocks it, told once.
+  // A run whose question is open has already reached FLIGHT: its question wakes it instead.
+  const asking = new Set(store.openQuestions().map((q) => q.runId));
+  for (const seat of session.seats) {
+    const waiting = storedSeatWaiting(store, seat.id);
+    if (waiting === null || now - waiting.since < FLIGHT_SEAT_WAITING_MS) continue;
+    if (asking.has(waiting.runId)) continue;
+    const run = store.run(waiting.runId);
+    raise(
+      "seat_waiting",
+      `${waiting.runId}:${waiting.since}`,
+      waiting.since,
+      `${seat.id} run ${waiting.runId} (${run?.ticket ?? "no ticket"}) has sat idle since ${new Date(waiting.since).toISOString()} without its report, ${waiting.text}`,
+    );
+  }
+  // a message a seat idle on its run has not taken in 5 minutes: it may never reach it, told once
+  for (const { seat, run, owed } of idleSeatsOwed(
+    store,
+    session,
+    now - FLIGHT_MESSAGE_UNDELIVERED_MS,
+  )) {
+    const oldest = owed[0];
+    if (oldest === undefined) continue;
+    raise(
+      "message_undelivered",
+      `${run.id}:${oldest.id}`,
+      oldest.at,
+      `${seat} run ${run.id} (${run.ticket ?? "no ticket"}) is idle and has not taken ${owed.map((m) => `${m.id} from ${m.from} at ${new Date(m.at).toISOString()}`).join(", ")}`,
+    );
   }
   for (const seat of session.seats) {
     const row = store.seatSession(seat.id);

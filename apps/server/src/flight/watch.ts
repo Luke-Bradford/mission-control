@@ -25,6 +25,7 @@ import {
   FLIGHT_HOUR_MS,
   FLIGHT_IDLE_SEAT_WAKE_MS,
   FLIGHT_MAX_WAKES,
+  FLIGHT_MESSAGE_UNDELIVERED_MS,
   FLIGHT_MIN_WAKE_GAP_MS,
   FLIGHT_NOTE_KEY,
   FLIGHT_OPERATOR_WAKE_GAP_MS,
@@ -63,7 +64,7 @@ import { wakePieces } from "../telemetry/prompt-cost.ts";
 import { operatorOnlyFacts, readFlightMode } from "./mode.ts";
 import { markRetrospectiveShown, prepareRetrospective, retrospectiveDue } from "./retrospective.ts";
 import { autoLiftRunaway } from "./runaway.ts";
-import { markFlightSignalsShown } from "./signals.ts";
+import { idleSeatsOwed, markFlightSignalsShown } from "./signals.ts";
 import {
   deliveredFacts,
   type FlightWakeSnapshot,
@@ -85,6 +86,7 @@ import {
   recordNextFlightWake,
   recordWakeReasons,
   trackIdleSeat,
+  undeliveredChange,
   unreadOperatorComms,
   urgentChange,
   wakeFacts,
@@ -125,6 +127,9 @@ export interface FlightWatchDeps {
   blocked?: (seatId: string) => boolean;
   now?: () => number;
   log?: (line: string) => void;
+  /** A durable hub-start notice that belongs in FLIGHT's first fresh-session message. */
+  startupNotice?: () => string | null;
+  clearStartupNotice?: () => void;
 }
 
 export interface FlightWatch {
@@ -173,6 +178,9 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
   const { config, store, bus, supervisor, enabled } = deps;
   const now = deps.now ?? Date.now;
   const log = deps.log ?? (() => {});
+  /** The wake's preface with a pending hub-start notice after it: it sits above the digest line. */
+  const withStartupNotice = (preface: string, notice = deps.startupNotice?.() ?? ""): string =>
+    [preface, notice].filter((part) => part !== "").join(" ");
 
   /** The run that has been asked for its handover, and when. */
   let handover: { runId: string; at: number } | null = null;
@@ -577,9 +585,10 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
             state,
             digest,
             causes.length > 0 ? causes : ["initial"],
-            freshStartLine(note ?? null),
+            withStartupNotice(freshStartLine(note ?? null)),
           ),
         });
+        deps.clearStartupNotice?.();
         clearDown(t);
         processGone = false;
         lastStartThrew = false;
@@ -717,12 +726,21 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
       conflicts: await deps.conflicts?.(found.session.repoId),
     });
     const wake = modeFacts(wakeFacts(state));
+    // A FLIGHT session can outlive a hub restart. Its restart cause is a wake fact of its own,
+    // so it is delivered even when nothing else changed while the hub was down.
+    const startupNotice = deps.startupNotice?.() ?? "";
+    const startupNoticePending = startupNotice !== "";
     const listed = hasFacts(wake);
     // a seat's question still unanswered at 10 minutes wakes FLIGHT a second time (#2285)
     const asked = new Set(state.questions.map((q) => q.id));
     for (const q of store.openQuestions())
       if (asked.has(q.id) && t - q.at < FLIGHT_QUESTION_REWAKE_MS)
         later(q.at + FLIGHT_QUESTION_REWAKE_MS - t);
+    // a message an idle seat has not taken is looked at again when its 5 minutes are up (#2342)
+    for (const { owed } of idleSeatsOwed(store, found.session, t))
+      for (const m of owed)
+        if (t - m.at < FLIGHT_MESSAGE_UNDELIVERED_MS)
+          later(m.at + FLIGHT_MESSAGE_UNDELIVERED_MS - t);
     recordNextFlightWake(store, found.session.repoId, nextWakeAt(state, t));
     // FLIGHT's writes are stopped until the operator lifts the breaker: a wake could only idle
     if (state.breaker.tripped) {
@@ -733,15 +751,17 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
     // only things that went away since the last wake (a question answered, a message read) tell FLIGHT nothing new
     if (onlySettled(lastFacts, wake)) lastFacts = wake;
     // only a changed fact wakes FLIGHT: a wait, or work it has not got to, stays silent until it changes
-    const due = wake !== lastFacts && listed;
+    const due = (wake !== lastFacts && listed) || startupNoticePending;
     // an operator message, a seat's question and the like wake FLIGHT at once; a failure waits out the gap
-    const urgent = urgentChange(lastFacts, wake);
+    const urgent = startupNoticePending || urgentChange(lastFacts, wake);
     const since = Math.max(lastWakeAt, lastTurnEndAt);
-    const gap = urgent
-      ? (state.wake?.operator?.length ?? 0) > 0
-        ? FLIGHT_OPERATOR_WAKE_GAP_MS
-        : FLIGHT_MIN_WAKE_GAP_MS
-      : FLIGHT_BATCH_MS;
+    const gap = undeliveredChange(lastFacts, wake)
+      ? 0
+      : urgent
+        ? (state.wake?.operator?.length ?? 0) > 0
+          ? FLIGHT_OPERATOR_WAKE_GAP_MS
+          : FLIGHT_MIN_WAKE_GAP_MS
+        : FLIGHT_BATCH_MS;
     if (due && t - since < gap) {
       later(since + gap - t);
       recordNextFlightWake(store, found.session.repoId, nextWakeAt(state, t, since + gap));
@@ -755,11 +775,15 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
       );
       const causes = changedWakeFacts(lastFacts, wake);
       if (
-        (await supervisor.send(runId, wakeKey(runId, n + 1), wakeLine(state, digest, causes), {
-          wake: n + 1,
-          pieces: wakePieces(digest),
-        })) === "sent"
+        (await supervisor.send(
+          runId,
+          wakeKey(runId, n + 1),
+          wakeLine(state, digest, causes, withStartupNotice("", startupNotice)),
+          { wake: n + 1, pieces: wakePieces(digest) },
+        )) === "sent"
       ) {
+        // a FLIGHT that outlived the hub's restart hears its cause here, once
+        deps.clearStartupNotice?.();
         delivered = { runId, snapshot };
         markFlightSignalsShown(store, state, t);
         markPrsShown(store, state);

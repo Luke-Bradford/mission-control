@@ -30,8 +30,10 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import {
+  COMMS_MC,
   evidenceSectionText,
   LOOPBACK_HOST,
+  mergeToolActivity,
   QA_RETENTION_DAYS,
   type RepoId,
   ROLE_PROMPT_DIR,
@@ -53,7 +55,7 @@ import {
   githubToken,
   makeGql,
 } from "./collectors/github.ts";
-import { commsInboxContext } from "./comms/index.ts";
+import { commsInboxContext, sendComms } from "./comms/index.ts";
 import {
   messageUnpausedSeat,
   pauseAwareSupervisor,
@@ -63,6 +65,7 @@ import {
 import { ensureConfigFile, starterLogText } from "./config/hub-settings.ts";
 import { loadProfiles, PROFILES_FILE } from "./config/profiles.ts";
 import {
+  agentIds,
   ConfigError,
   crewAllowed,
   findHubRoot,
@@ -95,6 +98,7 @@ import { hudShotStore } from "./flight/hud-store.ts";
 import { MergeConflicts } from "./flight/merge-conflicts.ts";
 import { deliversToFlight, readFlightMode } from "./flight/mode.ts";
 import { operatorCall } from "./flight/operator-call.ts";
+import { flightSeat } from "./flight/seat.ts";
 import { createCrewTidy } from "./flight/tidy.ts";
 import { createFlightTools } from "./flight/tools.ts";
 import { createFlightWatch } from "./flight/watch.ts";
@@ -108,6 +112,7 @@ import {
 import { lockChanged, TestLock } from "./guard/lock.ts";
 import { processAlive } from "./guard/process-alive.ts";
 import { attentionItems, markHubStarted, NO_LOCK } from "./hud/hud.ts";
+import { workspaceWaitingText } from "./hud/seat-waiting.ts";
 import { createGh, ghCommand } from "./mcp/gh.ts";
 import { McpCalls } from "./mcp/server.ts";
 import { RunTokens } from "./mcp/tokens.ts";
@@ -118,7 +123,12 @@ import {
   prTextProblem,
   readKnown,
 } from "./mcp/tools.ts";
-import { newOperatorToken, writeControllerToken, writeOperatorToken } from "./operator.ts";
+import {
+  newOperatorToken,
+  operatorTokenMatches,
+  writeControllerToken,
+  writeOperatorToken,
+} from "./operator.ts";
 import { peerIsSeat } from "./peer-process.ts";
 import { createPrEvidence, evidenceReviewDeps } from "./pr-evidence/capture.ts";
 import { evidenceDemoRender } from "./pr-evidence/demo-render.ts";
@@ -160,6 +170,7 @@ import { watchPreviewParent } from "./runtime/preview-parent.ts";
 import { installHubErrorHandlers } from "./runtime/process-errors.ts";
 import { restoreRuns } from "./runtime/restore.ts";
 import { createSupervisor, type Supervisor } from "./runtime/supervisor.ts";
+import { endUnconfiguredRuns, UNCONFIGURED_RUN_REASON } from "./runtime/unconfigured-runs.ts";
 import { createScheduler, refreshOnSeatFree } from "./scheduler.ts";
 import { CREW_APP_DEFAULTS, CREW_APP_STATE_SETTING, createCrewApps } from "./sessions/apps.ts";
 import { createSessionChecks } from "./sessions/checks.ts";
@@ -167,7 +178,15 @@ import { applyCmuxSessionEvent, startCmuxEvents } from "./sessions/events.ts";
 import { createBranchPrs } from "./sessions/pr.ts";
 import { createSessions, probeLocal, SESSIONS_APP_WATCH_MS } from "./sessions/sessions.ts";
 import { createSessionSidebar } from "./sessions/sidebar.ts";
-import { createSeatTerminal, type SeatTerminal, terminalSuite } from "./sessions/terminal.ts";
+import {
+  createSeatTerminal,
+  type SeatTerminal,
+  terminalCommandPolicy,
+  terminalProfileDir,
+  terminalSandboxProfile,
+  terminalScratchDir,
+  terminalSuite,
+} from "./sessions/terminal.ts";
 import { createSessionWatch } from "./sessions/watch.ts";
 import { onSignal } from "./shutdown.ts";
 import { crewDir } from "./store/crew-paths.ts";
@@ -187,6 +206,12 @@ import {
   UPDATE_EXIT_DELAY_MS,
   UPDATE_LOG,
 } from "./update.ts";
+import {
+  createHubWatchdog,
+  HUB_WATCHDOG_RESTART_SETTING,
+  realWatchdogProbe,
+  WATCHDOG_INTERVAL_MS,
+} from "./watchdog.ts";
 
 export const HOST = LOOPBACK_HOST;
 /** `pnpm build` output of apps/web, served by this process. */
@@ -245,6 +270,7 @@ export async function main(): Promise<void> {
   mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
   chmodSync(dirname(dbPath), 0o700); // tighten a directory that already existed, too
   const operatorToken = newOperatorToken(); // per boot; FLIGHT alone also receives it in memory
+  let bootstrapCapability: string | undefined = newOperatorToken();
   writeOperatorToken(dirname(dbPath), operatorToken);
   const controllerToken = newOperatorToken(); // the controller's own key, per boot
   writeControllerToken(dirname(dbPath), controllerToken);
@@ -964,14 +990,38 @@ export async function main(): Promise<void> {
       enabled: () => engine.status().on,
       now: Date.now,
       log: (text) => log(text),
-      textAllowed: async (text, repo, pr) =>
-        prTextProblem(text, {
+      textAllowed: async (text, repo, pr) => {
+        const problem = prTextProblem(text, {
           repo,
           issue: pr,
           known: await readKnown(mcDeps, "external_review"),
           label: "QA review",
           allowOwnRepoRefs: true,
-        }) === null,
+        });
+        return problem?.problem ?? null;
+      },
+      tellFlight: async (repoId, prNumber, problem) => {
+        const flight = flightSeat(config);
+        if (flight === null) return false;
+        await sendComms(
+          {
+            store,
+            crew: () => agentIds(config),
+            knownSecrets: () => readKnown(mcDeps, "external_review_notification"),
+            now: Date.now,
+            notify: deliverComms,
+            senderKind: "hub",
+          },
+          COMMS_MC,
+          {
+            to: flight.seat.id,
+            label: "none",
+            ref: `PR ${prNumber}`,
+            text: `External review for ${repoId} PR ${prNumber} was withheld by the GitHub text check: ${problem}. Post a cleaned summary from Mission Control.`,
+          },
+        );
+        return true;
+      },
     }),
     ...(prEvidence === undefined ? {} : { evidence: prEvidence }),
     board: engineBoard,
@@ -1020,6 +1070,12 @@ export async function main(): Promise<void> {
         },
         seatId,
       ),
+    toolActivity: (seatId, runId) => {
+      const mcp = mcpCalls.activity(runId);
+      return seatTerminal === null
+        ? mcp
+        : mergeToolActivity(mcp, seatTerminal.activity(seatId, runId));
+    },
     enabled: engineOn,
     crewOn: () => supervisor.status().enabled,
     hubStartedAt,
@@ -1096,9 +1152,11 @@ export async function main(): Promise<void> {
       set: (value) => store.setSetting(CREW_APP_STATE_SETTING, value),
     },
   });
+  const terminalDir = terminalScratchDir(dbPath);
   seatTerminal = createSeatTerminal({
     cmux,
-    dir: join(dirname(dbPath), "seat-terminal"),
+    dir: terminalDir,
+    profileDir: terminalProfileDir(dbPath),
     checks: checkRecorder,
     lock,
     suiteOf: ({ seatId, worktree, command }) => {
@@ -1107,6 +1165,19 @@ export async function main(): Promise<void> {
         ? null
         : terminalSuite(config, repoId, worktree, command, (c) => checkRecorder.lockedBy(c));
     },
+    commandGuard: ({ seatId, worktree, command }) => {
+      const repoId = store.liveSeatRuns().find((live) => live.seatId === seatId)?.run.repoId;
+      return repoId === undefined
+        ? "Terminal command refused: no repository is active."
+        : terminalCommandPolicy(config, repoId, worktree, command);
+    },
+    sandboxProfile: (worktree) =>
+      terminalSandboxProfile({
+        worktree,
+        scratch: terminalDir,
+        denyRead: config.crew?.denyRead ?? [],
+        denyLocalPorts: [port],
+      }),
     log: (m) => log(m),
   });
   const seatIds = () => config.crew?.sessions.flatMap((s) => s.seats.map((seat) => seat.id)) ?? [];
@@ -1163,6 +1234,7 @@ export async function main(): Promise<void> {
     store,
     costToday: (row) => row.spend?.today.costUsd ?? null,
     lastCheck: (row) => sessionChecks.lastResult(row.id),
+    seatWaiting: (row) => workspaceWaitingText(store, seatIds(), row),
     writes: process.env.MC_NO_LOOP_WRITES !== "1",
     log: (m) => log(m),
   });
@@ -1233,6 +1305,19 @@ export async function main(): Promise<void> {
       cliHold.reason !== null ||
       crewReloader.status().pending.some((p) => p.seatId === seatId),
     log: (line) => log(line),
+    startupNotice: () => {
+      const raw = store.getSetting(HUB_WATCHDOG_RESTART_SETTING);
+      if (raw === null) return null;
+      try {
+        const restart = JSON.parse(raw) as { cause?: unknown };
+        return typeof restart.cause === "string"
+          ? `The hub restarted itself after its watchdog found: ${restart.cause}.`
+          : null;
+      } catch {
+        return null;
+      }
+    },
+    clearStartupNotice: () => store.setSetting(HUB_WATCHDOG_RESTART_SETTING, ""),
   });
 
   // Update runs in this process's own checkout, and never on a preview server.
@@ -1304,6 +1389,24 @@ export async function main(): Promise<void> {
   };
   let leftoverFootprint: Awaited<ReturnType<typeof crewLeftoverFootprint>> | null = null;
   let crewTranscriptFootprint: ReturnType<typeof transcriptFootprint> = null;
+  const watchdog = createHubWatchdog({
+    now: Date.now,
+    probe: realWatchdogProbe,
+    event: (text) => store.addHubEvent(text, Date.now()),
+    notice: (text) =>
+      store.raiseNote({
+        key: "hub-watchdog-restarting",
+        kind: "flag",
+        runId: null,
+        seatId: null,
+        repoId: null,
+        text,
+        at: Date.now(),
+      }),
+    setting: (key) => store.getSetting(key),
+    setSetting: (key, value) => store.setSetting(key, value),
+    exit: (code) => process.exit(code),
+  });
   const app = buildApp({
     crewApps,
     sessions,
@@ -1328,6 +1431,12 @@ export async function main(): Promise<void> {
     operatorToken,
     controllerToken,
     seatPeer: peerIsSeat,
+    consumeBootstrapCapability: (capability) => {
+      if (bootstrapCapability === undefined) return false;
+      if (!operatorTokenMatches(bootstrapCapability, capability)) return false;
+      bootstrapCapability = undefined;
+      return true;
+    },
     gh,
     knownSecrets: mcDeps.knownSecrets,
     deliverComms,
@@ -1339,7 +1448,18 @@ export async function main(): Promise<void> {
     profilesPath,
     // A setup that created fields, or an added repo, refreshes the boards now, not at the next poll.
     refreshBoards: () => scheduler.refreshBoards(),
-    machine: () => scheduler.machine(),
+    machine: () => {
+      const sample = scheduler.machine();
+      const files = watchdog.files();
+      return sample === null
+        ? null
+        : {
+            ...sample,
+            hubOpenFiles: files?.openFiles ?? null,
+            hubOpenFileLimit: files?.limit ?? null,
+          };
+    },
+    watchdogHealth: () => watchdog.health(),
     onStreamCount: (count) => {
       browserStreamCount = count;
     },
@@ -1451,7 +1571,20 @@ export async function main(): Promise<void> {
       log(`crew: restored ${r.tokens} token(s) and ${r.holds} test-lock hold(s)`);
     }
   }
+  let watchdogTimer: ReturnType<typeof setInterval> | null = null;
+  // Fastify takes hooks only before it listens.
+  app.addHook("onClose", async () => {
+    if (watchdogTimer) clearInterval(watchdogTimer);
+  });
   await app.listen({ host: HOST, port });
+  const watchdogTick = () => void watchdog.check();
+  watchdogTick();
+  watchdogTimer = setInterval(watchdogTick, WATCHDOG_INTERVAL_MS);
+  watchdogTimer.unref();
+  if (bootstrapCapability !== undefined)
+    process.stdout.write(
+      `Open Mission Control: http://${HOST}:${port}/?bootstrap=${encodeURIComponent(bootstrapCapability)}\n`,
+    );
   // External service tooling can identify this hub without inspecting a process command line.
   if (!preview) {
     const pidPath = join(dirname(dbPath), "server.pid");
@@ -1462,6 +1595,16 @@ export async function main(): Promise<void> {
   }
   // reviews already in flight when this hub updated keep finishing: they count as asked once
   if (!preview) seedExternalReviewAsks(store, Date.now());
+  // runs of a loop or seat removed from config.yaml: nothing else can end them (#2332). Before the
+  // supervisor resumes runs; a removed seat's set-aside run is ended by the crew reloader's start,
+  // through the supervisor, which then holds the crew lock.
+  for (const id of endUnconfiguredRuns({
+    agents: new Set(agentIds(config)),
+    store,
+    at: Date.now(),
+  })) {
+    log(`ended run ${id}: ${UNCONFIGURED_RUN_REASON}`);
+  }
   scheduler.start();
   supervisor.start();
   if (process.env.MC_NO_LOOP_WRITES !== "1")

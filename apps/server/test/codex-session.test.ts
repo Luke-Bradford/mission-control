@@ -778,9 +778,9 @@ it("does not start a replacement when interruption is acknowledged but not compl
   session.send("first");
   await until(() => expect(events).toContainEqual({ kind: "turn-start" }));
   const acknowledged = vi.fn();
-  const replacement = session
-    .control("interrupt", { onSuccess: acknowledged })
-    .then(() => session.send("replacement"));
+  const replacement = session.control("interrupt", { onSuccess: acknowledged }).then(() => {
+    session.send("replacement");
+  });
   await until(() => expect(acknowledged).toHaveBeenCalledTimes(1));
   expect(recorded().filter((m) => m.method === "turn/start")).toHaveLength(1);
   expect(events.some((e) => e.kind === "result")).toBe(false);

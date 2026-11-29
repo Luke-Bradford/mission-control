@@ -138,8 +138,11 @@ export interface Run {
   loopKind?: LoopKind | null;
   /** SHA-256 of the role brief, generated preamble, and first step prompt. */
   promptHash?: string | null;
-  /** Who ended the run; null while it runs, and on rows from before it was recorded. */
-  endedBy?: "operator" | "engine" | "superseded" | "exit" | null;
+  /**
+   * Who ended the run; null while it runs, and on rows from before it was recorded. `hub`: the hub
+   * closed it because its agent is no longer configured.
+   */
+  endedBy?: "operator" | "engine" | "superseded" | "exit" | "hub" | null;
   /** Absent until a session ends without its loop's report. */
   noReport?: NoReport | null;
 }
@@ -323,6 +326,11 @@ export interface RunLoop {
    * phase it left; `accepted` once the operator accepted that sha.
    */
   uat?: { sha: string; from: LoopPhase; accepted: boolean } | null;
+  /**
+   * When the engine first saw CI results on `sha` while waiting for the repo's review bot: the age
+   * of CI made only of commit statuses, which carry no times. A new head starts it again.
+   */
+  ciSeen?: { sha: string; at: number } | null;
   /**
    * A hold on the run's merge by FLIGHT or the controller (CAPCOM): the engine does not merge
    * while it stands. `from` is the phase the run left when it parked on the hold.
@@ -769,6 +777,11 @@ export interface RunDigest {
    * null; absent on a digest stored before it existed.
    */
   lastText?: string | null;
+  /**
+   * The newest top-level assistant text block whole, cut at SEAT_LAST_MESSAGE_MAX; absent while there
+   * is none and on a digest stored before it existed.
+   */
+  lastMessage?: string | null;
   /** Every frame's tool calls by name; `durationsMs` keeps the last 50. */
   tools: Record<
     string,
@@ -987,6 +1000,10 @@ export interface MachineSample {
   agents: { count: number; rssBytes: number; cpuPct: number } | null;
   /** The test-lock holder's command and every process under it; null when the lock is free. Optional: older stored samples lack it. */
   testRun?: { count: number; rssBytes: number; cpuPct: number } | null;
+  /** File descriptors open in the hub process, measured by the hub watchdog. */
+  hubOpenFiles?: number | null;
+  /** The hub process file-descriptor limit, measured with `ulimit -n`. */
+  hubOpenFileLimit?: number | null;
 }
 
 /** `/api/machine`: the latest sample, with the crew's seat capacity for the Machine panel's agents row. */

@@ -96,6 +96,10 @@ import {
   inertAddedDependencies,
   isManifest,
   isProtectedPath,
+  isPrRefsLine,
+  lessonCommsText,
+  lessonProposedText,
+  lessonSecretText,
   liftPark,
   lockfileProblems,
   MC_AUDIT_ALREADY,
@@ -190,7 +194,7 @@ import {
   prNotRunsText,
   prOpenedByLine,
   protectedPathsText,
-  prPartOfLine,
+  prRefsLine,
   prSecretText,
   pushChecksText,
   pushedText,
@@ -198,6 +202,7 @@ import {
   pushPrDoneText,
   pushReferenceText,
   pushSecretText,
+  REPO_LESSON_MAX,
   REVERT_STRAYS,
   REVIEW_CHECK_IDS,
   REVIEW_CHECK_RESULTS,
@@ -206,6 +211,9 @@ import {
   type RepoRules,
   type ReviewFinding,
   type ReviewRow,
+  RUN_NOTE_LINE_MAX,
+  RUN_NOTE_LINES_MAX,
+  RUN_NOTES_SAVED,
   type Run,
   readOnlyToolText,
   redactSecrets,
@@ -213,9 +221,11 @@ import {
   removeLinkedText,
   removeMissingText,
   removeNotFileText,
+  reportIsPartOf,
   reviewedEventText,
   reviewFor,
   runawayRefusedText,
+  runNotesSecretText,
   SYNC_MAIN_GAP_MIN,
   scanSecrets,
   scanText,
@@ -405,6 +415,14 @@ const TerminalRunArgs = z.strictObject({
 });
 const PrBodyArgs = z.strictObject({ body: text(MC_PR_BODY_MAX) });
 const AskArgs = z.strictObject({ question: text(MC_TEXT_MAX) });
+const noteLines = z.array(z.string().trim().min(1).max(RUN_NOTE_LINE_MAX)).max(RUN_NOTE_LINES_MAX);
+const RunNotesArgs = z.strictObject({
+  done: noteLines.default([]),
+  next: z.string().trim().max(RUN_NOTE_LINE_MAX).default(""),
+  blockers: noteLines.default([]),
+  decisions: noteLines.default([]),
+});
+const ProposeLessonArgs = z.strictObject({ lesson: text(REPO_LESSON_MAX) });
 const CallArgs = z.strictObject({
   reason: text(MC_TEXT_MAX),
   ref: z.string().trim().min(1).max(120).optional(),
@@ -1549,7 +1567,7 @@ export function minorSection(body: string): string | null {
   const at = body.indexOf(MINOR_HEADING);
   if (at === -1) return null;
   const rest = body.slice(at + MINOR_HEADING.length);
-  const end = rest.search(/^(?:#{1,2}\s|(?:Closes|Part of) #\d+\.|Opened by )/m);
+  const end = rest.search(/^(?:#{1,2}\s|(?:Closes|Refs|Part of) #\d+\.|Opened by )/m);
   return `${MINOR_HEADING}${end === -1 ? rest : rest.slice(0, end)}`.trimEnd();
 }
 
@@ -1567,8 +1585,8 @@ export function seatWroteBody(body: string, issue: number): boolean {
 
 /**
  * `body` without the parts the hub adds around a seat's text: its minor-findings section, the
- * closing line and its own line. `section`, when given, goes at the end; a "Part of #n." line is
- * put back after it, so it stays last. `partOf`: the run's latest note says the PR is part of the
+ * closing line and its own line. `section`, when given, goes at the end; a "Refs #n." line (or an
+ * older PR's "Part of #n.") is put back after it as "Refs #n.", so it stays last. `partOf`: the run's latest note says the PR is part of the
  * ticket, so the body gets that line even when it had none.
  */
 export function withEngineSection(
@@ -1578,21 +1596,21 @@ export function withEngineSection(
   partOf = false,
 ): string {
   const own = minorSection(body);
-  const staged = partOf || body.split("\n").some((l) => l.trim() === prPartOfLine(issue));
+  const staged = partOf || body.split("\n").some((l) => isPrRefsLine(l, issue));
   const rest = (own === null ? body : body.replace(own, ""))
     .split("\n")
     .filter(
       (l) =>
         l.trim() !== prClosesLine(issue) &&
-        l.trim() !== prPartOfLine(issue) &&
+        !isPrRefsLine(l, issue) &&
         !/^Opened by .* \(Mission Control\)\.$/.test(l),
     )
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
   const kept = section === null ? rest : `${rest}\n\n${section}`;
-  // a staged PR keeps "Part of #n." as its last line
-  return staged ? `${kept}\n\n${prPartOfLine(issue)}` : kept;
+  // a staged PR keeps "Refs #n." as its last line
+  return staged ? `${kept}\n\n${prRefsLine(issue)}` : kept;
 }
 
 /** Another open writer run whose changes share paths with a commit. */
@@ -1736,7 +1754,7 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
       senderKind: "seat",
       to: COMMS_CREW,
       ticket: live.run.ticket ?? null,
-      text: `Typed in ${ctx.seatId}'s terminal: \`${redactSecrets(command, known).replaceAll("`", "'")}\``,
+      text: `${seatCallSign(ctx.seatId)} ran: \`${redactSecrets(command, known).replaceAll("`", "'")}\``,
     });
     bus.emit("agents");
     try {
@@ -2153,17 +2171,18 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
     // the engine's own section outlives the seat's rewrite
     return editRunPrBody(deps, ctx.runId, prNumber, (current) => {
       const section = minorSection(current);
-      // a staged PR (its note, the seat's text or the PR as it stands says "Part of #n") keeps
-      // "Part of #n." as its last line, after the hub's sections
-      const marker = issue === null ? null : prPartOfLine(issue);
+      // a staged PR (its report, the seat's text or the PR as it stands leaves the ticket open)
+      // keeps "Refs #n." as its last line, after the hub's sections
+      const marker = issue === null ? null : prRefsLine(issue);
       const staged =
         issue !== null &&
         marker !== null &&
         (noteIsPartOf(own, issue) ||
-          noteIsPartOf(deps.store.latestEvidence(run.id)?.note ?? "", issue) ||
-          current.split("\n").some((l) => l.trim() === marker));
+          reportIsPartOf(deps.store.latestEvidence(run.id), issue) ||
+          current.split("\n").some((l) => isPrRefsLine(l, issue)));
       const lines = own.split("\n");
-      const text = (marker !== null && lines.at(-1)?.trim() === marker ? lines.slice(0, -1) : lines)
+      const last = lines.at(-1) ?? "";
+      const text = (issue !== null && isPrRefsLine(last, issue) ? lines.slice(0, -1) : lines)
         .join("\n")
         .trimEnd();
       const joined = section === null ? text : `${text}\n\n${section}`;
@@ -2744,6 +2763,71 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
     });
     bus.emit("attention");
     return { text: CALLED_FLIGHT };
+  }
+
+  /** A secret in seat text the hub keeps: recorded as a guard hit, the text refused. */
+  async function secretIn(ctx: McToolContext, tool: string, text: string): Promise<string | null> {
+    const secret = scanText(tool, text, await readKnown(deps, tool))[0];
+    if (secret === undefined) return null;
+    store.addGuardHit({
+      agentId: ctx.seatId,
+      runId: ctx.runId,
+      rule: "secret",
+      text: mcToolHitText("secret", tool),
+      at: now(),
+    });
+    bus.emit("guard");
+    return secret.kind;
+  }
+
+  /** The seat's run notes, kept on its ticket so a fresh session or a later run starts from them. */
+  async function runNotes(ctx: McToolContext, args: unknown): Promise<Result> {
+    const parsed = RunNotesArgs.safeParse(args);
+    if (!parsed.success) return badArgs(parsed.error);
+    const live = liveRun(ctx);
+    if (live === null || live.run.ticket === null) return { text: MC_RUN_ENDED, isError: true };
+    const notes = parsed.data;
+    const all = [...notes.done, notes.next, ...notes.blockers, ...notes.decisions].join("\n");
+    const secret = await secretIn(ctx, MC_TOOL_NAMES.runNotes, all);
+    if (secret !== null) return { text: runNotesSecretText(secret), isError: true };
+    store.seatMemory.putRunNotes({
+      ...notes,
+      repoId: live.run.repoId,
+      ticket: live.run.ticket,
+      runId: ctx.runId,
+      seatId: ctx.seatId,
+      updatedAt: now(),
+    });
+    return { text: RUN_NOTES_SAVED };
+  }
+
+  /** A lesson about the seat's repo, kept as a proposal FLIGHT accepts or rejects. */
+  async function proposeLesson(ctx: McToolContext, args: unknown): Promise<Result> {
+    const parsed = ProposeLessonArgs.safeParse(args);
+    if (!parsed.success) return badArgs(parsed.error);
+    const live = liveRun(ctx);
+    if (live === null) return { text: MC_RUN_ENDED, isError: true };
+    const lesson = parsed.data.lesson;
+    const secret = await secretIn(ctx, MC_TOOL_NAMES.proposeLesson, lesson);
+    if (secret !== null) return { text: lessonSecretText(secret), isError: true };
+    const at = now();
+    const id = store.seatMemory.proposeLesson({
+      repoId: live.run.repoId,
+      text: lesson,
+      seatId: ctx.seatId,
+      runId: ctx.runId,
+      at,
+    });
+    store.addComms({
+      at,
+      from: ctx.seatId,
+      senderKind: "seat",
+      to: flightSeat(config)?.seat.id ?? COMMS_CAPCOM,
+      ticket: live.run.ticket ?? null,
+      text: lessonCommsText(id, lesson),
+    });
+    bus.emit("agents");
+    return { text: lessonProposedText(id) };
   }
 
   /** The refusal the run's loop alone decides (no loop, held park, in CI), else null. */
@@ -3609,7 +3693,7 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
     {
       name: MC_TOOL_NAMES.prBody,
       description:
-        "Rewrite the body of your run's own open PR. Your body replaces the old one; Mission Control keeps its own minor-findings section and adds the closing line (\"Part of #n.\" when the PR is part of the ticket) and its own line. It is refused when the body would notify someone, reference another item, hold a secret or end inside an open block, and for a PR that is not your run's.",
+        "Rewrite the body of your run's own open PR. Your body replaces the old one; Mission Control keeps its own minor-findings section and adds the closing line (\"Refs #n.\" when the PR is part of the ticket) and its own line. It is refused when the body would notify someone, reference another item, hold a secret or end inside an open block, and for a PR that is not your run's.",
       inputSchema: {
         type: "object",
         properties: {
@@ -3675,6 +3759,60 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
       modes: ["writer", "read-only", "scratch"],
       offeredTo: (seatId) => !isFlight(seatId) && !isAudit(seatId),
       call: callFlight,
+    },
+    {
+      name: MC_TOOL_NAMES.runNotes,
+      description:
+        "Save your run notes: what is done, what is next, blockers and decisions. Each save replaces the last. Mission Control keeps them on your ticket and adds its own events (pushes, CI results, holds); a fresh session of this ticket starts from them. Save after each commit and before you report. No secrets.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          done: {
+            type: "array",
+            maxItems: RUN_NOTE_LINES_MAX,
+            items: { type: "string", minLength: 1, maxLength: RUN_NOTE_LINE_MAX },
+            description: "What is done and committed, one line each.",
+          },
+          next: { type: "string", maxLength: RUN_NOTE_LINE_MAX, description: "The next step." },
+          blockers: {
+            type: "array",
+            maxItems: RUN_NOTE_LINES_MAX,
+            items: { type: "string", minLength: 1, maxLength: RUN_NOTE_LINE_MAX },
+            description: "What stops you, one line each.",
+          },
+          decisions: {
+            type: "array",
+            maxItems: RUN_NOTE_LINES_MAX,
+            items: { type: "string", minLength: 1, maxLength: RUN_NOTE_LINE_MAX },
+            description: "Decisions made and why, one line each.",
+          },
+        },
+        additionalProperties: false,
+      },
+      modes: ["writer", "read-only"],
+      offeredTo: (seatId) => !isFlight(seatId) && !isAudit(seatId),
+      call: runNotes,
+    },
+    {
+      name: MC_TOOL_NAMES.proposeLesson,
+      description:
+        "Propose a lesson about this repo that the next seat would need: an environment fix or a gotcha, such as a tool's path or a flag that does not work. FLIGHT accepts or rejects it; once accepted, every seat on this repo reads it at start. No secrets.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          lesson: {
+            type: "string",
+            minLength: 1,
+            maxLength: REPO_LESSON_MAX,
+            description: "The lesson, in one or two sentences.",
+          },
+        },
+        required: ["lesson"],
+        additionalProperties: false,
+      },
+      modes: ["writer", "read-only"],
+      offeredTo: (seatId) => !isFlight(seatId) && !isAudit(seatId),
+      call: proposeLesson,
     },
     {
       name: MC_TOOL_NAMES.reportEvidence,

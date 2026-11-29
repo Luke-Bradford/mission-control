@@ -288,6 +288,7 @@ it("reports each concurrent mutation's own recipient delivery while draining a s
       notified.push(seatId);
       entered();
       await gate;
+      return "delivered" as const;
     },
   };
   const first = store.instructions.create(

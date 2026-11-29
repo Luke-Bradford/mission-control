@@ -265,6 +265,11 @@ export interface CcConfig {
     id: RepoId;
     github: string;
     project: number;
+    /** October loop baseline, deliberately configured rather than recomputed from current records. */
+    loopBaseline?: {
+      mergedPrsPerWeek: { min: number; max: number };
+      tokensPerWeek: { min: number; max: number };
+    };
     statusMap: Record<string, TicketState>;
     /** Labels that mark an open issue as needing the operator; collector default is ['needs-design']. */
     needsYouLabels?: string[];
@@ -274,7 +279,9 @@ export interface CcConfig {
     runCommand?: string;
     /** Development processes the hub keeps in a dedicated cmux app workspace. */
     appCommands?: { command: string; url: string }[];
-    /** The checks that decide CI on a PR head, by name. [] = every check but mc/review. Loaded: always set. */
+    /** Optional prefixes the operator permits in a seat terminal pane. */
+    terminalCommands?: string[];
+    /** The checks that decide CI on a PR head, by name. [] = the branch protection's, else every check but mc/review. Loaded: always set. */
     requiredChecks?: string[];
     /** A repository-owned bot whose verdict replaces the crew review. */
     review?:
@@ -542,6 +549,14 @@ const seatCommand = z.string().superRefine((e, ctx) => {
   if (problem !== null) ctx.addIssue({ code: "custom", message: problem });
 });
 const percent = z.number().min(0).max(100);
+const loopBaselineRange = z
+  .union([
+    z.number().nonnegative(),
+    z
+      .strictObject({ min: z.number().nonnegative(), max: z.number().nonnegative() })
+      .refine((range) => range.min <= range.max, "min must not exceed max"),
+  ])
+  .transform((value) => (typeof value === "number" ? { min: value, max: value } : value));
 const modelName = z.string().regex(MODEL_NAME, "must match /^[A-Za-z0-9][A-Za-z0-9._\\[\\]-]*$/");
 export const seatEffort = z.string().min(1);
 const RETIRED_MC_TOOLS: readonly unknown[] = ["code_health", "publish_preview"];
@@ -619,6 +634,12 @@ const fileSchema = z
         id: nonEmpty,
         github: nonEmpty,
         project: z.number().int().positive(),
+        loop_baseline: z
+          .strictObject({
+            merged_prs_per_week: loopBaselineRange,
+            tokens_per_week: loopBaselineRange,
+          })
+          .optional(),
         status_map: z.record(z.string(), ticketState),
         needs_you_labels: z.array(nonEmpty).optional(),
         full_suite: z.array(nonEmpty).default([]),
@@ -638,6 +659,7 @@ const fileSchema = z
             }),
           )
           .default([]),
+        terminal_commands: z.array(nonEmpty).optional(),
         required_checks: z
           .array(
             nonEmpty.refine(
@@ -859,11 +881,20 @@ const fileSchema = z
         id: r.id,
         github: r.github,
         project: r.project,
+        ...(r.loop_baseline === undefined
+          ? {}
+          : {
+              loopBaseline: {
+                mergedPrsPerWeek: r.loop_baseline.merged_prs_per_week,
+                tokensPerWeek: r.loop_baseline.tokens_per_week,
+              },
+            }),
         statusMap: r.status_map,
         ...(r.needs_you_labels === undefined ? {} : { needsYouLabels: r.needs_you_labels }),
         fullSuite: r.full_suite,
         ...(r.run_command === undefined ? {} : { runCommand: r.run_command }),
         ...(r.app_commands.length === 0 ? {} : { appCommands: r.app_commands }),
+        ...(r.terminal_commands === undefined ? {} : { terminalCommands: r.terminal_commands }),
         requiredChecks: r.required_checks,
         ...(r.review === undefined
           ? {}

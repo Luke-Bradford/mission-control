@@ -1335,7 +1335,16 @@ export class CommsQueries {
     return rows.map((r) => String(r.id));
   }
 
-  markCommsInboxRead(seatId: string, messageIds: readonly string[], at = Date.now()): void {
+  /**
+   * The seat's inbox will not carry these again. `delivered` false is for a line a cmux prompt has
+   * not typed yet: it is marked delivered (`markCommsDelivered`) once it is.
+   */
+  markCommsInboxRead(
+    seatId: string,
+    messageIds: readonly string[],
+    at = Date.now(),
+    delivered = true,
+  ): void {
     const insert = this.db.prepare(
       "INSERT OR IGNORE INTO comms_inbox_reads(seat_id,message_id) VALUES (?,?)",
     );
@@ -1348,7 +1357,7 @@ export class CommsQueries {
         const id = commsMessageNumber(messageId);
         if (id === null) continue;
         insert.run(seatId, id);
-        deliver.run(at, id, seatId);
+        if (delivered) deliver.run(at, id, seatId);
       }
     }, true);
   }
@@ -1392,6 +1401,28 @@ export class CommsQueries {
         .prepare("SELECT at, from_id, label FROM comms WHERE to_id = ? AND at >= ? ORDER BY at, id")
         .all(to, since) as { at: number; from_id: string; label: string | null }[]
     ).map((r) => ({ at: r.at, from: r.from_id, label: r.label }));
+  }
+
+  /**
+   * Messages to the seat `to` from `since` up to `before` that it has not taken, for no other run
+   * than `runId`: oldest first.
+   */
+  undeliveredCommsTo(
+    to: string,
+    runId: string,
+    since: number,
+    before: number,
+  ): { id: string; at: number; from: string }[] {
+    return (
+      this.host
+        .statement(
+          `SELECT id, at, from_id FROM comms
+           WHERE to_id = ? AND delivered_at IS NULL AND at >= ? AND at <= ?
+             AND (target_run_id IS NULL OR target_run_id = ?)
+           ORDER BY at, id`,
+        )
+        .all(to, since, before, runId) as { id: number; at: number; from_id: string }[]
+    ).map((r) => ({ id: `comms:${r.id}`, at: r.at, from: r.from_id }));
   }
 
   /** How many hand-offs `from` sent `to` at or after `since`. */

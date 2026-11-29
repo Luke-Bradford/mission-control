@@ -73,6 +73,7 @@ import {
   fixSentText,
   fixText,
   gateView,
+  type HubToolActivity,
   hardRulesBySettingKey,
   hardRulesUnsetNoteKey,
   hardRulesUnsetText,
@@ -115,6 +116,7 @@ import {
   pendingWakeText,
   profileLimits,
   REFUSAL_TRIES,
+  REVIEW_CHECK_MISSING_PARK,
   REVIEW_NOT_WANTED,
   REVIEW_STATUS_CONTEXT,
   REVIEW_STATUS_WAIVED,
@@ -164,6 +166,7 @@ import {
 import { runAccountId } from "../accounts/bindings.ts";
 import { activeAway } from "../away.ts";
 import type { ChangeBus } from "../bus.ts";
+import { ciDecidedByText, ciDeciders, prCiVerdict } from "../collectors/github.ts";
 import { pausedSeat, reviewPausedMs } from "../config/crew-pause.ts";
 import {
   type CcConfig,
@@ -178,7 +181,7 @@ import type { Move, MoveResult } from "../github/board.ts";
 import { issueOf } from "../mcp/tools.ts";
 import type { PrEvidence } from "../pr-evidence/capture.ts";
 import { type ExternalReviews, isExternalReview } from "../review/external.ts";
-import { REPO_BOT_SEAT, repoBotVerdict } from "../review/repo-bot.ts";
+import { REPO_BOT_SEAT, repoBotCheckMissing, repoBotVerdict } from "../review/repo-bot.ts";
 import { type RelayRecovery, type Supervisor, SupervisorError } from "../runtime/supervisor.ts";
 import type { Store } from "../store.ts";
 import { MACHINE_CAPACITY_DEFAULTS, storedMachineCapacity } from "../telemetry/machine-capacity.ts";
@@ -300,6 +303,11 @@ export interface EngineDeps {
    * seat on an account that can work; each tick, before Ready tickets are taken. Absent: none.
    */
   releaseAtAccountStop?: () => Promise<void>;
+  /**
+   * A run's hub tool calls on its seat (mc calls and terminal commands): one in flight holds off
+   * the "carry on" and the silent park. Absent: none tracked.
+   */
+  toolActivity?: (seatId: string, runId: string) => HubToolActivity;
   /** false: crew is off, or this is a preview, or loop writes are disabled. */
   enabled: boolean;
   /** Whether this process may act on crew right now (it holds the crew lock); default true. */
@@ -922,6 +930,16 @@ export function createEngine(deps: EngineDeps): Engine {
     );
   }
 
+  /** A PR head's CI verdict, judged only by the checks that decide CI in its repo. */
+  function headVerdict(
+    repo: CcConfig["repos"][number] | undefined,
+    checks: NonNullable<ReturnType<Store["pullRequests"]>[number]["checks"]>,
+  ) {
+    return repo === undefined
+      ? ciVerdict(checks, [])
+      : prCiVerdict(repo, ciDeciders(store, repo), checks);
+  }
+
   /** The run's PR: the stored number, else the PR on its branch opened since the run began. */
   function findPr(run: Run, loop: RunLoop): ReturnType<Store["pullRequests"]>[number] | null {
     const prs = prsFor(run.repoId);
@@ -1127,10 +1145,15 @@ export function createEngine(deps: EngineDeps): Engine {
     const evidence = store.latestEvidence(run.id);
     const pr = findPr(run, loop);
     const repo = config.repos.find((r) => r.id === run.repoId);
-    const verdict = ciVerdict(pr?.checks ?? [], repo?.requiredChecks ?? []);
+    const deciders = repo === undefined ? null : ciDeciders(store, repo);
+    const verdict =
+      repo === undefined || deciders === null
+        ? ciVerdict(pr?.checks ?? [], [])
+        : prCiVerdict(repo, deciders, pr?.checks ?? []);
     const item = store.boardItem(run.repoId, issue) ?? undefined;
     const pushed = store.runPush(run.id);
     const turnEnded = row?.lastTurnEndedAt ?? null;
+    const tools = current ? deps.toolActivity?.(run.agentId, run.id) : undefined;
     const reviewer = reviewerFor(run);
     let review: LoopReviewFacts | null = null;
     if (reviewer !== null) {
@@ -1190,6 +1213,7 @@ export function createEngine(deps: EngineDeps): Engine {
         quietTurns: current ? (row?.quietTurns ?? 0) : 0,
         rateLimitedUntil: current ? (facts?.rateLimitedUntil ?? null) : null,
         openQuestion: store.openQuestions().some((q) => q.runId === run.id),
+        ...(tools === undefined ? {} : { toolBusy: tools.busy, lastTool: tools.last }),
       },
       evidence:
         evidence === null
@@ -1218,6 +1242,7 @@ export function createEngine(deps: EngineDeps): Engine {
                 failing: verdict.failing,
                 pending: verdict.pending,
                 missing: verdict.missing,
+                ...(deciders === null ? {} : { decidedBy: ciDecidedByText(deciders) }),
                 startedAt: Object.fromEntries(
                   (pr.checks ?? []).flatMap((c) =>
                     c.state === "pending" && c.startedAt !== undefined
@@ -1893,6 +1918,27 @@ export function createEngine(deps: EngineDeps): Engine {
         if (repo?.review !== undefined) {
           if (pr === null || pr.headSha !== a.sha) return;
           const verdict = repoBotVerdict(repo.review, pr);
+          // a misnamed check never reports: say so rather than wait on it for ever
+          // statuses carry no times: CI on this head is aged from when the hub first saw it
+          const ci = (pr.checks ?? []).some((c) => c.name !== REVIEW_STATUS_CONTEXT);
+          if (cur.ciSeen?.sha !== a.sha) cur.ciSeen = ci ? { sha: a.sha, at } : null;
+          const missing =
+            verdict === "pending"
+              ? repoBotCheckMissing(repo.review, pr, at, cur.ciSeen?.at ?? null)
+              : null;
+          if (missing !== null) {
+            out.parked = true;
+            cur.phase = "parked";
+            cur.hold = parkHold(cur.hold, REVIEW_CHECK_MISSING_PARK, missing, false);
+            store.addLoopEvent(
+              `${run.id}:${cur.epoch}:parked:review-check:${a.sha}`,
+              run.id,
+              parkedEventText(missing),
+              at,
+            );
+            out.again = true;
+            return;
+          }
           if (verdict === "pending") return;
           const round =
             1 +
@@ -2950,6 +2996,7 @@ export function createEngine(deps: EngineDeps): Engine {
       }
       const facts = supervisor.seatFacts(row.seatId);
       const holdsRun = seatRow?.runId === rrun.id && rrun.endedAt === null;
+      const tools = holdsRun ? deps.toolActivity?.(row.seatId, rrun.id) : undefined;
       const turnEnded = seatRow?.lastTurnEndedAt ?? null;
       const at = now();
       const action = reviewRunStep({
@@ -2974,6 +3021,8 @@ export function createEngine(deps: EngineDeps): Engine {
             holdsRun && turnEnded !== null && turnEnded >= rrun.startedAt ? turnEnded : null,
           resumedAt: holdsRun ? (facts?.resumedAt ?? null) : null,
           rateLimitedUntil: holdsRun ? (facts?.rateLimitedUntil ?? null) : null,
+          toolBusy: tools?.busy ?? false,
+          lastTool: tools?.last ?? null,
         },
         claimed: store.claimedKeys(rrun.id),
         lastEngineLineAt: store.lastEngineLineAt(rrun.id),
@@ -3976,25 +4025,14 @@ export function createEngine(deps: EngineDeps): Engine {
         if (head === null) return not("the ruled commit is no longer its open PR's head");
         if (head !== sha) {
           const repo = config.repos.find((r) => r.id === run.repoId);
-          const verdict = ciVerdict(pr.checks ?? [], repo?.requiredChecks ?? []);
+          // only the checks that decide CI judge the new head; an optional failure never holds it
+          const verdict = headVerdict(repo, pr.checks ?? []);
           const short = head.slice(0, 7);
-          const checks = (pr.checks ?? []).filter(
-            (check) => check.name !== REVIEW_STATUS_CONTEXT && !check.skipped,
-          );
-          const failing = [
-            ...new Set(
-              checks.filter((check) => check.state === "failing").map((check) => check.name),
-            ),
-          ];
-          if (failing.length > 0)
-            return not(`checks on the PR's new head ${short} failed: ${failing.join(", ")}`);
-          const pending = [
-            ...new Set([
-              ...verdict.pending,
-              ...verdict.missing,
-              ...checks.filter((check) => check.state === "pending").map((check) => check.name),
-            ]),
-          ];
+          if (verdict.failing.length > 0)
+            return not(
+              `checks on the PR's new head ${short} failed: ${verdict.failing.join(", ")}`,
+            );
+          const pending = [...new Set([...verdict.pending, ...verdict.missing])];
           if (pending.length > 0 || pr.ci === "pending")
             return not(
               `checks on the PR's new head ${short} are still pending${pending.length > 0 ? `: ${pending.join(", ")}` : ""}`,
@@ -4053,28 +4091,13 @@ export function createEngine(deps: EngineDeps): Engine {
         if (rerun === null || rerun.outcome !== "pending") {
           // the failure may already be cleared by a re-run from GitHub or a person
           const repo = config.repos.find((r) => r.id === run.repoId);
-          const checks = (pr.checks ?? []).filter(
-            (check) => check.name !== REVIEW_STATUS_CONTEXT && !check.skipped,
-          );
-          const verdict = ciVerdict(pr.checks ?? [], repo?.requiredChecks ?? []);
-          const failingNow =
-            pr.ci === "failing" ||
-            verdict.ci === "failing" ||
-            checks.some((check) => check.state === "failing");
+          const verdict = headVerdict(repo, pr.checks ?? []);
+          const failingNow = pr.ci === "failing" || verdict.ci === "failing";
           if (!failingNow) {
             const stillPending =
-              pr.ci === "pending" ||
-              verdict.pending.length > 0 ||
-              verdict.missing.length > 0 ||
-              checks.some((check) => check.state === "pending");
+              pr.ci === "pending" || verdict.pending.length > 0 || verdict.missing.length > 0;
             if (stillPending) {
-              const waiting = [
-                ...new Set([
-                  ...verdict.pending,
-                  ...verdict.missing,
-                  ...checks.filter((check) => check.state === "pending").map((check) => check.name),
-                ]),
-              ];
+              const waiting = [...new Set([...verdict.pending, ...verdict.missing])];
               return { kind: "pending", sha, waiting };
             }
             if (pr.ci === "passing") {

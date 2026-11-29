@@ -63,6 +63,7 @@ import {
   HUD_RENDERER_HEADER,
   type MachineSample,
   NEW_LOOP,
+  OPERATOR_BOOTSTRAP_CAPABILITY_HEADER,
   OPERATOR_BOOTSTRAP_PATH,
   OPERATOR_HEADER,
   OPERATOR_TOKEN_REQUIRED,
@@ -123,7 +124,11 @@ import { GitFailed, NO_WORKTREE_NOTE } from "../src/repo/files.ts";
 import { readStreamPage } from "../src/run/stream.ts";
 import { CheckoutError } from "../src/runtime/checkouts.ts";
 import { recordNoReport } from "../src/runtime/no-report.ts";
-import { type Supervisor, SupervisorError } from "../src/runtime/supervisor.ts";
+import {
+  type MessageOutcome,
+  type Supervisor,
+  SupervisorError,
+} from "../src/runtime/supervisor.ts";
 import { type NotificationRead, Store } from "../src/store.ts";
 import { MACHINE_CAPACITY_DEFAULTS } from "../src/telemetry/machine-capacity.ts";
 import {
@@ -168,6 +173,8 @@ let supervisorStatus: { enabled: boolean; note: string | null };
 let sessionAlive: boolean | null;
 let supervisorCalls: unknown[][];
 let supervisorFail: unknown;
+/** What the stub supervisor's `message` answers: "queued" when the seat's prompt has not taken it. */
+let messageOutcome: MessageOutcome;
 /** The stub updater's version, what its next update() does, and its calls. */
 let updaterVersion: VersionInfo;
 let updaterResult: () => Promise<{ upToDate: true } | { restarting: true } | { swapped: true }>;
@@ -246,7 +253,10 @@ const stubSupervisor = (): Supervisor => {
     startAudit: call("startAudit", { runId: "r-4" }),
     checkCli: call("checkCli", { kind: "no-seat" as const }),
     startReview: call("startReview", { runId: "r-2" }),
-    message: call("message", undefined),
+    message: async (...args) => {
+      await call("message", undefined)(...args);
+      return messageOutcome;
+    },
     interrupt: call("interrupt", undefined),
     answerDialog: call("answerDialog", "1. Yes"),
     endRun: call("end", undefined),
@@ -339,6 +349,7 @@ beforeEach(async () => {
   sessionAlive = null;
   supervisorCalls = [];
   supervisorFail = null;
+  messageOutcome = "delivered";
   updaterVersion = {
     sha: "a".repeat(40),
     behind: 0,
@@ -5755,6 +5766,28 @@ describe("boards, escalations, health", () => {
     });
   });
 
+  it("health includes a failed hub spawn check", async () => {
+    const watched = buildApp({
+      config,
+      store,
+      bus,
+      watchdogHealth: () => ({
+        collector: "watchdog",
+        ok: false,
+        error: "spawn EBADF",
+        at: clock,
+        lastOkAt: null,
+      }),
+    });
+    try {
+      expect((await watched.inject("/api/health")).json()).toContainEqual(
+        expect.objectContaining({ collector: "watchdog", ok: false, error: "spawn EBADF" }),
+      );
+    } finally {
+      await watched.close();
+    }
+  });
+
   it("escalations and health return the store rows", async () => {
     store.replaceEscalations("shop-app", [escalation({})]);
     store.setStatus("github:shop-app", false, "github: HTTP 502");
@@ -6807,6 +6840,37 @@ describe("crew routes", () => {
     expect(store.comms(0).filter((c) => c.text === "same words")).toHaveLength(1);
   });
 
+  it("answers stored, not delivered, for a message the seat's prompt has not taken (#2342)", async () => {
+    messageOutcome = "queued";
+    const r = await post5("message", { text: "Run terminal_run again." });
+    expect(r.statusCode).toBe(200);
+    expect(r.json()).toMatchObject({ ok: true, state: "stored", deliveredAt: null });
+    const id = store.commsInbox("guido-1").find((c) => c.text === "Run terminal_run again.")
+      ?.id as string;
+    expect(store.commsMessage(id)?.deliveredAt).toBeNull();
+    // the seat never refused it: its wake did not fail, so a repeat does not wake it twice
+    expect(store.commsWakeFailed(id)).toBe(false);
+  });
+
+  it("refreshes Comms when a queued message is typed later (#2342)", async () => {
+    messageOutcome = "queued";
+    const r = await post5("message", { text: "Run terminal_run again." });
+    expect(r.json()).toMatchObject({ state: "stored" });
+    const id = store.commsInbox("guido-1").find((c) => c.text === "Run terminal_run again.")
+      ?.id as string;
+    const opts = supervisorCalls.find((c) => c[0] === "message")?.[3] as {
+      onTyped?: (ok: boolean) => void;
+    };
+    const seen: string[] = [];
+    bus.subscribe((t) => seen.push(t));
+    // the supervisor marks the line delivered once typed, then tells the route
+    store.markCommsInboxRead("guido-1", [id], NOW + 1);
+    opts.onTyped?.(true);
+    expect(seen).toContain("agents");
+    const again = await post5("message", { text: "Run terminal_run again." });
+    expect(again.json()).toMatchObject({ state: "delivered", alreadySent: true });
+  });
+
   it("wakes the seat on a retry when the first wake failed, storing the message once", async () => {
     supervisorFail = new SupervisorError(409, "GUIDO-1 is busy");
     expect((await post5("message", { text: "stop now", interrupt: true })).statusCode).toBe(409);
@@ -6831,8 +6895,28 @@ describe("crew routes", () => {
     expect(i.json()).toEqual({ ok: true });
     expect(e.json()).toEqual({ ok: true });
     expect(supervisorCalls).toEqual([
-      ["message", "guido-1", "hi", { interrupt: false, questions: "none" }],
-      ["message", "guido-1", "now", { interrupt: true, questions: "none" }],
+      [
+        "message",
+        "guido-1",
+        "hi",
+        {
+          interrupt: false,
+          questions: "none",
+          commsIds: [expect.any(String)],
+          onTyped: expect.any(Function),
+        },
+      ],
+      [
+        "message",
+        "guido-1",
+        "now",
+        {
+          interrupt: true,
+          questions: "none",
+          commsIds: [expect.any(String)],
+          onTyped: expect.any(Function),
+        },
+      ],
       ["interrupt", "guido-1"],
       ["end", "guido-1", { hold: undefined }],
     ]);
@@ -7015,7 +7099,17 @@ describe("crew routes", () => {
       const r = await post5("message", { text });
       expect(r.statusCode).toBe(200);
       expect(supervisorCalls).toEqual([
-        ["message", "guido-1", text, { interrupt: false, questions: "none" }],
+        [
+          "message",
+          "guido-1",
+          text,
+          {
+            interrupt: false,
+            questions: "none",
+            commsIds: [expect.any(String)],
+            onTyped: expect.any(Function),
+          },
+        ],
       ]);
       expect(store.comms(0).map((m) => m.text)).toEqual([text]);
     },
@@ -7034,7 +7128,17 @@ describe("crew routes", () => {
   it("stores message text as typed, indentation included", async () => {
     expect((await post5("message", { text: "  - item\n" })).statusCode).toBe(200);
     expect(supervisorCalls).toEqual([
-      ["message", "guido-1", "  - item\n", { interrupt: false, questions: "none" }],
+      [
+        "message",
+        "guido-1",
+        "  - item\n",
+        {
+          interrupt: false,
+          questions: "none",
+          commsIds: [expect.any(String)],
+          onTyped: expect.any(Function),
+        },
+      ],
     ]);
   });
 
@@ -7898,6 +8002,22 @@ describe("update routes", () => {
     expect(r.json()).toEqual({
       error: "Could not reach origin; last checked 2026-10-20.",
       checkedAt: 1234,
+      fetchError: null,
+    });
+  });
+
+  it("POST /api/version/check names a local spawn failure beside its last good check", async () => {
+    updaterCheckError = new UpdateError(
+      502,
+      "Could not fetch origin: spawn EBADF; last checked 2026-10-20.",
+      { checkedAt: 1234, fetchError: "spawn EBADF" },
+    );
+    const r = await post("/api/version/check");
+    expect(r.statusCode).toBe(502);
+    expect(r.json()).toEqual({
+      error: "Could not fetch origin: spawn EBADF; last checked 2026-10-20.",
+      checkedAt: 1234,
+      fetchError: "spawn EBADF",
     });
   });
 
@@ -8598,6 +8718,7 @@ describe("the first loop's engine", () => {
       sup.message = async (_seat, _text, opts) => {
         if (opts.questions !== "none")
           store.answerRunQuestions("next", NOW, opts.questions === "unpassed");
+        return "delivered";
       };
       await a.close();
       const b = buildApp({ config, store, bus, supervisor: sup });
@@ -8616,6 +8737,51 @@ describe("the first loop's engine", () => {
         });
         expect(named.statusCode).toBe(200);
         expect(store.openQuestions().map((x) => x.id)).toEqual([q2]);
+      } finally {
+        await b.close();
+      }
+    });
+
+    it("keeps a named question open while its answer is queued, closing it only once typed (#2342)", async () => {
+      store.upsertRun(run({ id: "next", agentId: "guido-1", ticket: "shop-app#10" }));
+      const q1 = store.addQuestion({ agentId: "guido-1", runId: "next", text: "One?", at: NOW });
+      const q2 = store.addQuestion({ agentId: "guido-1", runId: "next", text: "Two?", at: NOW });
+      const { a } = appOnSeat();
+      await a.close();
+      const sup = stubSupervisor();
+      sup.seat = () => ({
+        seatId: "guido-1",
+        runId: "next",
+        cliSessionId: null,
+        state: "idle",
+        reason: null,
+        worktree: null,
+        updatedAt: NOW,
+      });
+      const typed: ((ok: boolean) => void)[] = [];
+      sup.message = async (_seat, _text, opts) => {
+        if (opts.onTyped) typed.push(opts.onTyped);
+        return "queued";
+      };
+      const b = buildApp({ config, store, bus, supervisor: sup });
+      try {
+        const post = (text: string, question: number) =>
+          b.inject({
+            method: "POST",
+            url: "/api/seats/guido-1/message",
+            payload: { text, question },
+          });
+        const first = await post("the answer to one", q1);
+        expect(first.statusCode).toBe(200);
+        expect(first.json()).toMatchObject({ state: "stored" });
+        expect(store.openQuestions().map((x) => x.id)).toEqual([q1, q2]);
+        // the prompt never takes it: the question stays open
+        typed[0]?.(false);
+        expect(store.openQuestions().map((x) => x.id)).toEqual([q1, q2]);
+        await post("the answer to two", q2);
+        expect(store.openQuestions().map((x) => x.id)).toEqual([q1, q2]);
+        typed[1]?.(true);
+        expect(store.openQuestions().map((x) => x.id)).toEqual([q1]);
       } finally {
         await b.close();
       }
@@ -9866,6 +10032,7 @@ describe("operator token", () => {
       supervisor: stubSupervisor(),
       updater: stubUpdater(),
       operatorToken: "tok-1",
+      consumeBootstrapCapability: () => true,
     });
     await guarded.ready();
   });
@@ -10394,6 +10561,7 @@ describe("operator token", () => {
       store,
       bus,
       operatorToken: "tok-1",
+      consumeBootstrapCapability: () => true,
       seatPeer: (port) => {
         ports.push(port);
         return seat;
@@ -10414,6 +10582,68 @@ describe("operator token", () => {
     expect(ports).toHaveLength(1);
     seat = false;
     expect((await ask()).json()).toEqual({ token: "tok-1" });
+    await app.close();
+  });
+
+  it("refuses the token to a verified browser peer without the operator capability", async () => {
+    const app = buildApp({
+      config,
+      store,
+      bus,
+      operatorToken: "tok-1",
+      seatPeer: () => false,
+      consumeBootstrapCapability: () => false,
+    });
+    const response = await app.inject({
+      method: "GET",
+      url: OPERATOR_BOOTSTRAP_PATH,
+      headers: { "sec-fetch-site": "same-origin" },
+      remoteAddress: "127.0.0.1",
+    });
+    expect(response.statusCode).toBe(403);
+    expect(response.json()).toEqual({ error: BOOTSTRAP_REFUSED });
+    expect(response.body).not.toContain("tok-1");
+    await app.close();
+  });
+
+  it("serves the operator capability once", async () => {
+    const capability = "operator-page-capability";
+    let unused = true;
+    const app = buildApp({
+      config,
+      store,
+      bus,
+      operatorToken: "tok-1",
+      consumeBootstrapCapability: (given) => {
+        if (!unused || given !== capability) return false;
+        unused = false;
+        return true;
+      },
+    });
+    const headers = {
+      "sec-fetch-site": "same-origin",
+      [OPERATOR_BOOTSTRAP_CAPABILITY_HEADER]: capability,
+    };
+    expect(
+      (await app.inject({ method: "GET", url: OPERATOR_BOOTSTRAP_PATH, headers })).json(),
+    ).toEqual({ token: "tok-1" });
+    expect(
+      (await app.inject({ method: "GET", url: OPERATOR_BOOTSTRAP_PATH, headers })).statusCode,
+    ).toBe(403);
+    await app.close();
+  });
+
+  it("refuses the token when no browser verifier is configured", async () => {
+    const app = buildApp({ config, store, bus, operatorToken: "tok-1" });
+    const response = await app.inject({
+      method: "GET",
+      url: OPERATOR_BOOTSTRAP_PATH,
+      headers: { "sec-fetch-site": "same-origin" },
+      remoteAddress: "127.0.0.1",
+    });
+    expect(response.statusCode).toBe(403);
+    expect(response.json()).toEqual({ error: BOOTSTRAP_REFUSED });
+    expect(response.body).not.toContain("tok-1");
     await app.close();
   });
 

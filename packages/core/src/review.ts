@@ -154,6 +154,12 @@ export interface ReviewRow {
   endedAt: number | null;
   /** Set when the review read the PR without installing its packages, and why. */
   installNote?: string;
+  /** Why the external GitHub comment was withheld, never its matched text. */
+  commentProblem?: "secret" | "named" | "notify" | "unclosed" | "length" | "unknown";
+  /** Hash of the withheld rendered comment; a changed body may be checked again. */
+  commentBodyHash?: string;
+  /** When FLIGHT received the withheld-comment notification. */
+  commentNotifiedAt?: number;
 }
 
 export type ReviewRequest = Pick<
@@ -501,6 +507,9 @@ export const REVIEW_RESUME_TEXT =
   "Carry on with your review of PR #{pr}: Mission Control restarted, or your rate limit has reset. When you are done, call mc report_findings.";
 export const REVIEW_NUDGE_TEXT =
   "No findings reported yet for PR #{pr}. Finish the review and call mc report_findings with every finding and your verdict; with nothing to report, call it with an empty list and pass verdicts.";
+/** The line sent once a hub call outlived the reviewer's turn. */
+export const REVIEW_TOOL_READY_TEXT =
+  "Your Mission Control tool call has finished. If it was moved to the background, read its result there, then finish your review of PR #{pr}.";
 
 export interface ReviewRunSnapshot {
   reviewRunId: string;
@@ -518,6 +527,10 @@ export interface ReviewRunSnapshot {
     lastTurnEndedAt: number | null;
     resumedAt: number | null;
     rateLimitedUntil: number | null;
+    /** A hub call the review run is waiting for, if any. */
+    toolBusy: boolean;
+    /** The last hub call to finish for this review run. */
+    lastTool: { startedAt: number; endedAt: number } | null;
   };
   claimed: Record<string, number>;
   lastEngineLineAt: number | null;
@@ -548,9 +561,24 @@ export function reviewRunStep(s: ReviewRunSnapshot): ReviewRunAction | null {
   if (s.now - s.startedAt > REVIEW_RUN_MAX_MS && seat.state !== "parked") {
     return { kind: "fail", reason: `no findings after ${REVIEW_RUN_MAX_MS / 60_000} minutes` };
   }
+  // A long hub call can move to the background and end the reviewer's turn. That is not silence.
+  if (seat.toolBusy) return null;
+  const tool = seat.lastTool;
+  if (
+    tool !== null &&
+    seat.state === "idle" &&
+    !seat.inTurn &&
+    seat.lastTurnEndedAt !== null &&
+    seat.lastTurnEndedAt >= tool.startedAt &&
+    seat.lastTurnEndedAt < tool.endedAt
+  ) {
+    const key = `rv-toolready:${id}:${tool.endedAt}`;
+    if (free(key)) return { kind: "send", key, text: text(REVIEW_TOOL_READY_TEXT) };
+  }
   const nudgedAt = claimed[`rv-nudge:${id}`];
   if (
     nudgedAt !== undefined &&
+    (tool === null || nudgedAt > tool.endedAt) &&
     seat.state === "idle" &&
     !seat.inTurn &&
     seat.lastTurnEndedAt !== null &&
@@ -578,7 +606,7 @@ export function reviewRunStep(s: ReviewRunSnapshot): ReviewRunAction | null {
   if (
     seat.state === "idle" &&
     seat.lastTurnEndedAt !== null &&
-    seat.lastTurnEndedAt > Math.max(run.startedAt, s.lastEngineLineAt ?? 0)
+    seat.lastTurnEndedAt > Math.max(run.startedAt, s.lastEngineLineAt ?? 0, tool?.endedAt ?? 0)
   ) {
     const key = `rv-nudge:${id}`;
     if (free(key)) return { kind: "send", key, text: text(REVIEW_NUDGE_TEXT) };

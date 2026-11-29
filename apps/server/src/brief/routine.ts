@@ -83,17 +83,26 @@ export async function dispatchRoutineBriefAction(
       return "Answer stored for the displayed set-aside run.";
     }
     if (!deps.supervisor) throw new BriefActionRefused(503, "Message delivery is unavailable.");
-    await deps.supervisor.message(action.seatId, text, {
+    let heard: (ok: boolean) => void = () => {};
+    const typed = new Promise<boolean>((r) => {
+      heard = r;
+    });
+    const outcome = await deps.supervisor.message(action.seatId, text, {
       interrupt: false,
       questions: "none",
       enforcePause: true,
       expectedRunId: action.runId,
       beforeWrite: check,
+      onTyped: heard,
     });
     const answeredQuestionId =
       action.kind === "answer" ? Number(/^ask:(\d+)$/.exec(context.item.key)?.[1]) : 0;
-    if (answeredQuestionId && store.question(answeredQuestionId)?.runId === action.runId)
-      store.answerQuestion(answeredQuestionId, deps.now());
+    // the question closes only once the seat took the answer
+    const closeQuestion = () => {
+      if (answeredQuestionId && store.question(answeredQuestionId)?.runId === action.runId)
+        store.answerQuestion(answeredQuestionId, deps.now());
+    };
+    if (outcome === "delivered") closeQuestion();
     // Record a confirmed provider delivery afterwards; never leave a stale pre-dispatch inbox line
     // that a later turn could mistake for authority. This line is already read by this exact run.
     const message = await sendComms(
@@ -115,6 +124,21 @@ export async function dispatchRoutineBriefAction(
         ...(context.item.ticket ? { ref: context.item.ticket } : {}),
       },
     );
+    if (outcome === "queued") {
+      // the seat's prompt types it when free: stored until then, and never carried a second time
+      store.markCommsInboxRead(action.seatId, [message.id], deps.now(), false);
+      void typed.then((ok) => {
+        if (!ok) return;
+        store.markCommsDelivered(message.id, deps.now());
+        closeQuestion();
+        deps.bus?.emit("agents");
+        deps.bus?.emit("attention");
+      });
+      deps.bus?.emit("agents");
+      return action.kind === "answer"
+        ? "Answer stored; the displayed run's prompt has not taken it yet."
+        : "Guidance stored within the displayed run's existing authority; its prompt has not taken it yet. No approval was granted.";
+    }
     store.markCommsInboxRead(action.seatId, [message.id]);
     deps.bus?.emit("agents");
     return action.kind === "answer"

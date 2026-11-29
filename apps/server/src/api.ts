@@ -88,6 +88,7 @@ import {
   guardAckKey,
   guardDenyOutput,
   guardPermissionOutput,
+  type HealthRow,
   HUB_SETTING_KEYS,
   HUD_RENDERER_HEADER,
   type HubSettingKey,
@@ -107,6 +108,7 @@ import {
   modelsView,
   NEW_LOOP,
   needsYouAlert,
+  OPERATOR_BOOTSTRAP_CAPABILITY_HEADER,
   OPERATOR_BOOTSTRAP_PATH,
   OPERATOR_HEADER,
   OPERATOR_TOKEN_REQUIRED,
@@ -625,6 +627,8 @@ export interface AppDeps {
   operatorToken?: string;
   /** Whether the local process behind a loopback connection (by its client port) is a seat or started by one. */
   seatPeer?: (clientPort: number | undefined) => boolean;
+  /** Consumes the one-time capability that the hub puts in the operator page's URL. */
+  consumeBootstrapCapability?: (capability: unknown) => boolean;
   /** The per-boot controller token: the controller's own key, which labels its messages. */
   controllerToken?: string;
   /** Holds new runs while FLIGHT's Update waits for running turns; without it FLIGHT's Update refuses a busy crew. */
@@ -639,6 +643,8 @@ export interface AppDeps {
   bus: ChangeBus;
   /** The latest machine sample (for `/api/machine`); default: none yet. */
   machine?: () => MachineSample | null;
+  /** The hub's own fork and descriptor check, included in `/api/health`. */
+  watchdogHealth?: () => HealthRow;
   /** Receives the number of open browser event streams. */
   onStreamCount?: (count: number) => void;
   now?: () => number;
@@ -4244,7 +4250,9 @@ export function buildApp(deps: AppDeps): FastifyInstance {
             !LOOPBACK_ADDRESSES.has(req.socket.remoteAddress ?? "") ||
             req.headers["sec-fetch-site"] !== "same-origin" ||
             req.headers[HUD_RENDERER_HEADER] !== undefined ||
-            deps.seatPeer?.(req.socket.remotePort) === true
+            deps.seatPeer?.(req.socket.remotePort) === true ||
+            deps.consumeBootstrapCapability?.(req.headers[OPERATOR_BOOTSTRAP_CAPABILITY_HEADER]) !==
+              true
           ) {
             return reply.code(403).send({ error: BOOTSTRAP_REFUSED });
           }
@@ -4257,9 +4265,12 @@ export function buildApp(deps: AppDeps): FastifyInstance {
         const recent = ticks.recent();
         const last = recent.at(-1);
         const running = ticks.running();
-        if (recent.length === 0 && running === null) return store.status();
+        const watchdog = deps.watchdogHealth?.();
+        if (recent.length === 0 && running === null)
+          return watchdog === undefined ? store.status() : [...store.status(), watchdog];
         return [
           ...store.status(),
+          ...(watchdog === undefined ? [] : [watchdog]),
           // the engine's recent tick durations; `error` names a tick still running past its interval
           {
             collector: TICKS_COLLECTOR,
@@ -4930,6 +4941,11 @@ export function buildApp(deps: AppDeps): FastifyInstance {
                   .filter((m) => m.from === id && m.to === sender.from)
                   .at(-1)?.id;
           let stored = false;
+          // the reply names its question: that one closes, and no other, once the seat took it
+          const closeNamed = () => {
+            if (named !== null) store.answerQuestion(named.id, now());
+          };
+          let queued = false;
           try {
             let delivered = false;
             let wakeFailed = false;
@@ -4942,14 +4958,25 @@ export function buildApp(deps: AppDeps): FastifyInstance {
                 seatSender: false,
                 senderKind: sender.kind,
                 wakeUnlabelled: true,
-                notify: async (seatId, text) => {
+                notify: async (seatId, text, _from, messageId) => {
                   try {
-                    // the text answers no question by itself: only the one it names closes, below
-                    await sup.message(seatId, text, {
+                    // the text answers no question by itself: only the one it names closes, below.
+                    // A line a cmux prompt has not taken yet is stored, and delivered once typed.
+                    const outcome = await sup.message(seatId, text, {
                       interrupt: b.interrupt === true,
                       questions: "none",
+                      commsIds: [messageId],
+                      // a queued line closes its named question only once the prompt types it, and
+                      // Comms hears its receipt is delivered (the supervisor marked it just before)
+                      onTyped: (ok) => {
+                        if (!ok || !queued) return;
+                        closeNamed();
+                        bus.emit("agents");
+                        bus.emit("attention");
+                      },
                     });
-                    delivered = true;
+                    delivered = outcome === "delivered";
+                    queued = outcome === "queued";
                   } catch (e) {
                     // a plain message stays stored for the seat's next turn; only an interrupt must land
                     if (b.interrupt === true) throw e;
@@ -4973,10 +5000,9 @@ export function buildApp(deps: AppDeps): FastifyInstance {
             if (delivered) store.markCommsInboxRead(id, [sent.id], now());
             // a retry of the same text wakes the seat again
             if (wakeFailed) store.markCommsWakeFailed(sent.id, now());
-            // the reply names its question: that one closes, and no other
-            if (named !== null) store.answerQuestion(named.id, now());
+            if (delivered) closeNamed();
             // a closed question leaves Needs you, and a pick shows on its item
-            if (named !== null || pick != null) bus.emit("attention");
+            if ((delivered && named !== null) || pick != null) bus.emit("attention");
             return { ok: true, ...commsSendState(store, sent.id, sent.repeat === true) };
           } catch (e) {
             // nothing was stored: let the operator pick again
@@ -6173,7 +6199,11 @@ export function buildApp(deps: AppDeps): FastifyInstance {
         } catch (e) {
           captureError(reply, e);
           if (e instanceof UpdateError) {
-            return reply.code(e.status).send({ error: e.message, checkedAt: e.checkedAt ?? null });
+            return reply.code(e.status).send({
+              error: e.message,
+              checkedAt: e.checkedAt ?? null,
+              fetchError: e.fetchError ?? null,
+            });
           }
           reply.log.warn({ err: e instanceof Error ? e.name : typeof e }, "version check failed");
           return reply.code(500).send({ error: CHECK_FAILED });

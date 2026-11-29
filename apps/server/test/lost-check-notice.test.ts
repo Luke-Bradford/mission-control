@@ -5,7 +5,7 @@ import { notifyLostCheck } from "../src/main.ts";
 describe("lost Codex check notice", () => {
   it("interrupts the active Codex seat when a focused test ends without a result", async () => {
     const command = "pnpm -s vitest apps/server/test/guard-check-runs.test.ts";
-    const message = vi.fn(async () => {});
+    const message = vi.fn(async () => "delivered" as const);
     const alive = { now: true };
     const recorder = createCheckRecorder({
       store: { addCheckRun: vi.fn() },

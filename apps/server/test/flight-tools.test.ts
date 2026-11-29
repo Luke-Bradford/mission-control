@@ -10,6 +10,7 @@ import {
   AWAY_QUOTA_REFUSED,
   AWAY_SETTING,
   AWAY_WRITES_REFUSED,
+  answerQueuedText,
   askerRunEndedText,
   type BoardItem,
   BRIEF_CLEARED_DECISION,
@@ -97,6 +98,8 @@ import {
   ledgerNoKeyText,
   ledgerOwnerText,
   ledgerTitleText,
+  lessonDecidedText,
+  lessonMissingText,
   liftPark,
   loopOf,
   MC_BAD_ARGS,
@@ -305,6 +308,9 @@ let rulesNow: RepoRules;
 let rulesFail: RepoRulesError | null;
 let startImpl: () => Promise<{ runId: string; branch: string }>;
 let messageImpl: () => Promise<void>;
+/** What the stub supervisor's `message` answers, and the `onTyped` callbacks it was handed. */
+let messageOutcome: "delivered" | "queued";
+let messageTyped: ((ok: boolean) => void)[];
 let materialsImpl: (key: string, story: { repoId: string; label: string }) => Promise<unknown>;
 let endImpl: (seatId: string) => Promise<void>;
 let asideEnds: string[];
@@ -433,6 +439,8 @@ beforeEach(() => {
   reorderImpl = async () => ({ ok: true, text: "Changed Priority on the board." });
   startImpl = async () => ({ runId: "", branch: "" });
   messageImpl = async () => {};
+  messageOutcome = "delivered";
+  messageTyped = [];
   materialsImpl = async (_key, story) => ({
     label: story.label,
     images: [{}, {}],
@@ -512,6 +520,7 @@ beforeEach(() => {
     },
     newPane: async () => "pane",
     closePane: async () => {},
+    paneAlive: async () => true,
     sendPane: async () => {},
     readPane: async () => "",
     send: async (ws, text) => {
@@ -565,6 +574,9 @@ beforeEach(() => {
       message: async (...a) => {
         messageCalls.push(a);
         await messageImpl();
+        const onTyped = a[2].onTyped;
+        if (onTyped !== undefined) messageTyped.push(onTyped);
+        return messageOutcome;
       },
       busy: () => busyNow,
       endRun: async (seatId) => {
@@ -769,7 +781,7 @@ describe("log_decision", () => {
   it("refuses a seat that is not in its session", async () => {
     const r = await tool.call(ctx(), args({ seat: "nobody-9" }));
     expect(r).toEqual({
-      text: "Not done: nobody-9 is not a seat in your session.",
+      text: "Not done: nobody-9 is not a seat in any crew session.",
       isError: true,
     });
     expect(store.flightDecisions(0, 10)).toEqual([]);
@@ -1549,6 +1561,7 @@ describe("tool list", () => {
       "untrack",
       "ledger",
       "remember",
+      "decide_lesson",
       "forget",
       "recall",
       "cmux_sessions",
@@ -1994,7 +2007,11 @@ describe("answer_question", () => {
     const id = ask();
     expect(await call("answer_question", A(id))).toEqual({ text: "Answered GUIDO-1." });
     expect(messageCalls).toEqual([
-      ["guido-1", "FLIGHT answers: Lane 2", { interrupt: false, questions: "none" }],
+      [
+        "guido-1",
+        "FLIGHT answers: Lane 2",
+        { interrupt: false, questions: "none", onTyped: expect.any(Function) },
+      ],
     ]);
     expect(store.question(id)?.answeredAt).toBe(NOW);
     expect(decisions()).toEqual([
@@ -2085,6 +2102,45 @@ describe("answer_question", () => {
     expect(store.question(id)?.passedAt).toBeNull();
     expect(store.comms(0)).toEqual([]);
     expect(decisions()).toEqual([]);
+  });
+
+  it("marks an answer the seat took at once delivered, and closes its question (#2342)", async () => {
+    const id = ask();
+    expect(await call("answer_question", A(id))).toEqual({ text: "Answered GUIDO-1." });
+    const [receipt] = store.commsInbox("guido-1");
+    expect(store.commsMessage(receipt?.id ?? "")?.deliveredAt).toBe(NOW);
+    expect(store.question(id)?.answeredAt).toBe(NOW);
+  });
+
+  it("leaves a queued answer stored and its question open until the prompt types it (#2342)", async () => {
+    messageOutcome = "queued";
+    const id = ask();
+    expect(await call("answer_question", A(id))).toEqual({
+      text: answerQueuedText("GUIDO-1"),
+    });
+    const [receipt] = store.commsInbox("guido-1");
+    const receiptId = receipt?.id ?? "";
+    expect(store.commsMessage(receiptId)?.deliveredAt).toBeNull();
+    expect(store.question(id)?.answeredAt).toBeNull();
+    expect(decisions()).toEqual([]);
+    // never typed: both stay stored and open
+    messageTyped[0]?.(false);
+    await Promise.resolve();
+    expect(store.commsMessage(receiptId)?.deliveredAt).toBeNull();
+    expect(store.question(id)?.answeredAt).toBeNull();
+    // typed: delivered, closed and recorded
+    messageOutcome = "queued";
+    messageTyped = [];
+    const again = ask("inco-1", "r-inco");
+    await call("answer_question", A(again));
+    messageTyped[0]?.(true);
+    await Promise.resolve();
+    expect(store.question(again)?.answeredAt).not.toBeNull();
+    const typed = store.commsInbox("inco-1")[0];
+    expect(store.commsMessage(typed?.id ?? "")?.deliveredAt).not.toBeNull();
+    expect(decisions()).toEqual([
+      expect.objectContaining({ kind: "answer", seatId: "inco-1", questionId: again }),
+    ]);
   });
 
   it("returns a send failure and records nothing", async () => {
@@ -2214,19 +2270,26 @@ describe("answer_question", () => {
     );
   });
 
-  it("refuses a question from a seat outside FLIGHT's session", async () => {
+  it("answers a question from a seat in another of the hub's crew sessions (#2323)", async () => {
+    // one FLIGHT runs every repo's crew: eBull's and autonomy-engine's seats ask it too
     cfg.crew?.sessions.push({
-      id: "s2",
-      repoId: "mc",
-      checkout: "/tmp/none/clone2",
-      seats: [seat("guido-2", "GUIDO")],
+      id: "s3",
+      repoId: "other",
+      checkout: "/tmp/none/clone3",
+      seats: [seat("guido-3", "GUIDO", { area: ["src/**"] })],
     });
-    const id = ask("guido-2", "r-guido2");
+    const id = ask("guido-3", "r-guido3");
+    expect((await call("answer_question", A(id))).isError).toBeUndefined();
+    expect(messageCalls.at(-1)?.[0]).toBe("guido-3");
+    expect(store.question(id)?.answeredAt).toBe(NOW);
+  });
+
+  it("refuses a question from a seat in no crew session", async () => {
+    const id = ask("nobody-9", "r-nobody");
     expect(await call("answer_question", A(id))).toEqual(
       refused(`Not answered: there is no open question ${id}.`),
     );
     expect(messageCalls).toEqual([]);
-    expect(store.question(id)?.answeredAt).toBeNull();
   });
 
   it("keeps a passed question open through later FLIGHT messages and answers", async () => {
@@ -2242,7 +2305,7 @@ describe("answer_question", () => {
     expect(messageCalls.at(-1)).toEqual([
       "guido-1",
       "FLIGHT answers: Lane 2",
-      { interrupt: false, questions: "none" },
+      { interrupt: false, questions: "none", onTyped: expect.any(Function) },
     ]);
     expect(store.question(passed)?.answeredAt).toBeNull();
     expect(store.question(passed)?.passedAt).not.toBeNull();
@@ -2549,7 +2612,7 @@ describe("start_seat", () => {
 
   it("refuses a seat outside its session", async () => {
     expect(await start({ seat: "nobody-9" })).toEqual(
-      refused("Not done: nobody-9 is not a seat in your session."),
+      refused("Not done: nobody-9 is not a seat in any crew session."),
     );
   });
 
@@ -3254,7 +3317,7 @@ describe("message_seat", () => {
       ),
     );
     expect((await call("message_seat", M({ seat: "x-1" }))).text).toBe(
-      "Not done: x-1 is not a seat in your session.",
+      "Not done: x-1 is not a seat in any crew session.",
     );
     expect(messageCalls).toEqual([]);
   });
@@ -3791,6 +3854,19 @@ describe("allow_dependency", () => {
       targetRunId: "r-g",
       decision: "Allowed GUIDO-1 to add hyparquet 1.33.2 (MIT) in package.json, pnpm-lock.yaml",
     });
+  });
+
+  it("allows packages for a build run in another of the hub's crew sessions (#2323)", async () => {
+    cfg.crew?.sessions.push({
+      id: "s3",
+      repoId: "other",
+      checkout: "/tmp/none/clone3",
+      seats: [seat("guido-3", "GUIDO", { area: ["src/**"] })],
+    });
+    live("guido-3", "r-g3", { repoId: "other", ticket: "other#9" });
+    const r = await call("allow_dependency", A({ runId: "r-g3" }));
+    expect(r.isError).toBeUndefined();
+    expect(runDependencyAllowance(store, "r-g3").packages).toEqual([HYP]);
   });
 
   it("does not leave an allowance when recording its decision fails", async () => {
@@ -8851,6 +8927,46 @@ describe("headline", () => {
   });
 });
 
+describe("decide_lesson", () => {
+  const propose = () =>
+    store.seatMemory.proposeLesson({
+      repoId: "mc",
+      text: "eBull needs Homebrew Python.",
+      seatId: "guido-1",
+      runId: "guido-1:r",
+      at: NOW,
+    });
+
+  it("accepts a seat's lesson for every later brief on its repo, and logs the decision", async () => {
+    const id = propose();
+    expect(await call("decide_lesson", { id, accept: true, basis: "seen twice" })).toEqual({
+      text: lessonDecidedText(id, true),
+    });
+    expect(store.seatMemory.acceptedLessons("mc").map((l) => [l.id, l.decidedBy])).toEqual([
+      [id, "flight-1"],
+    ]);
+    expect(store.flightDecisions(0, 10)[0]).toMatchObject({
+      kind: "memory",
+      decision: lessonDecidedText(id, true),
+      basis: "seen twice",
+    });
+  });
+
+  it("rejects one, and refuses a lesson already decided or not proposed", async () => {
+    const id = propose();
+    expect(await call("decide_lesson", { id, accept: false, basis: "one-off" })).toEqual({
+      text: lessonDecidedText(id, false),
+    });
+    expect(store.seatMemory.acceptedLessons("mc")).toEqual([]);
+    expect(await call("decide_lesson", { id, accept: true, basis: "x" })).toEqual(
+      refused(lessonMissingText(id)),
+    );
+    expect(await call("decide_lesson", { id: 999, accept: true, basis: "x" })).toEqual(
+      refused(lessonMissingText(999)),
+    );
+  });
+});
+
 describe("repo memory", () => {
   const note = {
     topic: "#450 storage/path",
@@ -12553,5 +12669,70 @@ describe("cmux sessions", () => {
     expect(store.hubEvents(0).map((e) => e.text)).toContain(
       `FLIGHT mode set to Watch by FLIGHT for ${asked}`,
     );
+  });
+});
+
+describe("FLIGHT acts in every crew session (#2323)", () => {
+  const otherSession = (over: Record<string, unknown> = {}) =>
+    cfg.crew?.sessions.push({
+      id: "s3",
+      repoId: "other",
+      checkout: "/tmp/none/clone3",
+      seats: [
+        seat("guido-3", "GUIDO", { area: ["src/**"], ...over }),
+        seat("retro-3", "RETRO", { mode: "scratch" }),
+      ],
+    });
+  beforeEach(() => {
+    engineOn = true;
+    otherSession();
+  });
+
+  it("resumes another session's seat with controller authority, as on FLIGHT's own repo", async () => {
+    // FLIGHT has controller authority on standard repos (see "uses controller authority on a
+    // standard repo too"); eBull and autonomy-engine are standard
+    live("guido-3", "r-g3", { repoId: "other", ticket: "other#9" });
+    store.setSeatSession({ ...row("guido-3", "r-g3"), state: "stopped", reason: "operator" });
+    await call("resume_seat", { seat: "guido-3", basis: "continue" });
+    expect(resumeCalls).toEqual(["r-g3"]);
+  });
+
+  it("holds an other-session run whose repo is not its seat's, and not one whose repo matches", async () => {
+    live("guido-3", "r-g3", { repoId: "mc", ticket: "mc#9" });
+    expect((await call("settle_park", { runId: "r-g3", action: "lift", basis: "x" })).text).toBe(
+      "Run is held.",
+    );
+    live("guido-3", "r-g4", { repoId: "other", ticket: "other#9" });
+    expect(
+      (await call("settle_park", { runId: "r-g4", action: "lift", basis: "x" })).text,
+    ).not.toBe("Run is held.");
+  });
+
+  it("never moves a review to another repo's review seat", async () => {
+    engineOn = true;
+    const id = store.requestReview({
+      authorRunId: "r-guido",
+      repoId: "mc",
+      seatId: "retro-1",
+      prNumber: 7,
+      sha: SHA,
+      epoch: 3,
+      attempt: 1,
+      round: 1,
+      at: NOW,
+    });
+    if (id === null) throw new Error("review was not queued");
+    const r = await call("move_review", { reviewId: id, seat: "retro-3", basis: "free seat" });
+    expect(r.isError).toBe(true);
+    expect(r.text).toBe("RETRO-3 reviews another repo, not mc.");
+    expect(store.review(id)?.seatId).toBe("retro-1");
+  });
+
+  it("starts another session's seat on its own repo's ticket", async () => {
+    board(card(9, { size: "S", repoId: "other" } as Partial<BoardItem>));
+    fetchImpl = async (n) => ticket(n, { body: "## Done when\n\n- it works\n" });
+    const r = await call("start_seat", { seat: "guido-3", issue: 9, basis: "ready" });
+    expect(r.text).not.toMatch(/not a seat/);
+    expect(fetchRepos.every((repo) => repo === "o/other" || repo === "other")).toBe(true);
   });
 });

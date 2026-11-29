@@ -613,6 +613,20 @@ describe("McpCalls", () => {
     expect(await settled(idle)).toBe(true);
   });
 
+  it("holds each run's call as busy until it ends, then keeps when it ran", async () => {
+    let t = 100;
+    const calls = new McpCalls(() => t);
+    const a = later();
+    calls.track(a.p, "r1");
+    expect(calls.activity("r1")).toEqual({ busy: true, last: null });
+    expect(calls.activity("r2")).toEqual({ busy: false, last: null });
+    t = 250;
+    a.resolve();
+    await a.p;
+    await settled(calls.idle());
+    expect(calls.activity("r1")).toEqual({ busy: false, last: { startedAt: 100, endedAt: 250 } });
+  });
+
   it("counts a call that rejects as finished, and returns the promise it was given", async () => {
     const calls = new McpCalls();
     const a = later();

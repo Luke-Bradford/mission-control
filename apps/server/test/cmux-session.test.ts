@@ -567,6 +567,35 @@ describe("startCmuxSession", () => {
     await h.session.close();
   });
 
+  it("says a message is taken only once it is typed, and never if the session ends first (#2342)", async () => {
+    patch((s) => {
+      s.claudePid = ALIVE;
+      s.busy = true;
+    });
+    const h = start();
+    await h.session.ready;
+    let taken: boolean | null = null;
+    void h.session.send("wait for me")?.then((ok) => {
+      taken = ok;
+    });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(taken).toBeNull();
+    patch((s) => {
+      s.busy = false;
+    });
+    await wait(() => taken === true);
+    patch((s) => {
+      s.busy = true;
+    });
+    let dropped: boolean | null = null;
+    void h.session.send("never typed")?.then((ok) => {
+      dropped = ok;
+    });
+    await h.session.close();
+    await wait(() => dropped === false);
+    expect((state().sent ?? []).map((m: { text: string }) => m.text)).toEqual(["wait for me"]);
+  });
+
   it("follows cmux's state: turn start, needs input, result; and copies the transcript", async () => {
     patch((s) => {
       s.claudePid = ALIVE;
@@ -1920,6 +1949,92 @@ describe("withKeeperFallback", () => {
     cmux.emit({ kind: "exit", code: null, signal: null, reason: CMUX_ENDED });
     expect(fellBack).toBe(false);
     expect(events).toMatchObject([{ kind: "exit", reason: CMUX_ENDED }]);
+  });
+
+  it("says when cmux's prompt took a line, and an early line only once the keeper took it (#2342)", async () => {
+    const settled = (p: Promise<boolean> | undefined) => {
+      const seen: { ok: boolean | null } = { ok: null };
+      void p?.then((ok) => {
+        seen.ok = ok;
+      });
+      return seen;
+    };
+    const failStart = (h: ReturnType<typeof handSession>) =>
+      h.emit({
+        kind: "exit",
+        code: null,
+        signal: null,
+        reason: CMUX_START_FAILED,
+        startFailed: true,
+      });
+    const cmux = handSession();
+    const taken: ((ok: boolean) => void)[] = [];
+    cmux.session.send = (t) => {
+      cmux.sent.push(t);
+      return new Promise<boolean>((r) => taken.push(r));
+    };
+    const keeperTaken: ((ok: boolean) => void)[] = [];
+    const keeper = handSession();
+    keeper.session.send = (t) => {
+      keeper.sent.push(t);
+      return new Promise<boolean>((r) => keeperTaken.push(r));
+    };
+    const s = withKeeperFallback(cmux.session, () => keeper.session);
+    const early = s.send("the brief");
+    expect(early).toBeInstanceOf(Promise);
+    const first = settled(early ?? undefined);
+    failStart(cmux);
+    taken[0]?.(false); // the failed start drops its queue
+    await new Promise((r) => setTimeout(r, 10));
+    expect(keeper.sent).toEqual(["the brief"]);
+    expect(first.ok).toBeNull(); // the keeper has not taken it yet
+    keeperTaken[0]?.(true);
+    expect(await early).toBe(true);
+
+    // the keeper drops the early line: not taken
+    const cmux2 = handSession();
+    cmux2.session.send = () => new Promise<boolean>(() => {});
+    const keeper2 = handSession();
+    keeper2.session.send = () => new Promise<boolean>((r) => keeperTaken.push(r));
+    const s2keep = withKeeperFallback(cmux2.session, () => keeper2.session);
+    const dropped = s2keep.send("the brief");
+    failStart(cmux2);
+    keeperTaken[1]?.(false);
+    expect(await dropped).toBe(false);
+
+    // the keeper refuses the early line outright: not taken
+    const cmux3 = handSession();
+    cmux3.session.send = () => new Promise<boolean>(() => {});
+    const keeper3 = handSession();
+    keeper3.session.send = () => {
+      throw new Error("session ended");
+    };
+    const s3 = withKeeperFallback(cmux3.session, () => keeper3.session);
+    const refused = s3.send("the brief");
+    failStart(cmux3);
+    expect(await refused).toBe(false);
+
+    // no keeper starts: not taken
+    const cmux4 = handSession();
+    cmux4.session.send = () => new Promise<boolean>(() => {});
+    const s4 = withKeeperFallback(cmux4.session, () => {
+      throw new Error("no keeper");
+    });
+    const lost = s4.send("the brief");
+    failStart(cmux4);
+    expect(await lost).toBe(false);
+
+    const up = handSession();
+    up.session.send = (t) => {
+      up.sent.push(t);
+      return new Promise<boolean>((r) => taken.push(r));
+    };
+    const s2 = withKeeperFallback(up.session, () => handSession().session);
+    up.up();
+    await s2.ready;
+    const line = s2.send("next");
+    taken[1]?.(false);
+    expect(await line).toBe(false);
   });
 
   it("a keeper that will not start ends the run with both reasons", async () => {
