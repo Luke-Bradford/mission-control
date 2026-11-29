@@ -748,14 +748,14 @@ describe("a message to a cmux seat (#2342)", () => {
       commsIds: [id],
     });
     expect(outcome).toBe("queued");
-    expect(cmuxState().sent).toHaveLength(1);
+    expect(briefs()).toHaveLength(1);
     expect(deliveredAt(id)).toBeNull();
     // the prompt frees: the line is typed, and only then delivered
     patch((s) => {
       s.busy = false;
     });
     await until(() => expect(deliveredAt(id)).not.toBeNull());
-    expect(cmuxState().sent).toHaveLength(2);
+    expect(briefs()).toHaveLength(2);
   });
 
   it("is delivered at once when the prompt takes it", async () => {
@@ -777,7 +777,7 @@ describe("a message to a cmux seat (#2342)", () => {
     await turnEnds();
     expect(await sup.setAside(asideRun)).not.toBeNull();
     const { runId: current } = await sup.startRun("guido-1", 43);
-    await until(() => expect(cmuxState().sent).toHaveLength(2));
+    await until(() => expect(briefs()).toHaveLength(2));
     await turnEnds();
     expect(store.run(asideRun)?.endedAt).toBeNull();
     const id = stored("Your workspace was full.");
@@ -791,7 +791,7 @@ describe("a message to a cmux seat (#2342)", () => {
     const ws = (runId: string) =>
       (JSON.parse(store.getSetting(cmuxWorkspaceKey(runId)) ?? "{}") as { workspace?: string })
         .workspace;
-    const sent = cmuxState().sent as { ws?: string; text: string }[];
+    const sent = briefs() as { ws?: string; text: string }[];
     expect(sent[2]?.text).toBe("Your workspace was full.");
     expect(sent[2]?.ws).toBe(ws(current));
     expect(sent[2]?.ws).not.toBe(sent[0]?.ws);
