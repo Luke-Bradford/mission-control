@@ -488,7 +488,7 @@ async function foreignBranch(
  * The seat's next queued ticket, started as a looped run. Nothing happens for a draft repo, a
  * preview, a seat that is not idle or has a run, or an account at its quota stop.
  */
-export async function takeNext(deps: TakeDeps, seatId: string): Promise<void> {
+export async function takeNext(deps: TakeDeps, seatId: string, allowOpen = false): Promise<void> {
   const { config, store, supervisor } = deps;
   if (!deps.enabled || deps.login === null || pausedSeat(store, seatId, null)) return;
   if (readFlightMode(store) !== "crew") return;
@@ -514,7 +514,7 @@ export async function takeNext(deps: TakeDeps, seatId: string): Promise<void> {
   if (
     card === undefined ||
     !matchesConfiguredFocus(config, store, found.seat.id, card) ||
-    hudColumnOf(card) !== "Ready" ||
+    (hudColumnOf(card) !== "Ready" && !allowOpen) ||
     store.activeTickets(agentIds(config)).has(ref)
   ) {
     store.dropQueued(seatId, repoId, issue);
@@ -552,7 +552,11 @@ export async function takeNext(deps: TakeDeps, seatId: string): Promise<void> {
     deps.log?.(`${seatId}: could not read ${ref} from GitHub: ${takeReason(e)}`);
     return;
   }
-  if (latest === null || hudColumnOf(latest) !== "Ready" || claimedByOther(latest, deps.login)) {
+  if (
+    latest === null ||
+    (hudColumnOf(latest) !== "Ready" && !allowOpen) ||
+    claimedByOther(latest, deps.login)
+  ) {
     store.untake(seatId, repoId, issue);
     deps.log?.(`${seatId}: ${ref} is no longer Ready and unclaimed on GitHub`);
     return;
@@ -694,6 +698,27 @@ export async function takeNext(deps: TakeDeps, seatId: string): Promise<void> {
   } finally {
     reserved?.delete(seatId);
   }
+}
+
+/**
+ * Starts another slice of an open ticket on the seat that completed its part-only PR. The ticket
+ * is deliberately not in Ready between slices, so it is placed at this seat's queue head and
+ * checked as an open card by `takeNext`.
+ */
+export async function continueTicket(
+  deps: TakeDeps,
+  seatId: string,
+  repoId: RepoId,
+  issue: number,
+): Promise<void> {
+  const queued = deps.store.queue(seatId);
+  if (queued.some((q) => q.takenAt !== null)) return;
+  deps.store.replaceQueue(seatId, [
+    { repoId, issue },
+    ...queued.filter((q) => q.takenAt === null).map((q) => ({ repoId: q.repoId, issue: q.issue })),
+  ]);
+  if (!deps.store.queue(seatId).some((q) => q.repoId === repoId && q.issue === issue)) return;
+  await takeNext(deps, seatId, true);
 }
 
 /** Whether either usage window of the account is at its stop (a window that has reset is not). */

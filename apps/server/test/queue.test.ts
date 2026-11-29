@@ -38,6 +38,7 @@ import {
   awayQuotaReserve,
   awayQuotaUnknown,
   clearBodyCache,
+  continueTicket,
   dealQueues,
   type QueueDeps,
   refillQueues,
@@ -944,6 +945,12 @@ describe("takeNext", () => {
     store.replaceBoard(REPO, cards);
     await refill();
   };
+
+  it("starts the next slice from an open ticket that is not in Ready", async () => {
+    store.replaceBoard(REPO, [card(7, { status: "Backlog", state: "planned" })]);
+    await continueTicket(takeDeps(), SERVER, REPO, 7);
+    expect(started.map((run) => [run.seatId, run.issue])).toEqual([[SERVER, 7]]);
+  });
 
   it("does not deal another ticket after an excepted run ends while the crew pause holds", async () => {
     await queued(card(1));

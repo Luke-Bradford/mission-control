@@ -326,6 +326,8 @@ interface Harness {
   ended: string[];
   endedReasons: Record<string, string | undefined>;
   taken: string[];
+  continued: { seatId: string; repoId: string; issue: number }[];
+  idleFlightWakes: { seatId: string; repoId: string; issue: number }[];
   /** Calls to the queue refill, and what it saw of `taken` each time (order checks). */
   refills: number[];
   listeners: Set<(e: SupervisorEvent) => void>;
@@ -460,6 +462,8 @@ function harness(): Harness {
     ended: [],
     endedReasons: {},
     taken: [],
+    continued: [],
+    idleFlightWakes: [],
     refills: [],
     listeners: new Set(),
     pushResults: [],
@@ -833,6 +837,10 @@ function harness(): Harness {
         rules: (repoId, mainSha) => x.rules(repoId, mainSha),
         refillQueues: async () => void x.refills.push(x.taken.length),
         takeNext: async (seatId) => void x.taken.push(seatId),
+        continueTicket: async (seatId, repoId, issue) =>
+          void x.continued.push({ seatId, repoId, issue }),
+        wakeFlightIfIdle: (seatId, repoId, issue) =>
+          void x.idleFlightWakes.push({ seatId, repoId, issue }),
         pollGithub: () => void x.polls++,
         fetchTicket: async () => ticketView(""),
         enabled: true,
@@ -6396,6 +6404,7 @@ describe("the engine runs reviews", () => {
       const texts = loopTexts();
       expect(texts).toContain(leftOpenText(7));
       expect(texts).not.toContain(closedIssueText(7));
+      expect(h.continued).toEqual([{ seatId: SEAT, repoId: REPO, issue: 7 }]);
     });
     it("a ticket another run has open goes back to In progress", async () => {
       h.stepResults.close = [{ ok: true, left: true }];
@@ -6413,6 +6422,7 @@ describe("the engine runs reviews", () => {
       expect(h.moves).toContainEqual({ runId: RUN, repoId: REPO, issue: 7, column: "Done" });
       expect(loopTexts()).toContain(closedIssueText(7));
       expect(loopTexts()).not.toContain(leftOpenText(7));
+      expect(h.idleFlightWakes).toEqual([{ seatId: SEAT, repoId: REPO, issue: 7 }]);
     });
     it("merges without resuming the author's missing CLI", async () => {
       await toReview();

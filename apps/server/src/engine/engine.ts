@@ -298,6 +298,10 @@ export interface EngineDeps {
   refillQueues: () => Promise<void>;
   /** Starts the seat's next queued ticket; it does nothing for a seat that may not take one. */
   takeNext: (seatId: string) => Promise<void>;
+  /** Starts the next slice of a ticket the same seat's part-only PR left open. */
+  continueTicket?: (seatId: string, repoId: RepoId, issue: number) => Promise<void>;
+  /** Tells FLIGHT when a seat has no Ready work after closing a ticket. */
+  wakeFlightIfIdle?: (seatId: string, repoId: RepoId, issue: number) => void;
   /**
    * Releases tickets whose seat is at its account's stop and offers each waiting ticket to a free
    * seat on an account that can work; each tick, before Ready tickets are taken. Absent: none.
@@ -1891,8 +1895,21 @@ export function createEngine(deps: EngineDeps): Engine {
       case "take-next": {
         // not while the seat holds another run (a merged PR found after the run was stopped)
         const holds = supervisor.seat(run.agentId)?.runId ?? null;
-        if (!pausedSeat(store, run.agentId, null) && (holds === null || holds === run.id))
+        if (!pausedSeat(store, run.agentId, null) && (holds === null || holds === run.id)) {
           await deps.takeNext(run.agentId);
+          if (
+            cur.leftOpen !== true &&
+            cur.merging?.done.includes("close") === true &&
+            !store.board(run.repoId).some((card) => hudColumnOf(card) === "Ready")
+          )
+            deps.wakeFlightIfIdle?.(run.agentId, run.repoId, issue);
+        }
+        return;
+      }
+      case "continue-ticket": {
+        const holds = supervisor.seat(run.agentId)?.runId ?? null;
+        if (!pausedSeat(store, run.agentId, null) && (holds === null || holds === run.id))
+          await deps.continueTicket?.(run.agentId, run.repoId, issue);
         return;
       }
       case "event":

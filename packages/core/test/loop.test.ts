@@ -3765,6 +3765,22 @@ describe("merge workspace", () => {
     expect(after(r)).toEqual(["end-run", "delete-local-branch", "take-next", "event:merged"]);
   });
 
+  it("continues the same ticket after a part-only PR leaves it open", () => {
+    const r = reconcile(
+      merge(
+        {},
+        {
+          leftOpen: true,
+          merging: {
+            sha: SHA,
+            done: ["ready", "merge", "close", "file-minor", "delete-remote"],
+          },
+        },
+      ),
+    );
+    expect(after(r)).toEqual(["end-run", "delete-local-branch", "continue-ticket", "event:merged"]);
+  });
+
   it("a PR merged by hand gets the same sequence", () => {
     const r = reconcile(merge({ pr: pr({ state: "merged", ci: "passing" }) }));
     expect(after(r)).toEqual([
