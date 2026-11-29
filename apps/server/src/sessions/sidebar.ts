@@ -35,8 +35,8 @@ export function createSessionSidebar(deps: Deps) {
   const urls = new Map<string, string | null>();
   const states = new Map<string, CmuxSessionRow["state"]>();
   const appAnswers = new Map<string, boolean | null>();
-  /** Each workspace's last logged PR link failure, so a repeat is not logged every tick. */
-  const prFailures = new Map<string, string>();
+  /** Each live workspace's logged PR link failures (URL and cause): each is logged once. */
+  const prFailures = new Map<string, Set<string>>();
   let timer: NodeJS.Timeout | null = null;
   let inFlight = Promise.resolve();
   const writesOn = () => deps.writes !== false && cmuxWritesOn(deps.store);
@@ -127,11 +127,11 @@ export function createSessionSidebar(deps: Deps) {
         const url = row.pr?.url ?? null;
         try {
           await link(row, url);
-          prFailures.delete(row.id);
         } catch (error) {
           const said = `${url}: ${String(error)}`;
-          if (prFailures.get(row.id) !== said) deps.log?.(`cmux sidebar ${row.id} PR ${said}`);
-          prFailures.set(row.id, said);
+          const logged = prFailures.get(row.id) ?? new Set<string>();
+          if (!logged.has(said)) deps.log?.(`cmux sidebar ${row.id} PR ${said}`);
+          prFailures.set(row.id, logged.add(said));
         }
         await set(row.id, SIDEBAR_KEYS.ci, row.pr?.ci ? SIDEBAR_CI_TEXT[row.pr.ci] : null);
         await set(

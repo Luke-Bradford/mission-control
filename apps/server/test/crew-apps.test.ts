@@ -540,4 +540,29 @@ describe("crew apps", () => {
       "Could not start guido-eb's app panes: Error: cmux new-pane failed: no surface",
     ]);
   });
+
+  it("logs each start failure cause once for a seat's run, even after another cause (#2343)", async () => {
+    const pane = cmux();
+    const log = vi.fn();
+    pane.workspaces.mockResolvedValue([{ id: "ws", name: "guido-eb · #1", cwd: "/crew/ebull" }]);
+    for (const cause of ["cause A", "cause B", "cause A", "cause B"])
+      pane.newPane.mockRejectedValueOnce(new Error(cause));
+    let current = seat;
+    const apps = createCrewApps({
+      cmux: pane,
+      repos: () => [{ id: "ebull", commands: CREW_APP_DEFAULTS.ebull ?? [] }],
+      seats: () => [current],
+      log,
+    });
+    for (let tick = 0; tick < 4; tick += 1) await apps.tick();
+    expect(log.mock.calls.map((call) => call[0])).toEqual([
+      "Could not start guido-eb's app panes: Error: cause A",
+      "Could not start guido-eb's app panes: Error: cause B",
+    ]);
+    // the seat's next run is a new workspace: its first failure is news again
+    current = { ...seat, runId: "run-next" };
+    pane.newPane.mockRejectedValueOnce(new Error("cause A"));
+    await apps.tick();
+    expect(log).toHaveBeenCalledTimes(3);
+  });
 });

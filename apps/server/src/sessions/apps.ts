@@ -122,8 +122,8 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
   const reservedPorts = new Map<string, number>();
   /** Seat to run whose app the operator stopped: left stopped until a start or the seat's next run. */
   const stopped = new Map<string, string>();
-  /** Each seat's last logged start failure: the tick retries every minute but logs a cause once. */
-  const startFailures = new Map<string, string>();
+  /** The start failures logged for each seat's run and worktree: the tick retries every minute but logs a cause once. */
+  const startFailures = new Map<string, { run: string; causes: Set<string> }>();
   const save = () =>
     deps.state?.set(
       JSON.stringify({
@@ -322,15 +322,22 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
       for (const [seatId, runId] of stopped)
         if (seatOf(seatId)?.runId !== runId) stopped.delete(seatId);
       // one seat's app that cannot start never holds up another's
+      // a seat's next run or worktree is a new workspace: its failures are news again
+      const runOf = (seatId: string) => {
+        const seat = seatOf(seatId);
+        return seat ? `${seat.runId}\0${seat.worktree}` : null;
+      };
+      for (const [seatId, logged] of startFailures)
+        if (runOf(seatId) !== logged.run) startFailures.delete(seatId);
       const tryStart = (seatId: string, restartedAt?: number) =>
-        start(seatId, restartedAt).then(
-          () => startFailures.delete(seatId),
-          (error) => {
-            const said = `Could not start ${seatId}'s app panes: ${String(error)}`;
-            if (startFailures.get(seatId) !== said) deps.log?.(said);
-            startFailures.set(seatId, said);
-          },
-        );
+        start(seatId, restartedAt).catch((error) => {
+          const said = `Could not start ${seatId}'s app panes: ${String(error)}`;
+          const run = runOf(seatId) ?? "";
+          const logged = startFailures.get(seatId) ?? { run, causes: new Set<string>() };
+          if (!logged.causes.has(said)) deps.log?.(said);
+          logged.causes.add(said);
+          startFailures.set(seatId, logged);
+        });
       for (const seat of deps.seats()) {
         // a repository with no app commands has nothing to start
         if (!repoOf(seat.repoId)?.commands.length) continue;

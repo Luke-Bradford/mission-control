@@ -479,4 +479,31 @@ describe("cmux sidebar", () => {
     expect(log).toHaveBeenCalledTimes(1);
     expect(log.mock.calls[0]?.[0]).toContain("does not belong");
   });
+
+  it("logs a PR link failure once per workspace, URL and cause, even after another cause (#2343)", async () => {
+    const current = [row({ owner: "crew", name: "guido-eb · eBull#1" })];
+    const causes = ["cause A", "cause B", "cause A", "cause B"];
+    const cmux = {
+      statuses: vi.fn(async () => ({})),
+      setStatus: vi.fn(async () => {}),
+      clearStatus: vi.fn(async () => {}),
+      linkPr: vi.fn(async () => {
+        throw new Error(causes.shift() ?? "cause A");
+      }),
+      clearPr: vi.fn(async () => {}),
+      notify: vi.fn(async () => {}),
+    };
+    const log = vi.fn();
+    const sidebar = createSessionSidebar({
+      sessions: { view: async () => ({ ok: true as const, at: 0, sessions: current, repos: [] }) },
+      cmux,
+      store: { getSetting: () => null },
+      log,
+    });
+    for (let tick = 0; tick < 4; tick += 1) await sidebar.tick();
+    expect(cmux.linkPr).toHaveBeenCalledTimes(4);
+    expect(log).toHaveBeenCalledTimes(2);
+    expect(log.mock.calls[0]?.[0]).toContain("cause A");
+    expect(log.mock.calls[1]?.[0]).toContain("cause B");
+  });
 });
