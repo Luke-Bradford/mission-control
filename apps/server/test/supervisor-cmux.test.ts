@@ -793,8 +793,9 @@ describe("a message to a cmux seat (#2342)", () => {
         .workspace;
     const sent = briefs() as { ws?: string; text: string }[];
     expect(sent[2]?.text).toBe("Your workspace was full.");
+    expect(store.seatSession("guido-1")?.runId).toBe(current);
     expect(sent[2]?.ws).toBe(ws(current));
-    expect(sent[2]?.ws).toBe(ws(asideRun));
+    expect(sent[2]?.ws).toBe(seatWs());
     expect(deliveredAt(id)).not.toBeNull();
   });
 });
