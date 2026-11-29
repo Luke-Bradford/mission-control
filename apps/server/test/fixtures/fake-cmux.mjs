@@ -177,6 +177,10 @@ switch (cmd) {
         (candidate) => candidate.id === workspace,
       )?.ref;
       if (workspaceRef === undefined) fail("unknown workspace");
+      if (state.failGroupAddOnce) {
+        state.failGroupAddOnce = false;
+        fail("temporary workspace-group add failure");
+      }
       if (!row.member_workspace_refs.includes(workspaceRef))
         row.member_workspace_refs.push(workspaceRef);
       ok("OK");
@@ -364,6 +368,10 @@ switch (cmd) {
     break;
   }
   case "new-pane":
+    if (flag("--type") === "browser" && state.failBrowserOnce) {
+      state.failBrowserOnce = false;
+      fail("temporary browser open failure");
+    }
     if (state.noSpace) fail("no_space");
     state.panes ??= [];
     state.panes.push({ ws: flag("--workspace"), type: flag("--type"), url: flag("--url") });

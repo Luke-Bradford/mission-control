@@ -119,4 +119,59 @@ describe("durable cmux seat workspaces", () => {
     });
     store.close();
   });
+
+  it("reuses a newly created workspace after its first group add fails", async () => {
+    dir = mkdtempSync(join(tmpdir(), "mc-cmux-seat-group-"));
+    const store = new Store(join(dir, "mc.sqlite"));
+    const fake = fakeCmux(dir, { failGroupAddOnce: true });
+    const seats = [{ id: "guido-1", repo: "mission-control", cwd: dir }];
+    await expect(
+      reconcileCmuxSeatWorkspaces({ cmux: fake.cmux, store, seats, hubUrl: "http://hub.test" }),
+    ).rejects.toThrow(/workspace-group add/);
+    const workspace = store.getSetting(cmuxSeatWorkspaceKey("guido-1"));
+    expect(workspace).not.toBeNull();
+    await reconcileCmuxSeatWorkspaces({ cmux: fake.cmux, store, seats, hubUrl: "http://hub.test" });
+    const state = fake.state();
+    expect(
+      state.workspaces?.filter((item) => item.name === "guido-1 · mission-control"),
+    ).toHaveLength(1);
+    expect(state.groups?.[0]?.member_workspace_refs).toContain(refOf(state, workspace));
+    store.close();
+  });
+
+  it("retries browser setup after its first open fails", async () => {
+    dir = mkdtempSync(join(tmpdir(), "mc-cmux-seat-group-"));
+    const store = new Store(join(dir, "mc.sqlite"));
+    const fake = fakeCmux(dir, { failBrowserOnce: true });
+    const seats = [{ id: "guido-1", repo: "mission-control", cwd: dir }];
+    await expect(
+      reconcileCmuxSeatWorkspaces({ cmux: fake.cmux, store, seats, hubUrl: "http://hub.test" }),
+    ).rejects.toThrow(/new-pane/);
+    await reconcileCmuxSeatWorkspaces({ cmux: fake.cmux, store, seats, hubUrl: "http://hub.test" });
+    const state = fake.state();
+    expect(state.panes).toContainEqual({
+      ws: state.workspaces?.find(
+        (workspace) => workspace.ref === state.groups?.[0]?.anchor_workspace_ref,
+      )?.id,
+      type: "browser",
+      url: "http://hub.test",
+    });
+    store.close();
+  });
+
+  it("restores idle status and the last ticket when it replaces a missing workspace", async () => {
+    dir = mkdtempSync(join(tmpdir(), "mc-cmux-seat-group-"));
+    const store = new Store(join(dir, "mc.sqlite"));
+    const fake = fakeCmux(dir, {});
+    const seats = [{ id: "guido-1", repo: "mission-control", cwd: dir }];
+    await reconcileCmuxSeatWorkspaces({ cmux: fake.cmux, store, seats, hubUrl: "http://hub.test" });
+    const first = store.getSetting(cmuxSeatWorkspaceKey("guido-1"));
+    store.setSetting("cmux.seat-ticket:guido-1", "mc#2278");
+    await fake.cmux.close(first as string);
+    await reconcileCmuxSeatWorkspaces({ cmux: fake.cmux, store, seats, hubUrl: "http://hub.test" });
+    const replacement = store.getSetting(cmuxSeatWorkspaceKey("guido-1"));
+    expect(replacement).not.toBe(first);
+    expect(fake.state().statuses?.[replacement as string]?.["mc-seat"]).toBe("Idle · mc#2278");
+    store.close();
+  });
 });

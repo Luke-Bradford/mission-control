@@ -7,6 +7,7 @@ const MISSION_CONTROL_GROUP_ICON = "satellite";
 export const cmuxSeatWorkspaceKey = (seatId: string) => `cmux.seat-workspace:${seatId}`;
 const seatWorkspaceRegistryKey = "cmux.seat-workspaces";
 const anchorWorkspaceKey = "cmux.mission-control-anchor";
+const browserAnchorWorkspaceKey = "cmux.mission-control-browser-anchor";
 
 type Settings = Pick<import("../store.ts").Store, "getSetting" | "setSetting" | "deleteSetting">;
 
@@ -80,9 +81,12 @@ async function reconcile(input: {
     await input.cmux.close(savedAnchor);
     present.delete(savedAnchor);
   }
-  if (savedAnchor !== anchor) {
-    input.store.setSetting(anchorWorkspaceKey, anchor);
+  if (savedAnchor !== anchor) input.store.setSetting(anchorWorkspaceKey, anchor);
+  // The anchor can survive a failed browser open. Record browser setup only once cmux accepted it,
+  // so the next startup retries instead of leaving the hub page absent forever.
+  if (input.store.getSetting(browserAnchorWorkspaceKey) !== anchor) {
     await input.cmux.openBrowser(anchor, input.hubUrl);
+    input.store.setSetting(browserAnchorWorkspaceKey, anchor);
   }
   if (!group.workspaceIds.includes(anchor)) await input.cmux.addToWorkspaceGroup(group.id, anchor);
   for (const seat of input.seats) {
@@ -95,11 +99,22 @@ async function reconcile(input: {
       });
       known[seat.id] = workspace;
       present.set(workspace, { id: workspace, name: `${seat.id} · ${seat.repo}`, cwd: seat.cwd });
+      // Save ownership before adding the workspace to the group. A failed add must be retried on
+      // this workspace, never create an untracked same-named one on the next startup.
+      input.store.setSetting(cmuxSeatWorkspaceKey(seat.id), workspace);
+      input.store.setSetting(seatWorkspaceRegistryKey, JSON.stringify(known));
     }
     if (!group.workspaceIds.includes(workspace))
       await input.cmux.addToWorkspaceGroup(group.id, workspace);
-    if (input.store.getSetting(`cmux.seat-ticket:${seat.id}`) === null)
-      await input.cmux.setStatus(workspace, "mc-seat", "Idle");
+    const status = await input.cmux.statuses(workspace);
+    if (status["mc-seat"] === undefined) {
+      const ticket = input.store.getSetting(`cmux.seat-ticket:${seat.id}`);
+      await input.cmux.setStatus(
+        workspace,
+        "mc-seat",
+        `Idle${ticket === null ? "" : ` · ${ticket}`}`,
+      );
+    }
     input.store.setSetting(cmuxSeatWorkspaceKey(seat.id), workspace);
   }
   input.store.setSetting(seatWorkspaceRegistryKey, JSON.stringify(known));
