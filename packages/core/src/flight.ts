@@ -677,6 +677,9 @@ export const passNeedsBriefText = (id: number): string =>
 export const answerMessageText = (answer: string): string => `FLIGHT answers: ${answer}`;
 export const notSentText = (why: string): string => `Not sent: ${why}`;
 export const answeredText = (call: string): string => `Answered ${call}.`;
+/** FLIGHT's answer a cmux prompt has not typed yet: stored, and the question closes once typed. */
+export const answerQueuedText = (call: string): string =>
+  `Answer stored for ${call}; its prompt has not taken it yet. The question closes once it does.`;
 
 /** The label on a ticket the operator set aside from Needs you; FLIGHT does not promote it. */
 export const WAITING_OPERATOR_LABEL = "waiting:operator";

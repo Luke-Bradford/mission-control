@@ -4941,6 +4941,11 @@ export function buildApp(deps: AppDeps): FastifyInstance {
                   .filter((m) => m.from === id && m.to === sender.from)
                   .at(-1)?.id;
           let stored = false;
+          // the reply names its question: that one closes, and no other, once the seat took it
+          const closeNamed = () => {
+            if (named !== null) store.answerQuestion(named.id, now());
+          };
+          let queued = false;
           try {
             let delivered = false;
             let wakeFailed = false;
@@ -4961,8 +4966,15 @@ export function buildApp(deps: AppDeps): FastifyInstance {
                       interrupt: b.interrupt === true,
                       questions: "none",
                       commsIds: [messageId],
+                      // a queued line closes its named question only once the prompt types it
+                      onTyped: (ok) => {
+                        if (!ok || !queued) return;
+                        closeNamed();
+                        bus.emit("attention");
+                      },
                     });
                     delivered = outcome === "delivered";
+                    queued = outcome === "queued";
                   } catch (e) {
                     // a plain message stays stored for the seat's next turn; only an interrupt must land
                     if (b.interrupt === true) throw e;
@@ -4986,10 +4998,9 @@ export function buildApp(deps: AppDeps): FastifyInstance {
             if (delivered) store.markCommsInboxRead(id, [sent.id], now());
             // a retry of the same text wakes the seat again
             if (wakeFailed) store.markCommsWakeFailed(sent.id, now());
-            // the reply names its question: that one closes, and no other
-            if (named !== null) store.answerQuestion(named.id, now());
+            if (delivered) closeNamed();
             // a closed question leaves Needs you, and a pick shows on its item
-            if (named !== null || pick != null) bus.emit("attention");
+            if ((delivered && named !== null) || pick != null) bus.emit("attention");
             return { ok: true, ...commsSendState(store, sent.id, sent.repeat === true) };
           } catch (e) {
             // nothing was stored: let the operator pick again

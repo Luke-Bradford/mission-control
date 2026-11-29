@@ -1921,6 +1921,19 @@ export function urgentChange(previous: string, current: string): boolean {
 }
 
 /**
+ * Whether a changed fact set adds a `message_undelivered` signal: a seat already waited 5 minutes for
+ * it, so it does not wait out the minimum wake gap as well (#2342).
+ */
+export function undeliveredChange(previous: string, current: string): boolean {
+  const before = new Set(
+    (parseJson<Facts>(previous, {}).signals ?? []).map((v) => JSON.stringify(v)),
+  );
+  return (parseJson<Facts>(current, {}).signals ?? []).some(
+    (v) => !before.has(JSON.stringify(v)) && String(v).startsWith("message_undelivered:"),
+  );
+}
+
+/**
  * Whether the only differences between two wake facts are things that went away (a question
  * answered, a message read, a park lifted): nothing new to tell FLIGHT. A breaker lift or a hold
  * lifting is not settled: either one frees work FLIGHT can act on, so it wakes FLIGHT at once.

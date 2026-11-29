@@ -86,6 +86,7 @@ import {
   recordNextFlightWake,
   recordWakeReasons,
   trackIdleSeat,
+  undeliveredChange,
   unreadOperatorComms,
   urgentChange,
   wakeFacts,
@@ -754,11 +755,13 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
     // an operator message, a seat's question and the like wake FLIGHT at once; a failure waits out the gap
     const urgent = startupNoticePending || urgentChange(lastFacts, wake);
     const since = Math.max(lastWakeAt, lastTurnEndAt);
-    const gap = urgent
-      ? (state.wake?.operator?.length ?? 0) > 0
-        ? FLIGHT_OPERATOR_WAKE_GAP_MS
-        : FLIGHT_MIN_WAKE_GAP_MS
-      : FLIGHT_BATCH_MS;
+    const gap = undeliveredChange(lastFacts, wake)
+      ? 0
+      : urgent
+        ? (state.wake?.operator?.length ?? 0) > 0
+          ? FLIGHT_OPERATOR_WAKE_GAP_MS
+          : FLIGHT_MIN_WAKE_GAP_MS
+        : FLIGHT_BATCH_MS;
     if (due && t - since < gap) {
       later(since + gap - t);
       recordNextFlightWake(store, found.session.repoId, nextWakeAt(state, t, since + gap));

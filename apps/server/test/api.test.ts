@@ -6880,13 +6880,23 @@ describe("crew routes", () => {
         "message",
         "guido-1",
         "hi",
-        { interrupt: false, questions: "none", commsIds: [expect.any(String)] },
+        {
+          interrupt: false,
+          questions: "none",
+          commsIds: [expect.any(String)],
+          onTyped: expect.any(Function),
+        },
       ],
       [
         "message",
         "guido-1",
         "now",
-        { interrupt: true, questions: "none", commsIds: [expect.any(String)] },
+        {
+          interrupt: true,
+          questions: "none",
+          commsIds: [expect.any(String)],
+          onTyped: expect.any(Function),
+        },
       ],
       ["interrupt", "guido-1"],
       ["end", "guido-1", { hold: undefined }],
@@ -7074,7 +7084,12 @@ describe("crew routes", () => {
           "message",
           "guido-1",
           text,
-          { interrupt: false, questions: "none", commsIds: [expect.any(String)] },
+          {
+            interrupt: false,
+            questions: "none",
+            commsIds: [expect.any(String)],
+            onTyped: expect.any(Function),
+          },
         ],
       ]);
       expect(store.comms(0).map((m) => m.text)).toEqual([text]);
@@ -7098,7 +7113,12 @@ describe("crew routes", () => {
         "message",
         "guido-1",
         "  - item\n",
-        { interrupt: false, questions: "none", commsIds: [expect.any(String)] },
+        {
+          interrupt: false,
+          questions: "none",
+          commsIds: [expect.any(String)],
+          onTyped: expect.any(Function),
+        },
       ],
     ]);
   });
@@ -8698,6 +8718,51 @@ describe("the first loop's engine", () => {
         });
         expect(named.statusCode).toBe(200);
         expect(store.openQuestions().map((x) => x.id)).toEqual([q2]);
+      } finally {
+        await b.close();
+      }
+    });
+
+    it("keeps a named question open while its answer is queued, closing it only once typed (#2342)", async () => {
+      store.upsertRun(run({ id: "next", agentId: "guido-1", ticket: "shop-app#10" }));
+      const q1 = store.addQuestion({ agentId: "guido-1", runId: "next", text: "One?", at: NOW });
+      const q2 = store.addQuestion({ agentId: "guido-1", runId: "next", text: "Two?", at: NOW });
+      const { a } = appOnSeat();
+      await a.close();
+      const sup = stubSupervisor();
+      sup.seat = () => ({
+        seatId: "guido-1",
+        runId: "next",
+        cliSessionId: null,
+        state: "idle",
+        reason: null,
+        worktree: null,
+        updatedAt: NOW,
+      });
+      const typed: ((ok: boolean) => void)[] = [];
+      sup.message = async (_seat, _text, opts) => {
+        if (opts.onTyped) typed.push(opts.onTyped);
+        return "queued";
+      };
+      const b = buildApp({ config, store, bus, supervisor: sup });
+      try {
+        const post = (text: string, question: number) =>
+          b.inject({
+            method: "POST",
+            url: "/api/seats/guido-1/message",
+            payload: { text, question },
+          });
+        const first = await post("the answer to one", q1);
+        expect(first.statusCode).toBe(200);
+        expect(first.json()).toMatchObject({ state: "stored" });
+        expect(store.openQuestions().map((x) => x.id)).toEqual([q1, q2]);
+        // the prompt never takes it: the question stays open
+        typed[0]?.(false);
+        expect(store.openQuestions().map((x) => x.id)).toEqual([q1, q2]);
+        await post("the answer to two", q2);
+        expect(store.openQuestions().map((x) => x.id)).toEqual([q1, q2]);
+        typed[1]?.(true);
+        expect(store.openQuestions().map((x) => x.id)).toEqual([q1]);
       } finally {
         await b.close();
       }
