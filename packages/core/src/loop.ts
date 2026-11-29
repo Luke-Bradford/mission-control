@@ -1329,6 +1329,13 @@ function stateStep(s: LoopSnapshot): Step {
       return unchanged({ ...seen, phase: "working" });
     }
     if (headCommit === null) {
+      if (evidence.ruling) {
+        return park(
+          seen,
+          "close-out",
+          `${seat.call} reported a close-out with no commit; FLIGHT should close or reopen the ticket`,
+        );
+      }
       return park(
         seen,
         "nothing",
@@ -1555,7 +1562,7 @@ type DesiredNote = { noteKind: LoopNoteKind; text: string };
 /** The note keys the loop wants open, with their kind and text. */
 function desiredNotes(s: LoopSnapshot, loop: RunLoop): Map<string, DesiredNote> {
   const notes = new Map<string, DesiredNote>();
-  const { ticket, runId, pushed, seat } = s;
+  const { ticket, runId, pushed, seat, evidence } = s;
   if (loop.rerun?.flaked === true) {
     notes.set(flakeNoteKey(runId, loop.rerun.sha), {
       noteKind: "flag",
@@ -1565,7 +1572,10 @@ function desiredNotes(s: LoopSnapshot, loop: RunLoop): Map<string, DesiredNote> 
   if (loop.phase === "parked") {
     notes.set(blockedNoteKey(runId, loop.epoch), {
       noteKind: "blocked",
-      text: `${ticket.ref} parked: ${loop.hold?.reason ?? "parked"}${budgetDecisionText(loop.hold)}`,
+      text:
+        loop.hold?.kind === "close-out"
+          ? `${ticket.ref}: ${seat.call} reported a close-out with no commit. Close or reopen the ticket.\n\n${evidence?.note ?? "No report was stored."}`
+          : `${ticket.ref} parked: ${loop.hold?.reason ?? "parked"}${budgetDecisionText(loop.hold)}`,
     });
   }
   // an ended run keeps only its blocked note: the seat's rate limit belongs to its next run
