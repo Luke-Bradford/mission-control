@@ -9,7 +9,6 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
-  renameSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -23,6 +22,7 @@ import {
   cmuxWorkspaceKey,
 } from "../src/runtime/cmux-session.ts";
 import { crewKeeperDir } from "../src/store/crew-paths.ts";
+import { patchCmuxState } from "./fake-cmux-lock.ts";
 import { blockedHere, skipTestsIf } from "./sandbox-gaps.ts";
 import {
   BRANCH,
@@ -61,13 +61,7 @@ const fakeCmux = (over: Record<string, unknown> = {}) =>
     JSON.stringify({ autoClaude: true, transcriptDir: dir, claudePid: process.pid, ...over }),
   );
 const cmuxState = (): FakeCmux => JSON.parse(readFileSync(stateFile(), "utf8"));
-const patch = (fn: (s: FakeCmux) => void) => {
-  const s = cmuxState();
-  fn(s);
-  // whole, then renamed: the fake never reads it half written
-  writeFileSync(`${stateFile()}.t`, JSON.stringify(s));
-  renameSync(`${stateFile()}.t`, stateFile());
-};
+const patch = (fn: (s: FakeCmux) => void) => patchCmuxState(stateFile(), fn);
 const lifecycle = (l: string) =>
   patch((s) => {
     for (const r of s.sessions) r.lifecycle = l;
@@ -500,9 +494,14 @@ describe("a Claude run in cmux", () => {
     claude.kill("SIGKILL");
 
     await until(() => expect(store.run(runId)?.endedAt).not.toBeNull());
-    await until(() =>
-      expect(cmuxState().closeAttempts?.filter((id) => id === workspace)).toHaveLength(2),
-    );
+    // Each refused close is two calls (--force, then plain), so count the forced ones: the session's
+    // try and the supervisor's retry. A poll can land between them or after both (#2302).
+    const forcedCloses = () =>
+      cmuxState().calls.filter(
+        (c) =>
+          c.includes("close-workspace") && c.includes("--force") && c.includes(workspace ?? ""),
+      );
+    await until(() => expect(forcedCloses().length).toBeGreaterThanOrEqual(2));
     expect(store.getSetting(cmuxWorkspaceKey(runId))).not.toBeNull();
   });
 
@@ -570,7 +569,8 @@ describe("a Claude run in cmux", () => {
     await expect(sup.startRun("guido-1", 42)).rejects.toThrow(/earlier cmux workspace/);
     expect(cmuxState().workspaces).toHaveLength(1);
     expect(cmuxState().sameName ?? []).toEqual([]);
-  }, 20_000);
+    // ten keeper runs: 12 s on an idle Mac, past 20 s under load (#2302)
+  }, 60_000);
 
   it.each([
     ["refuses the hub", { denied: true }],

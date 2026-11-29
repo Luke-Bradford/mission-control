@@ -1,8 +1,9 @@
 /** The fake `cmux` (fixtures/fake-cmux.mjs) with its state file, for the Sessions tests. */
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Cmux, type CmuxOptions, createCmux } from "../src/runtime/cmux.ts";
+import { patchCmuxState } from "./fake-cmux-lock.ts";
 
 const FAKE = fileURLToPath(new URL("./fixtures/fake-cmux.mjs", import.meta.url));
 
@@ -51,12 +52,7 @@ export function fakeCmux(
   return {
     cmux: createCmux([process.execPath, FAKE, "--state", file], () => {}, { ...options, activate }),
     state,
-    patch(fn) {
-      const s = state();
-      fn(s);
-      writeFileSync(`${file}.t`, JSON.stringify(s));
-      renameSync(`${file}.t`, file);
-    },
+    patch: (fn) => patchCmuxState(file, fn),
     log: () =>
       existsSync(`${file}.log`)
         ? readFileSync(`${file}.log`, "utf8")

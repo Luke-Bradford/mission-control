@@ -481,9 +481,22 @@ describeRendered("Needs you page", () => {
     BROWSER_TEST_TIMEOUT_MS,
   );
 
-  it(
-    "send, reply, pick and the question leaving the list work on the page and in the fly-out at the evidence sizes, light and dark",
-    async () => {
+  // One case per scheme and size, so each renders two pages within its own timeout rather than
+  // sixteen pages racing one.
+  it.each(
+    (["light", "dark"] as const).flatMap((scheme) =>
+      (
+        [
+          [1280, 900],
+          [1600, 1000],
+          [1920, 940],
+          [2560, 1200],
+        ] as const
+      ).map(([width, height]) => ({ scheme, width, height })),
+    ),
+  )(
+    "send, reply, pick and the question leaving the list work on the page and in the fly-out at the evidence sizes, light and dark: $width x $height $scheme",
+    async ({ scheme, width, height }) => {
       const ASKED = "Why this layout?";
       const REPLY = "It keeps every ask one click away.";
       const PICKED = "List and open item";
@@ -584,97 +597,98 @@ describeRendered("Needs you page", () => {
         );
       const posts = (page: RenderedPage, path: string) =>
         page.requests().filter((r) => r.method === "POST" && r.path === path).length;
+      /**
+       * Waits for `n` POSTs to `path`; answers how many were made. The browser's request event
+       * reaches the log after the click resolves, so a count read straight after it can miss one.
+       */
+      const posted = async (page: RenderedPage, path: string, n = 1) => {
+        const started = performance.now();
+        while (posts(page, path) < n && performance.now() - started < 5000)
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        return posts(page, path);
+      };
       const SURFACES = [
         // the Needs you page (it opens its first question), and the fly-out for the same item over
         // Overview
         { name: "page", path: "/needs-you", scope: "#needsSide", opts: "#needsOpts" },
         { name: "flyout", path: `/?item=${KEY}`, scope: "#discuss", opts: "#dsOpts" },
       ] as const;
-      for (const scheme of ["light", "dark"] as const) {
-        for (const [width, height] of [
-          [1280, 900],
-          [1600, 1000],
-          [1920, 940],
-          [2560, 1200],
-        ] as const) {
-          for (const surface of SURFACES) {
-            const page = await renderAt({
-              page: "test/needsBrowser.html",
-              search: `?path=${encodeURIComponent(surface.path)}`,
-              width,
-              height,
-              colorScheme: scheme,
-              api: hub(),
-              assets: ASSETS,
-            });
-            const at = `${surface.name} ${width}x${height} ${scheme}`;
-            const shot = async (step: string, onThread = true) => {
-              if (!SHOTS) return;
-              mkdirSync(SHOTS, { recursive: true });
-              // after a send or a pick, bring the thread's newest message and its box into the picture
-              if (onThread)
-                await page.evaluate((css) => {
-                  document
-                    .querySelector(`${css} .flight-thread-form`)
-                    ?.scrollIntoView({ block: "end" });
-                }, surface.scope);
-              await page.screenshot(
-                join(SHOTS, `needs-${surface.name}-${width}x${height}-${scheme}-${step}.png`),
-              );
-            };
-            try {
-              if (surface.name === "page") {
-                await ready(page);
-              }
-              await page.boxes(`${surface.scope} .flight-thread-message`);
-              await page.boxes(`${surface.opts} button`);
-              expect(await waiting(page, "3"), at).toBe("3");
-              const heading = await page.evaluate(
-                (css) => document.querySelector(`${css} .flight-thread-about`)?.textContent ?? "",
-                surface.scope,
-              );
-              expect(heading, at).toBe(
-                "About: Which layout should the Needs you page use: a list and the open item, or one long column?",
-              );
-              await shot("1-open", false);
-
-              // send beside the question, as the operator does: click the box, type, press Enter
-              await page.click(`${surface.scope} .flight-thread-input`);
-              for (const key of ASKED) await page.press(key === " " ? "Space" : key);
-              await page.press("Enter");
-              expect(await inThread(page, surface.scope, ASKED), at).toBe(1);
-              expect(await inThread(page, surface.scope, REPLY), at).toBe(1);
-              expect(posts(page, "/api/comms"), at).toBe(1);
-              await shot("2-reply");
-
-              // Pick the bound option. The question leaves the list; the page moves on to the next
-              // question, whose thread is the same stored conversation.
-              await page.click(`${surface.opts} button`);
-              expect(posts(page, choosePath), at).toBe(1);
-              expect(await waiting(page, "2"), at).toBe("2");
-              if (surface.name === "page") {
-                const list = await page.evaluate(
-                  () => document.querySelector(".needs-list")?.textContent ?? "",
-                  undefined,
-                );
-                expect(list, at).not.toContain("Which layout should the Needs you page use");
-                expect(list, at).toContain("Second ask");
-              }
-              // Discuss stays chat only: the send and reply remain once each and Accept did not
-              // manufacture a chat choice.
-              expect(await inThread(page, surface.scope, ASKED), at).toBe(1);
-              expect(await inThread(page, surface.scope, REPLY), at).toBe(1);
-              expect(await inThread(page, surface.scope, "You chose"), at).toBe(0);
-              expect(page.errors(), at).toEqual([]);
-              await shot("3-picked");
-            } finally {
-              await page.close();
-            }
+      for (const surface of SURFACES) {
+        const page = await renderAt({
+          page: "test/needsBrowser.html",
+          search: `?path=${encodeURIComponent(surface.path)}`,
+          width,
+          height,
+          colorScheme: scheme,
+          api: hub(),
+          assets: ASSETS,
+        });
+        const at = `${surface.name} ${width}x${height} ${scheme}`;
+        const shot = async (step: string, onThread = true) => {
+          if (!SHOTS) return;
+          mkdirSync(SHOTS, { recursive: true });
+          // after a send or a pick, bring the thread's newest message and its box into the picture
+          if (onThread)
+            await page.evaluate((css) => {
+              document
+                .querySelector(`${css} .flight-thread-form`)
+                ?.scrollIntoView({ block: "end" });
+            }, surface.scope);
+          await page.screenshot(
+            join(SHOTS, `needs-${surface.name}-${width}x${height}-${scheme}-${step}.png`),
+          );
+        };
+        try {
+          if (surface.name === "page") {
+            await ready(page);
           }
+          await page.boxes(`${surface.scope} .flight-thread-message`);
+          await page.boxes(`${surface.opts} button`);
+          expect(await waiting(page, "3"), at).toBe("3");
+          const heading = await page.evaluate(
+            (css) => document.querySelector(`${css} .flight-thread-about`)?.textContent ?? "",
+            surface.scope,
+          );
+          expect(heading, at).toBe(
+            "About: Which layout should the Needs you page use: a list and the open item, or one long column?",
+          );
+          await shot("1-open", false);
+
+          // send beside the question, as the operator does: click the box, type, press Enter
+          await page.click(`${surface.scope} .flight-thread-input`);
+          for (const key of ASKED) await page.press(key === " " ? "Space" : key);
+          await page.press("Enter");
+          expect(await inThread(page, surface.scope, ASKED), at).toBe(1);
+          expect(await inThread(page, surface.scope, REPLY), at).toBe(1);
+          expect(await posted(page, "/api/comms"), at).toBe(1);
+          await shot("2-reply");
+
+          // Pick the bound option. The question leaves the list; the page moves on to the next
+          // question, whose thread is the same stored conversation.
+          await page.click(`${surface.opts} button`);
+          expect(await posted(page, choosePath), at).toBe(1);
+          expect(await waiting(page, "2"), at).toBe("2");
+          if (surface.name === "page") {
+            const list = await page.evaluate(
+              () => document.querySelector(".needs-list")?.textContent ?? "",
+              undefined,
+            );
+            expect(list, at).not.toContain("Which layout should the Needs you page use");
+            expect(list, at).toContain("Second ask");
+          }
+          // Discuss stays chat only: the send and reply remain once each and Accept did not
+          // manufacture a chat choice.
+          expect(await inThread(page, surface.scope, ASKED), at).toBe(1);
+          expect(await inThread(page, surface.scope, REPLY), at).toBe(1);
+          expect(await inThread(page, surface.scope, "You chose"), at).toBe(0);
+          expect(page.errors(), at).toEqual([]);
+          await shot("3-picked");
+        } finally {
+          await page.close();
         }
       }
     },
-    BROWSER_TEST_TIMEOUT_MS * 2,
+    BROWSER_TEST_TIMEOUT_MS,
   );
   it(
     "clicking an option on a briefed protected item from an unwatched repo records the answer",
