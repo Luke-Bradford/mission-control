@@ -1182,12 +1182,14 @@ export function createEngine(deps: EngineDeps): Engine {
 
   /**
    * The oldest message a run waiting in ci or review has not read, which no live turn may take to it:
-   * to its seat or tagging it, from anyone but the hub or the seat itself, and either sent to this
-   * run or, sent to no run, about its ticket; null when none waits. Any label wakes it.
+   * to its seat or tagging it, from anyone but the hub or the seat itself, not already typed to the
+   * seat, and either sent to this run or, sent to no run, about its ticket; null when none waits.
+   * Any label wakes it.
    */
   function waitingMessage(run: Run): string | null {
     const found = store.commsInboxRun(run.agentId, run.id).find((m) => {
       if (m.from === run.agentId || m.from === COMMS_MC || m.senderKind === "hub") return false;
+      if (m.deliveredAt !== null) return false;
       if (m.to !== run.agentId && !m.mentions.includes(run.agentId)) return false;
       if (store.commsInboxRead(run.agentId, m.id)) return false;
       const target = store.commsRun(m.id, false);
@@ -1720,10 +1722,11 @@ export function createEngine(deps: EngineDeps): Engine {
     };
     /**
      * A line sent to the run's seat, recorded as a hand-off to it about the run's ticket. It is
-     * for this run alone: the seat's next run, on another ticket, never reads it in its inbox.
+     * for this run alone: the seat's next run, on another ticket, never reads it in its inbox. The
+     * line already went to the seat, so the row is delivered: it never wakes the run again.
      */
     const handOff = (from: string, text: string): void => {
-      store.addComms({
+      const row = store.addComms({
         at,
         from,
         senderKind: from === COMMS_MC ? "hub" : "seat",
@@ -1732,6 +1735,7 @@ export function createEngine(deps: EngineDeps): Engine {
         targetRunId: run.id,
         text,
       });
+      if (row !== null) store.markCommsDelivered(row.id, at);
       bus.emit("agents");
     };
     /** The run as the merge steps see it: its stored row, with the loop this pass is writing. */
