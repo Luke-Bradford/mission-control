@@ -751,7 +751,9 @@ describe("a message to a cmux seat (#2342)", () => {
     // free it before a loaded CI worker has started the fake command, masking the queued state.
     await until(() =>
       expect(
-        cmuxState().calls.some((call) => call[0] === "send" && call.at(-1) === "Run terminal_run again."),
+        cmuxState().calls.some(
+          (call) => call[0] === "send" && call.at(-1) === "Run terminal_run again.",
+        ),
       ).toBe(true),
     );
     expect(await outcome).toBe("queued");
