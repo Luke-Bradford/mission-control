@@ -97,6 +97,7 @@ function harness() {
     cwd: "/fixture",
     reviewer: () => "retro",
     textAllowed: async () => true,
+    tellFlight: vi.fn(),
     now: () => 100,
     log: vi.fn(),
   };
@@ -887,7 +888,7 @@ describe("external PR review subjects", () => {
     expect(current[0]).toMatchObject({ sha: SHA, attempt: 2 });
   });
 
-  it("withholds a report containing disallowed text and never posts a clean status", async () => {
+  it("records one refused body and tells FLIGHT once instead of retrying it", async () => {
     const h = harness();
     await createExternalReviews(h.deps).sync();
     const row = defined(store.reviewsIn(["queued"])[0]);
@@ -898,14 +899,147 @@ describe("external PR review subjects", () => {
       findings: [],
       at: 102,
     });
-    await createExternalReviews({ ...h.deps, textAllowed: async () => false }).sync();
+    const tellFlight = vi.fn();
+    const textAllowed = vi.fn(async () => "secret" as const);
+    const service = createExternalReviews({ ...h.deps, textAllowed, tellFlight });
+    await service.sync();
+    await service.sync();
     expect(h.comments).toHaveLength(0);
     expect(h.writes).toHaveLength(1);
     expect(h.writes[0]?.body.state).toBe("pending");
-    expect(h.deps.log).toHaveBeenCalledWith(expect.not.stringContaining("Sensitive content"));
-    expect(h.deps.log).toHaveBeenCalledWith(
-      expect.stringContaining("external review comment was withheld by the text check"),
-    );
+    expect(textAllowed).toHaveBeenCalledTimes(1);
+    expect(tellFlight).toHaveBeenCalledTimes(1);
+    expect(tellFlight).toHaveBeenCalledWith("sample", 7, "secret");
+    expect(store.review(row.id)).toMatchObject({ commentProblem: "secret" });
+    expect(h.deps.log).not.toHaveBeenCalled();
+  });
+
+  it("retries a failed FLIGHT notification without checking the same body again", async () => {
+    const h = harness();
+    await createExternalReviews(h.deps).sync();
+    const row = defined(store.reviewsIn(["queued"])[0]);
+    store.setReviewState(row.id, ["queued"], "running", { at: 101, runId: "retro:review" });
+    store.recordFindings(row.id, "retro:review", {
+      verdict: { spec: "pass", quality: "pass" },
+      summary: "Sensitive content.",
+      findings: [],
+      at: 102,
+    });
+    const textAllowed = vi.fn(async () => "secret" as const);
+    const tellFlight = vi
+      .fn<() => Promise<boolean>>()
+      .mockRejectedValueOnce(new Error("Flight is unavailable"))
+      .mockResolvedValueOnce(true);
+    const service = createExternalReviews({ ...h.deps, textAllowed, tellFlight });
+    await service.sync();
+    await service.sync();
+    expect(textAllowed).toHaveBeenCalledTimes(1);
+    expect(tellFlight).toHaveBeenCalledTimes(2);
+    expect(store.review(row.id)).toMatchObject({ commentNotifiedAt: 100 });
+  });
+
+  it("checks and publishes again when a withheld review's rendered body changes", async () => {
+    const h = harness();
+    await createExternalReviews(h.deps).sync();
+    const row = defined(store.reviewsIn(["queued"])[0]);
+    store.setReviewState(row.id, ["queued"], "running", { at: 101, runId: "retro:review" });
+    store.recordFindings(row.id, "retro:review", {
+      verdict: { spec: "pass", quality: "pass" },
+      summary: "Checked.",
+      findings: [],
+      at: 102,
+    });
+    const textAllowed = vi.fn().mockResolvedValueOnce("secret").mockResolvedValueOnce(null);
+    const service = createExternalReviews({ ...h.deps, textAllowed });
+    await service.sync();
+    const report: QaReport = {
+      schemaVersion: 1,
+      id: "d".repeat(64),
+      repoId: "sample",
+      github: "example/sample",
+      prNumber: 7,
+      headSha: SHA,
+      prTitle: "Sample change",
+      prUrl: "https://github.com/example/sample/pull/7",
+      branch: "feature/sample",
+      source: "native",
+      reviewer: { id: "retro", label: "retro" },
+      reviewedAt: 103,
+      registeredAt: 103,
+      nativeReviewId: row.id,
+      nativeRunId: "retro:review",
+      verdict: { spec: "pass", quality: "pass" },
+      summary: "Checked.",
+      worksWell: [],
+      coverage: [],
+      findings: [],
+      resolutions: [],
+      tests: [],
+      limitations: [],
+      followUps: [],
+      visual: { applicability: "not_applicable", reason: "Backend only.", pairs: [] },
+      ci: { observedAt: 103, headSha: SHA, source: "github", checks: [] },
+      completeness: { state: "complete", missing: [] },
+      permalink: `/qa?repo=sample&pr=7&report=${"d".repeat(64)}`,
+    };
+    expect(store.putQaReport(report)).toBe(true);
+    await service.sync();
+    expect(textAllowed).toHaveBeenCalledTimes(2);
+    expect(h.comments).toHaveLength(1);
+    expect(store.review(row.id)).not.toMatchObject({ commentProblem: expect.any(String) });
+  });
+
+  it("tells FLIGHT about each newly refused rendered body", async () => {
+    const h = harness();
+    await createExternalReviews(h.deps).sync();
+    const row = defined(store.reviewsIn(["queued"])[0]);
+    store.setReviewState(row.id, ["queued"], "running", { at: 101, runId: "retro:review" });
+    store.recordFindings(row.id, "retro:review", {
+      verdict: { spec: "pass", quality: "pass" },
+      summary: "Checked.",
+      findings: [],
+      at: 102,
+    });
+    const textAllowed = vi.fn().mockResolvedValueOnce("secret").mockResolvedValueOnce("named");
+    const tellFlight = vi.fn(async () => true);
+    const service = createExternalReviews({ ...h.deps, textAllowed, tellFlight });
+    await service.sync();
+    expect(
+      store.putQaReport({
+        schemaVersion: 1,
+        id: "e".repeat(64),
+        repoId: "sample",
+        github: "example/sample",
+        prNumber: 7,
+        headSha: SHA,
+        prTitle: "Sample change",
+        prUrl: "https://github.com/example/sample/pull/7",
+        branch: "feature/sample",
+        source: "native",
+        reviewer: { id: "retro", label: "retro" },
+        reviewedAt: 103,
+        registeredAt: 103,
+        nativeReviewId: row.id,
+        nativeRunId: "retro:review",
+        verdict: { spec: "pass", quality: "pass" },
+        summary: "Checked.",
+        worksWell: [],
+        coverage: [],
+        findings: [],
+        resolutions: [],
+        tests: [],
+        limitations: [],
+        followUps: [],
+        visual: { applicability: "not_applicable", reason: "Backend only.", pairs: [] },
+        ci: { observedAt: 103, headSha: SHA, source: "github", checks: [] },
+        completeness: { state: "complete", missing: [] },
+        permalink: `/qa?repo=sample&pr=7&report=${"e".repeat(64)}`,
+      } satisfies QaReport),
+    ).toBe(true);
+    await service.sync();
+    expect(textAllowed).toHaveBeenCalledTimes(2);
+    expect(tellFlight).toHaveBeenNthCalledWith(1, "sample", 7, "secret");
+    expect(tellFlight).toHaveBeenNthCalledWith(2, "sample", 7, "named");
   });
 
   it.each([
@@ -944,7 +1078,7 @@ describe("external PR review subjects", () => {
     expect(h.comments).toEqual([]);
     expect(h.writes).toHaveLength(1);
     expect(h.writes[0]?.body.state).toBe("pending");
-    expect(h.deps.log).toHaveBeenCalledWith(expect.not.stringContaining(summary));
+    expect(h.deps.log).not.toHaveBeenCalled();
   });
 
   it("keeps an unexpected publication exception out of the log", async () => {

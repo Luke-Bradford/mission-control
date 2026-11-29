@@ -154,6 +154,12 @@ export interface ReviewRow {
   endedAt: number | null;
   /** Set when the review read the PR without installing its packages, and why. */
   installNote?: string;
+  /** Why the external GitHub comment was withheld, never its matched text. */
+  commentProblem?: "secret" | "named" | "notify" | "unclosed" | "length" | "unknown";
+  /** Hash of the withheld rendered comment; a changed body may be checked again. */
+  commentBodyHash?: string;
+  /** When FLIGHT received the withheld-comment notification. */
+  commentNotifiedAt?: number;
 }
 
 export type ReviewRequest = Pick<
