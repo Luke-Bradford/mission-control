@@ -488,7 +488,7 @@ async function foreignBranch(
  * The seat's next queued ticket, started as a looped run. Nothing happens for a draft repo, a
  * preview, a seat that is not idle or has a run, or an account at its quota stop.
  */
-export async function takeNext(deps: TakeDeps, seatId: string, allowOpen = false): Promise<void> {
+export async function takeNext(deps: TakeDeps, seatId: string, continuing = false): Promise<void> {
   const { config, store, supervisor } = deps;
   if (!deps.enabled || deps.login === null || pausedSeat(store, seatId, null)) return;
   if (readFlightMode(store) !== "crew") return;
@@ -503,7 +503,11 @@ export async function takeNext(deps: TakeDeps, seatId: string, allowOpen = false
     awayQuotaReserve(config, store, found.seat.accountId, deps.now())
   )
     return;
-  await claimBestReady(deps, found.session.repoId, found.seat);
+  // a continuation keeps its own ticket at the head: no busy peer's Ready card goes before it
+  if (!continuing) await claimBestReady(deps, found.session.repoId, found.seat);
+  // a continued ticket is open off Ready between slices; anything else must be in Ready
+  const takeable = (c: Pick<BoardItem, "status" | "state" | "closed">): boolean =>
+    continuing ? hudColumnOf(c) !== "Done" : hudColumnOf(c) === "Ready";
 
   const taken = store.takeQueued(seatId, deps.now());
   if (taken === null) return;
@@ -514,7 +518,7 @@ export async function takeNext(deps: TakeDeps, seatId: string, allowOpen = false
   if (
     card === undefined ||
     !matchesConfiguredFocus(config, store, found.seat.id, card) ||
-    (hudColumnOf(card) !== "Ready" && !allowOpen) ||
+    !takeable(card) ||
     store.activeTickets(agentIds(config)).has(ref)
   ) {
     store.dropQueued(seatId, repoId, issue);
@@ -554,7 +558,7 @@ export async function takeNext(deps: TakeDeps, seatId: string, allowOpen = false
   }
   if (
     latest === null ||
-    (hudColumnOf(latest) !== "Ready" && !allowOpen) ||
+    !takeable(latest) ||
     claimedByOther(latest, deps.login)
   ) {
     store.untake(seatId, repoId, issue);
