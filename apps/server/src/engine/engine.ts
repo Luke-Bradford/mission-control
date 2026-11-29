@@ -73,6 +73,7 @@ import {
   fixSentText,
   fixText,
   gateView,
+  type HubToolActivity,
   hardRulesBySettingKey,
   hardRulesUnsetNoteKey,
   hardRulesUnsetText,
@@ -302,6 +303,11 @@ export interface EngineDeps {
    * seat on an account that can work; each tick, before Ready tickets are taken. Absent: none.
    */
   releaseAtAccountStop?: () => Promise<void>;
+  /**
+   * A run's hub tool calls on its seat (mc calls and terminal commands): one in flight holds off
+   * the "carry on" and the silent park. Absent: none tracked.
+   */
+  toolActivity?: (seatId: string, runId: string) => HubToolActivity;
   /** false: crew is off, or this is a preview, or loop writes are disabled. */
   enabled: boolean;
   /** Whether this process may act on crew right now (it holds the crew lock); default true. */
@@ -1147,6 +1153,7 @@ export function createEngine(deps: EngineDeps): Engine {
     const item = store.boardItem(run.repoId, issue) ?? undefined;
     const pushed = store.runPush(run.id);
     const turnEnded = row?.lastTurnEndedAt ?? null;
+    const tools = current ? deps.toolActivity?.(run.agentId, run.id) : undefined;
     const reviewer = reviewerFor(run);
     let review: LoopReviewFacts | null = null;
     if (reviewer !== null) {
@@ -1206,6 +1213,7 @@ export function createEngine(deps: EngineDeps): Engine {
         quietTurns: current ? (row?.quietTurns ?? 0) : 0,
         rateLimitedUntil: current ? (facts?.rateLimitedUntil ?? null) : null,
         openQuestion: store.openQuestions().some((q) => q.runId === run.id),
+        ...(tools === undefined ? {} : { toolBusy: tools.busy, lastTool: tools.last }),
       },
       evidence:
         evidence === null
@@ -2988,6 +2996,7 @@ export function createEngine(deps: EngineDeps): Engine {
       }
       const facts = supervisor.seatFacts(row.seatId);
       const holdsRun = seatRow?.runId === rrun.id && rrun.endedAt === null;
+      const tools = holdsRun ? deps.toolActivity?.(row.seatId, rrun.id) : undefined;
       const turnEnded = seatRow?.lastTurnEndedAt ?? null;
       const at = now();
       const action = reviewRunStep({
@@ -3012,6 +3021,8 @@ export function createEngine(deps: EngineDeps): Engine {
             holdsRun && turnEnded !== null && turnEnded >= rrun.startedAt ? turnEnded : null,
           resumedAt: holdsRun ? (facts?.resumedAt ?? null) : null,
           rateLimitedUntil: holdsRun ? (facts?.rateLimitedUntil ?? null) : null,
+          toolBusy: tools?.busy ?? false,
+          lastTool: tools?.last ?? null,
         },
         claimed: store.claimedKeys(rrun.id),
         lastEngineLineAt: store.lastEngineLineAt(rrun.id),
