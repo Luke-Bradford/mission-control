@@ -1892,24 +1892,22 @@ export function createEngine(deps: EngineDeps): Engine {
         await supervisor.endRunByEngine(run.id);
         publisher.runEnded(run.id);
         return;
-      case "take-next": {
+      case "take-next":
+      case "continue-ticket": {
         // not while the seat holds another run (a merged PR found after the run was stopped)
         const holds = supervisor.seat(run.agentId)?.runId ?? null;
-        if (!pausedSeat(store, run.agentId, null) && (holds === null || holds === run.id)) {
-          await deps.takeNext(run.agentId);
-          if (
-            cur.leftOpen !== true &&
-            cur.merging?.done.includes("close") === true &&
-            !store.board(run.repoId).some((card) => hudColumnOf(card) === "Ready")
-          )
-            deps.wakeFlightIfIdle?.(run.agentId, run.repoId, issue);
-        }
-        return;
-      }
-      case "continue-ticket": {
-        const holds = supervisor.seat(run.agentId)?.runId ?? null;
-        if (!pausedSeat(store, run.agentId, null) && (holds === null || holds === run.id))
+        if (pausedSeat(store, run.agentId, null) || (holds !== null && holds !== run.id)) return;
+        // read at dispatch: the close step in this same pass may have just left the ticket open
+        if (cur.leftOpen === true) {
           await deps.continueTicket?.(run.agentId, run.repoId, issue);
+          return;
+        }
+        await deps.takeNext(run.agentId);
+        if (
+          cur.merging?.done.includes("close") === true &&
+          !store.board(run.repoId).some((card) => hudColumnOf(card) === "Ready")
+        )
+          deps.wakeFlightIfIdle?.(run.agentId, run.repoId, issue);
         return;
       }
       case "event":

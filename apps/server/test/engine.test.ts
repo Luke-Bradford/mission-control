@@ -6405,6 +6405,8 @@ describe("the engine runs reviews", () => {
       expect(texts).toContain(leftOpenText(7));
       expect(texts).not.toContain(closedIssueText(7));
       expect(h.continued).toEqual([{ seatId: SEAT, repoId: REPO, issue: 7 }]);
+      expect(h.taken).toEqual([]);
+      expect(h.idleFlightWakes).toEqual([]);
     });
     it("a ticket another run has open goes back to In progress", async () => {
       h.stepResults.close = [{ ok: true, left: true }];
