@@ -1,4 +1,11 @@
 import type { DatabaseSync } from "node:sqlite";
+import {
+  CI_FAILED_EVENT_PREFIX,
+  CI_FLAKED_EVENT_PREFIX,
+  CI_PASSED_EVENT_PREFIX,
+  CI_RERUN_FAILED_EVENT_PREFIX,
+  FLIGHT_MAIN_SETTING,
+} from "@mc/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildAuditPack } from "../src/audit/pack.ts";
 import type { CcConfig } from "../src/config.ts";
@@ -251,5 +258,77 @@ describe("the AUDIT pack", () => {
 
     const pack = JSON.parse(buildAuditPack({ config, store, busy: [], now: NOW, seatId: SEAT }));
     expect(pack.flightMissing).toBe(true);
+  });
+});
+
+describe("the AUDIT pack's CI week", () => {
+  it("counts each configured repo's CI failures, re-runs, flakes, first-pass rate and red main", () => {
+    const base = auditConfig();
+    const config = {
+      ...base,
+      repos: [...base.repos, { ...base.repos[0], id: "other", github: "o/other" }],
+    } as CcConfig;
+    const ev = (runId: string, key: string, text: string, at: number) =>
+      store.addLoopEvent(`${runId}:${key}`, runId, text, at);
+    const run = (id: string, repoId: string, ticket: string) =>
+      store.upsertRun(runRow(id, "guido-1", { repoId, ticket }));
+    // mc#1: failed, re-ran, flaked, passed
+    run("a", "mc", "mc#1");
+    ev("a", "1:ci:1", `${CI_FAILED_EVENT_PREFIX}aaaaaaa (failing: test)`, NOW - 10 * HOUR);
+    ev("a", "rerun:aaaaaaa", `${CI_FAILED_EVENT_PREFIX}aaaaaaa; re-ran test`, NOW - 10 * HOUR + 1);
+    ev("a", "1:ci:2", `${CI_PASSED_EVENT_PREFIX}aaaaaaa`, NOW - 9 * HOUR);
+    ev("a", "1:ci:3", `${CI_FLAKED_EVENT_PREFIX}aaaaaaa: passed on re-run`, NOW - 9 * HOUR + 1);
+    // mc#2: green first time
+    run("b", "mc", "mc#2");
+    ev("b", "1:ci:1", `${CI_PASSED_EVENT_PREFIX}bbbbbbb`, NOW - 8 * HOUR);
+    // mc#3: three failures, one of them on FLIGHT's ruling re-run, then green
+    run("c", "mc", "mc#3");
+    ev("c", "1:ci:1", `${CI_FAILED_EVENT_PREFIX}c111111`, NOW - 7 * HOUR);
+    ev("c", "1:ci:2", `${CI_FAILED_EVENT_PREFIX}c222222`, NOW - 6 * HOUR);
+    ev(
+      "c",
+      "ruling-rerun:c222222:failed",
+      `${CI_RERUN_FAILED_EVENT_PREFIX}c222222`,
+      NOW - 5 * HOUR,
+    );
+    ev("c", "1:ci:3", `${CI_PASSED_EVENT_PREFIX}c333333`, NOW - 4 * HOUR);
+    // mc#4: outside the week
+    run("old", "mc", "mc#4");
+    ev("old", "1:ci:1", `${CI_FAILED_EVENT_PREFIX}ddddddd`, NOW - 8 * 24 * HOUR);
+    // the other repo: one green ticket, a red main
+    run("d", "other", "other#9");
+    ev("d", "1:ci:1", `${CI_PASSED_EVENT_PREFIX}eeeeeee`, NOW - 3 * HOUR);
+    store.setSetting(
+      `${FLIGHT_MAIN_SETTING}:other`,
+      JSON.stringify({ sha: "f2", ci: "failing", at: NOW - HOUR, episode: "f1" }),
+    );
+
+    const pack = JSON.parse(buildAuditPack({ config, store, busy: [], now: NOW, seatId: SEAT }));
+    const byRepo = Object.fromEntries((pack.ci7d as { repo: string }[]).map((r) => [r.repo, r]));
+    expect(Object.keys(byRepo).sort()).toEqual(["mc", "other"]);
+    expect(byRepo.mc).toEqual({
+      repo: "mc",
+      failures: 4,
+      reruns: 1,
+      flakes: 1,
+      ticketsWithCi: 3,
+      ticketsFailed: 2,
+      ticketsFailedOver2: 1,
+      firstPassRate: 33,
+      worst: [
+        { ticket: "mc#3", failures: 3 },
+        { ticket: "mc#1", failures: 1 },
+      ],
+      main: null,
+    });
+    expect(byRepo.other).toMatchObject({
+      failures: 0,
+      reruns: 0,
+      flakes: 0,
+      ticketsWithCi: 1,
+      firstPassRate: 100,
+      worst: [],
+      main: { ci: "failing", firstRedSha: "f1", at: NOW - HOUR },
+    });
   });
 });
