@@ -801,7 +801,7 @@ describe("a Claude run in cmux", () => {
     await until(() =>
       expect(log).toHaveBeenCalledWith(
         expect.stringContaining(
-          `Claude exit outcome unavailable in the seat's workspace; detected because its process ${claude.pid} is gone`,
+          `Claude exited in the seat's workspace (its process ${claude.pid} is gone)`,
         ),
       ),
     );
