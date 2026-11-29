@@ -34,16 +34,9 @@
 // the id after `--session-id` / `--resume` in the launcher it was given, its pid `claudePid`, its
 // transcript in `transcriptDir`).
 import { randomUUID } from "node:crypto";
-import {
-  appendFileSync,
-  closeSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { appendFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { lockCmuxState, unlockCmuxState } from "../fake-cmux-lock.ts";
 
 const CURRENT_WINDOW = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const argv = process.argv.slice(2);
@@ -70,21 +63,22 @@ const save = (s) => {
   writeFileSync(tmp, JSON.stringify(s));
   renameSync(tmp, stateAt);
 };
-// two `new-workspace` calls at once each make their own workspace and ref, as in real cmux: one at
-// a time through a lock file (given up after 5 s, so a crashed call never stops the rest)
+// Every call that changes something holds the state's lock from its read to its write, as a test's
+// own patch does: one policy for both, in fake-cmux-lock.ts (#2302). A call that cannot get it fails
+// as cmux does, and writes nothing. Two `new-workspace` calls at once each make their own workspace
+// and ref, as in real cmux.
 let at = 0;
 while (args[at]?.startsWith("--")) at += args[at] === "--json" ? 1 : 2;
-if (args[at] === "new-workspace") {
-  const lock = `${stateAt}.lock`;
-  for (const t0 = Date.now(); Date.now() - t0 < 5000; ) {
-    try {
-      closeSync(openSync(lock, "wx"));
-      process.on("exit", () => rmSync(lock, { force: true }));
-      break;
-    } catch {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
-    }
+if (!READ_ONLY.has(args[at]) && !READ_ONLY.has(`${args[at]} ${args[at + 1]}`)) {
+  try {
+    lockCmuxState(stateAt);
+  } catch (e) {
+    process.stderr.write(`Error: ${e instanceof Error ? e.message : e}\n`);
+    process.exit(1);
   }
+  process.on("exit", () => unlockCmuxState(stateAt));
+  // a call ended by a signal (the hub's call timeout) lets the lock go too
+  for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => process.exit(1));
 }
 const state = read();
 state.calls ??= [];
