@@ -142,7 +142,7 @@ describe("repoBotVerdict", () => {
   });
 
   it("keeps a skipped or neutral configured check pending", () => {
-    for (const conclusion of ["skipped", "neutral"]) {
+    for (const conclusion of ["SKIPPED", "NEUTRAL"]) {
       expect(
         repoBotVerdict(
           { ...policy, verdict: "check", check: "review" },

@@ -22,8 +22,8 @@ export function repoBotVerdict(
     (candidate) =>
       candidate.name === review.check &&
       candidate.state === "passing" &&
-      candidate.conclusion !== "skipped" &&
-      candidate.conclusion !== "neutral",
+      candidate.conclusion.toLowerCase() !== "skipped" &&
+      candidate.conclusion.toLowerCase() !== "neutral",
   );
   if (!completed) return "pending";
   if (review.verdict === "check") return "approved";
