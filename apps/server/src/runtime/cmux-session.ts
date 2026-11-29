@@ -553,7 +553,6 @@ function createCmuxDriver(
   const dropQueue = () => {
     for (const q of queue.splice(0)) q.typed?.(false);
   };
-  let pumping = false;
   let pumpingPromise: Promise<void> | null = null;
   const startedAt = Date.now();
   const configDir = i.claudeConfigDir ?? claudeConfigDir(i.env);
@@ -1160,28 +1159,22 @@ function createCmuxDriver(
   }
 
   async function pump(): Promise<void> {
-    if (pumping) return;
-    pumping = true;
-    try {
-      await ready;
-      while (queue.length > 0 && alive && !closing) {
-        const next = queue[0] as (typeof queue)[number];
-        let outcome: "sent" | "busy" = "busy";
-        try {
-          outcome = await i.cmux.send(workspace, next.text);
-        } catch (e) {
-          log(`${i.name}: send failed: ${e instanceof Error ? e.message : e}`);
-        }
-        if (outcome === "sent") {
-          queue.shift();
-          next.typed?.(true);
-          sentAt = Date.now();
-          growth = 0;
-          quiet = 0;
-        } else await sleep(BUSY_RETRY_MS);
+    await ready;
+    while (queue.length > 0 && alive && !closing) {
+      const next = queue[0] as (typeof queue)[number];
+      let outcome: "sent" | "busy" = "busy";
+      try {
+        outcome = await i.cmux.send(workspace, next.text);
+      } catch (e) {
+        log(`${i.name}: send failed: ${e instanceof Error ? e.message : e}`);
       }
-    } finally {
-      pumping = false;
+      if (outcome === "sent") {
+        queue.shift();
+        next.typed?.(true);
+        sentAt = Date.now();
+        growth = 0;
+        quiet = 0;
+      } else await sleep(BUSY_RETRY_MS);
     }
   }
 
