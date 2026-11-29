@@ -73,6 +73,10 @@ function realPanes() {
       if (child) kill(child);
       panes.delete(surface);
     },
+    paneAlive: async (_workspace: string, surface: string) => {
+      const child = panes.get(surface);
+      return child !== undefined && child.exitCode === null;
+    },
     sendPane: async (surface: string, text: string) => {
       if (!panes.has(surface)) throw new Error("surface not found");
       run(text, worktree);

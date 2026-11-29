@@ -26,6 +26,7 @@ export interface FakeState {
   inbox?: { workspace_id: string; text: string; state: string }[];
   messages?: { to: string; from: string; text: string }[];
   panes?: { ws: string; type: string; url: string }[];
+  surfaceHealth?: string;
   [k: string]: unknown;
 }
 

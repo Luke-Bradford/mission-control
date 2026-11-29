@@ -57,6 +57,7 @@ function paneCmux() {
     ]),
     newPane: vi.fn(async () => `surface:${++made}`),
     closePane: vi.fn(async () => {}),
+    paneAlive: vi.fn(async () => true),
     sendPane: vi.fn(async (surface: string, text: string) => {
       typed.push({ surface, text });
       spawn("sh", ["-c", text], { cwd: worktree, stdio: "ignore" });
@@ -443,6 +444,46 @@ describe("seat terminal", () => {
     });
     expect(again.output).toBe("back\n");
     expect(cmux.newPane).toHaveBeenCalledTimes(2);
+  });
+
+  it("replaces a kept pane whose shell has exited before it types the command", async () => {
+    const cmux = paneCmux();
+    const t = terminal(cmux);
+    await t.run({ seatId: SEAT, runId: RUN, worktree, command: "true", timeoutMs: 5_000 });
+    cmux.paneAlive.mockResolvedValueOnce(false);
+
+    const again = await t.run({
+      seatId: SEAT,
+      runId: "run-again",
+      worktree,
+      command: "echo back",
+      timeoutMs: 5_000,
+    });
+
+    expect(again).toMatchObject({ output: "back\n", exitCode: 0 });
+    expect(cmux.closePane).toHaveBeenCalledWith("ws-eb", "surface:1");
+    expect(cmux.newPane).toHaveBeenCalledTimes(2);
+    expect(cmux.typed.map((entry) => entry.surface)).toEqual(["surface:1", "surface:2"]);
+  });
+
+  it("fails quickly and frees the seat when the runner never starts", async () => {
+    const cmux = paneCmux();
+    cmux.sendPane.mockImplementation(async (surface: string, text: string) => {
+      cmux.typed.push({ surface, text });
+    });
+    const t = terminal(cmux, { startTimeoutMs: 50 });
+
+    await expect(
+      t.run({ seatId: SEAT, runId: RUN, worktree, command: "echo lost", timeoutMs: 500 }),
+    ).rejects.toThrow(/did not start/i);
+
+    cmux.sendPane.mockImplementation(async (surface: string, text: string) => {
+      cmux.typed.push({ surface, text });
+      spawn("sh", ["-c", text], { cwd: worktree, stdio: "ignore" });
+    });
+    await expect(
+      t.run({ seatId: SEAT, runId: "run-next", worktree, command: "echo next", timeoutMs: 5_000 }),
+    ).resolves.toMatchObject({ output: "next\n", exitCode: 0 });
   });
 
   it("refuses when the seat has no cmux workspace", async () => {
