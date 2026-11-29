@@ -2996,6 +2996,7 @@ export function createEngine(deps: EngineDeps): Engine {
       }
       const facts = supervisor.seatFacts(row.seatId);
       const holdsRun = seatRow?.runId === rrun.id && rrun.endedAt === null;
+      const tools = holdsRun ? deps.toolActivity?.(row.seatId, rrun.id) : undefined;
       const turnEnded = seatRow?.lastTurnEndedAt ?? null;
       const at = now();
       const action = reviewRunStep({
@@ -3020,6 +3021,8 @@ export function createEngine(deps: EngineDeps): Engine {
             holdsRun && turnEnded !== null && turnEnded >= rrun.startedAt ? turnEnded : null,
           resumedAt: holdsRun ? (facts?.resumedAt ?? null) : null,
           rateLimitedUntil: holdsRun ? (facts?.rateLimitedUntil ?? null) : null,
+          toolBusy: tools?.busy ?? false,
+          lastTool: tools?.last ?? null,
         },
         claimed: store.claimedKeys(rrun.id),
         lastEngineLineAt: store.lastEngineLineAt(rrun.id),

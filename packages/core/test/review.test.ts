@@ -16,6 +16,7 @@ import {
   parseMinorFindings,
   REVIEW_NUDGE_TEXT,
   REVIEW_RESUME_TEXT,
+  REVIEW_TOOL_READY_TEXT,
   REVIEW_RUN_MAX_MS,
   REVIEW_STATUS_PASSED_NOT_INSTALLED,
   REVIEW_TOKEN_BUDGET,
@@ -213,6 +214,8 @@ describe("reviewRunStep", () => {
       lastTurnEndedAt: null,
       resumedAt: null,
       rateLimitedUntil: null,
+      toolBusy: false,
+      lastTool: null,
       ...seat,
     },
     claimed: {},
@@ -286,7 +289,47 @@ describe("reviewRunStep", () => {
     });
     expect(reviewRunStep(base({ lastEngineLineAt: 9_600_000 }, idle))).toBeNull();
   });
-  it("10: otherwise nothing", () => {
+  it("10: waits for a hub tool, then restarts the silent-review count", () => {
+    const busy = {
+      state: "idle",
+      lastTurnEndedAt: 9_500_000,
+      toolBusy: true,
+      lastTool: null,
+    } as const;
+    expect(reviewRunStep(base({ claimed: { "rv-nudge:v1": 9_300_000 } }, busy))).toBeNull();
+
+    const ready = {
+      ...busy,
+      toolBusy: false,
+      lastTool: { startedAt: 9_400_000, endedAt: 9_600_000 },
+    } as const;
+    expect(reviewRunStep(base({}, ready))).toEqual({
+      kind: "send",
+      key: "rv-toolready:v1:9600000",
+      text: fillLoopText(REVIEW_TOOL_READY_TEXT, { pr: "12" }),
+    });
+    expect(
+      reviewRunStep(
+        base(
+          { claimed: { "rv-toolready:v1:9600000": 9_600_000 } },
+          { ...ready, lastTurnEndedAt: 9_700_000 },
+        ),
+      ),
+    ).toEqual({
+      kind: "send",
+      key: "rv-nudge:v1",
+      text: fillLoopText(REVIEW_NUDGE_TEXT, { pr: "12" }),
+    });
+    expect(
+      reviewRunStep(
+        base(
+          { claimed: { "rv-nudge:v1": 9_700_000 } },
+          { ...ready, lastTurnEndedAt: 9_800_000 },
+        ),
+      ),
+    ).toEqual(fail("stopped twice without reporting findings"));
+  });
+  it("11: otherwise nothing", () => {
     expect(reviewRunStep(base())).toBeNull();
   });
 });
