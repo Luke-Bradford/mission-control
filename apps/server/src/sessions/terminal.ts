@@ -109,12 +109,11 @@ export function terminalSandboxProfile(input: {
     "(allow default)",
     // A pane may use development services on the local machine, but not the hub or the internet.
     "(deny network-outbound)",
-    '(allow network-outbound (remote ip "127.0.0.1:*"))',
-    '(allow network-outbound (remote ip "::1:*"))',
-    ...(input.denyLocalPorts ?? []).flatMap((port) => [
-      `(deny network-outbound (remote ip "127.0.0.1:${port}"))`,
-      `(deny network-outbound (remote ip "::1:${port}"))`,
-    ]),
+    // sandbox-exec accepts only `*` or `localhost` as the host; localhost covers 127.0.0.1 and ::1.
+    '(allow network-outbound (remote ip "localhost:*"))',
+    ...(input.denyLocalPorts ?? []).map(
+      (port) => `(deny network-outbound (remote ip "localhost:${port}"))`,
+    ),
     // Process environments carry the operator's inherited credentials. Keychain APIs use
     // securityd rather than the keychain files, so deny that service as well.
     "(deny process-info*)",

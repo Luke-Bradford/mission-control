@@ -129,6 +129,24 @@ describe("seat terminal", () => {
   );
 
   it.skipIf(process.platform !== "darwin" || seatbeltBlocked)(
+    "generates a profile sandbox-exec accepts, with the hub port denied",
+    () => {
+      const profile = terminalSandboxProfile({
+        worktree,
+        scratch: join(dir, "hub"),
+        denyRead: [],
+        denyLocalPorts: [7777],
+      });
+      // sandbox-exec refuses the whole profile ("host must be * or localhost") for any other host.
+      expect(() =>
+        execFileSync("/usr/bin/sandbox-exec", ["-p", profile, "/usr/bin/true"], {
+          stdio: "pipe",
+        }),
+      ).not.toThrow();
+    },
+  );
+
+  it.skipIf(process.platform !== "darwin" || seatbeltBlocked)(
     "runs a terminal runner outside the default hub data directory",
     () => {
       const dataDir = join(homedir(), ".local", "share", "mission-control");
@@ -282,6 +300,20 @@ describe("seat terminal", () => {
     expect(scratch.startsWith(`${dataDir}/`)).toBe(false);
     expect(profile).toContain(`(allow file-write* (subpath "${scratch}"))`);
     expect(profile).toContain(`(deny file-read* (subpath "${dataDir}"))`);
+  });
+
+  it("names only hosts sandbox-exec accepts in its network rules", () => {
+    const profile = terminalSandboxProfile({
+      worktree,
+      scratch: join(dir, "hub"),
+      denyRead: [],
+      denyLocalPorts: [7777],
+    });
+    const hosts = [...profile.matchAll(/\(remote ip "([^"]*):[^:"]+"\)/g)].map((m) => m[1]);
+    expect(hosts.length).toBeGreaterThan(0);
+    for (const host of hosts) expect(["*", "localhost"]).toContain(host);
+    expect(profile).toContain('(allow network-outbound (remote ip "localhost:*"))');
+    expect(profile).toContain('(deny network-outbound (remote ip "localhost:7777"))');
   });
 
   it("denies the LaunchServices brokers used by copied launchers", () => {
