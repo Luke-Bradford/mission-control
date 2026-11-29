@@ -56,6 +56,7 @@ const READ_ONLY = new Set([
   "sessions",
   "list-workspaces",
   "read-screen",
+  "surface-health",
   "ping",
   "list-status",
   "list-windows",
@@ -233,6 +234,9 @@ switch (cmd) {
     ok(lines === undefined ? screen : screen.split("\n").slice(-Number(lines)).join("\n"));
     break;
   }
+  case "surface-health":
+    ok(state.surfaceHealth ?? "");
+    break;
   case "select-workspace":
     state.selected ??= [];
     state.selected.push(flag("--workspace"));
