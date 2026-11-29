@@ -3021,6 +3021,46 @@ describe("push and draft_pr", () => {
       expect(readFileSync(join(wt, "apps", "c.ts"), "utf8")).toBe("uncommitted\n");
     });
 
+    it("moves to the next stage when the engine merged the branch and the PR cache still says open", async () => {
+      const sha = await commitOk("apps/a.ts", "a2\n");
+      store.setRunLoop(RUN, { ...NEW_LOOP, prNumber: null });
+      // the earlier slice's run, whose merge step the engine has done
+      store.upsertRun(run({ id: "earlier", seq: 0, endedAt: NOW, status: "ok" }));
+      store.setRunLoop("earlier", {
+        ...NEW_LOOP,
+        prNumber: 727,
+        merging: { sha: "a", done: ["ready", "merge"] },
+      });
+      store.upsertPullRequests(
+        "mc",
+        [
+          {
+            repoId: "mc",
+            number: 727,
+            headSha: "a",
+            title: "x",
+            url: "https://github.com/o/mc/pull/727",
+            branch: BRANCH,
+            ticket: "mc#42",
+            state: "open",
+            isDraft: false,
+            review: null,
+            ci: null,
+            createdAt: NOW - 86_400_000,
+            updatedAt: NOW - 3_600_000,
+            mergedAt: null,
+            mergeable: null,
+          },
+        ],
+        NOW,
+      );
+      const next = `${BRANCH}-stage-2`;
+      expect(await push()).toEqual({ text: `Pushed ${sha.slice(0, 7)} to ${next}.` });
+      expect(remoteTip(next)).toBe(sha);
+      expect(remoteTip()).toBeNull();
+      expect(store.run(RUN)?.branch).toBe(next);
+    });
+
     it("pushes while the run's PR is open, and refuses when gh cannot say", async () => {
       const sha = await commitOk("apps/a.ts", "a2\n");
       store.setRunLoop(RUN, { ...NEW_LOOP, prNumber: 727 });

@@ -1020,8 +1020,12 @@ export async function pushRun(deps: McToolsDeps, runId: string): Promise<Result>
         // no PR of this run yet: a branch whose last PR merged (a new run reusing it) stays closed
         const onBranch = deps.store.pullRequests(run.repoId).filter((p) => p.branch === branch);
         const newest = onBranch.sort((a, b) => b.number - a.number)[0];
-        return newest?.state === "merged" && !onBranch.some((p) => p.state === "open")
-          ? { number: newest.number, word: "merged" }
+        if (newest?.state === "merged" && !onBranch.some((p) => p.state === "open"))
+          return { number: newest.number, word: "merged" };
+        // the engine merged it and the poll has not yet turned the cached PR from open to merged,
+        // or the cache has dropped the PR and only its history is left (the move never names it)
+        return deps.store.mergedPullRequestBranches(run.repoId).includes(branch)
+          ? { number: newest?.number ?? 0, word: "merged" }
           : null;
       }
       const viewed = await deps.gh(
