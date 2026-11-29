@@ -155,6 +155,37 @@ describe("cmux parsers", () => {
       },
     ]);
   });
+
+  it("reads cmux 0.65.2 group refs against workspace UUIDs", () => {
+    expect(
+      parseWorkspaceGroups(
+        JSON.stringify({
+          groups: [
+            {
+              ref: "workspace_group:7",
+              external_id: "mission-control",
+              name: "Mission Control",
+              anchor_workspace_ref: "workspace:10",
+              member_workspace_refs: ["workspace:10", "workspace:11"],
+              anchor_workspace_is_generated: true,
+            },
+          ],
+        }),
+        new Map([
+          ["workspace:10", "anchor-uuid"],
+          ["workspace:11", "seat-uuid"],
+        ]),
+      ),
+    ).toEqual([
+      {
+        id: "workspace_group:7",
+        externalId: "mission-control",
+        name: "Mission Control",
+        anchorWorkspaceId: "anchor-uuid",
+        workspaceIds: ["anchor-uuid", "seat-uuid"],
+      },
+    ]);
+  });
 });
 
 describe("workspace groups", () => {
@@ -174,9 +205,9 @@ describe("workspace groups", () => {
     });
     expect(fake.log()).toEqual(
       expect.arrayContaining([
-        ["workspace-group", "pin", "mission-control"],
-        ["workspace-group", "set-color", "mission-control", "--hex", "#3b82f6"],
-        ["workspace-group", "set-icon", "mission-control", "--symbol", "satellite"],
+        ["workspace-group", "pin", "workspace_group:1"],
+        ["workspace-group", "set-color", "workspace_group:1", "--hex", "#3b82f6"],
+        ["workspace-group", "set-icon", "workspace_group:1", "--symbol", "satellite"],
       ]),
     );
   });
@@ -205,9 +236,9 @@ describe("workspace groups", () => {
     });
     expect(fake.log()).toEqual(
       expect.arrayContaining([
-        ["workspace-group", "pin", "mission-control"],
-        ["workspace-group", "set-color", "mission-control", "--hex", "#3b82f6"],
-        ["workspace-group", "set-icon", "mission-control", "--symbol", "satellite"],
+        ["workspace-group", "pin", "workspace_group:1"],
+        ["workspace-group", "set-color", "workspace_group:1", "--hex", "#3b82f6"],
+        ["workspace-group", "set-icon", "workspace_group:1", "--symbol", "satellite"],
       ]),
     );
   });

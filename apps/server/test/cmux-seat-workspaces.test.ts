@@ -9,6 +9,9 @@ import {
 import { Store } from "../src/store.ts";
 import { fakeCmux } from "./fake-cmux-harness.ts";
 
+const refOf = (state: ReturnType<ReturnType<typeof fakeCmux>["state"]>, id: string | null) =>
+  state.workspaces?.find((workspace) => workspace.id === id)?.ref;
+
 let dir = "";
 afterEach(() => {
   if (dir) rmSync(dir, { recursive: true, force: true });
@@ -29,14 +32,16 @@ describe("durable cmux seat workspaces", () => {
     expect(state.workspaces?.filter((workspace) => workspace.name !== "Notes")).toHaveLength(3);
     expect(state.workspaces?.find((workspace) => workspace.id === "operator")?.name).toBe("Notes");
     expect(state.groups?.[0]).toMatchObject({ external_id: "mission-control" });
-    expect(state.groups?.[0]?.workspace_ids).toEqual([
-      state.groups?.[0]?.anchor_workspace_id,
-      store.getSetting(cmuxSeatWorkspaceKey("flight-1")),
-      store.getSetting(cmuxSeatWorkspaceKey("guido-1")),
+    expect(state.groups?.[0]?.member_workspace_refs).toEqual([
+      state.groups?.[0]?.anchor_workspace_ref,
+      refOf(state, store.getSetting(cmuxSeatWorkspaceKey("flight-1"))),
+      refOf(state, store.getSetting(cmuxSeatWorkspaceKey("guido-1"))),
     ]);
-    expect(state.groups?.[0]?.workspace_ids).not.toContain("operator");
+    expect(state.groups?.[0]?.member_workspace_refs).not.toContain("operator");
     expect(state.panes).toContainEqual({
-      ws: state.groups?.[0]?.anchor_workspace_id,
+      ws: state.workspaces?.find(
+        (workspace) => workspace.ref === state.groups?.[0]?.anchor_workspace_ref,
+      )?.id,
       type: "browser",
       url: "http://hub.test",
     });
@@ -65,12 +70,12 @@ describe("durable cmux seat workspaces", () => {
     const state = fake.state();
     expect(state.groups).toHaveLength(1);
     expect(state.workspaces?.filter((workspace) => workspace.name !== "Notes")).toHaveLength(3);
-    expect(state.groups?.[0]?.workspace_ids).toEqual([
-      state.groups?.[0]?.anchor_workspace_id,
-      store.getSetting(cmuxSeatWorkspaceKey("flight-1")),
-      store.getSetting(cmuxSeatWorkspaceKey("guido-1")),
+    expect(state.groups?.[0]?.member_workspace_refs).toEqual([
+      state.groups?.[0]?.anchor_workspace_ref,
+      refOf(state, store.getSetting(cmuxSeatWorkspaceKey("flight-1"))),
+      refOf(state, store.getSetting(cmuxSeatWorkspaceKey("guido-1"))),
     ]);
-    expect(state.groups?.[0]?.workspace_ids).not.toContain("operator");
+    expect(state.groups?.[0]?.member_workspace_refs).not.toContain("operator");
     store.close();
   });
 
@@ -80,17 +85,17 @@ describe("durable cmux seat workspaces", () => {
     store.setSetting("cmux.mission-control-anchor", "legacy-anchor");
     const fake = fakeCmux(dir, {
       workspaces: [
-        { id: "operator", name: "Notes" },
-        { id: "group-anchor", name: "Mission Control" },
-        { id: "legacy-anchor", name: "Mission Control" },
+        { id: "operator", ref: "workspace:1", name: "Notes" },
+        { id: "group-anchor", ref: "workspace:2", name: "Mission Control" },
+        { id: "legacy-anchor", ref: "workspace:3", name: "Mission Control" },
       ],
       groups: [
         {
-          id: "mission-control",
+          ref: "workspace_group:1",
           external_id: "mission-control",
           name: "Mission Control",
-          anchor_workspace_id: "group-anchor",
-          workspace_ids: ["group-anchor", "legacy-anchor"],
+          anchor_workspace_ref: "workspace:2",
+          member_workspace_refs: ["workspace:2", "workspace:3"],
         },
       ],
     });
@@ -103,9 +108,9 @@ describe("durable cmux seat workspaces", () => {
     const state = fake.state();
     expect(state.closed).toEqual(["legacy-anchor"]);
     expect(state.workspaces?.some((workspace) => workspace.id === "operator")).toBe(true);
-    expect(state.groups?.[0]?.workspace_ids).toEqual([
-      "group-anchor",
-      store.getSetting(cmuxSeatWorkspaceKey("flight-1")),
+    expect(state.groups?.[0]?.member_workspace_refs).toEqual([
+      "workspace:2",
+      refOf(state, store.getSetting(cmuxSeatWorkspaceKey("flight-1"))),
     ]);
     expect(state.panes).toContainEqual({
       ws: "group-anchor",

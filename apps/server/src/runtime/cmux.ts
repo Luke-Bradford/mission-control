@@ -265,21 +265,38 @@ export function parseWorkspaces(text: string): CmuxWorkspace[] {
 }
 
 /** `workspace-group list --json`, tolerant of the names used by released cmux versions. */
-export function parseWorkspaceGroups(text: string): CmuxWorkspaceGroup[] {
+export function parseWorkspaceGroups(
+  text: string,
+  workspaceIdsByRef: ReadonlyMap<string, string> = new Map(),
+): CmuxWorkspaceGroup[] {
   const out: CmuxWorkspaceGroup[] = [];
   for (const o of rowsOf(text, "groups")) {
-    const id = pick(o, "id", "uuid", "groupId", "group_id");
+    const id = pick(o, "id", "uuid", "groupId", "group_id", "ref");
     const name = pick(o, "name", "title");
     const externalId = pick(o, "externalId", "external_id");
-    const anchor = pick(o, "anchorWorkspaceId", "anchor_workspace_id", "anchor");
-    const members = pick(o, "workspaceIds", "workspace_ids", "workspaces");
+    const anchor = pick(
+      o,
+      "anchorWorkspaceId",
+      "anchor_workspace_id",
+      "anchorWorkspaceRef",
+      "anchor_workspace_ref",
+      "anchor",
+    );
+    const members = pick(
+      o,
+      "workspaceIds",
+      "workspace_ids",
+      "memberWorkspaceRefs",
+      "member_workspace_refs",
+      "workspaces",
+    );
     const workspaceIds = Array.isArray(members)
       ? members
           .map((member) =>
             typeof member === "string"
-              ? member
+              ? (workspaceIdsByRef.get(member) ?? member)
               : isObj(member)
-                ? pick(member, "id", "workspaceId", "workspace_id")
+                ? pick(member, "id", "workspaceId", "workspace_id", "ref")
                 : null,
           )
           .filter((member): member is string => typeof member === "string")
@@ -289,7 +306,10 @@ export function parseWorkspaceGroups(text: string): CmuxWorkspaceGroup[] {
         id,
         externalId: typeof externalId === "string" ? externalId : null,
         name,
-        anchorWorkspaceId: typeof anchor === "string" ? anchor : (workspaceIds.at(0) ?? null),
+        anchorWorkspaceId:
+          typeof anchor === "string"
+            ? (workspaceIdsByRef.get(anchor) ?? anchor)
+            : (workspaceIds.at(0) ?? null),
         workspaceIds,
       });
   }
@@ -492,7 +512,15 @@ export function createCmux(
   async function workspaceGroups() {
     const r = await cmux(["workspace-group", "list", "--json"]);
     if (r.code !== 0) throw failed("workspace-group list", r);
-    return parseWorkspaceGroups(r.stdout);
+    const workspaceIdsByRef = new Map<string, string>();
+    for (const text of await listings("both")) {
+      for (const workspace of rowsOf(text, "workspaces")) {
+        const ref = pick(workspace, "ref", "handle", "workspace_ref", "workspaceRef");
+        const id = pick(workspace, "id", "uuid", "workspace_id", "workspaceId");
+        if (typeof ref === "string" && typeof id === "string") workspaceIdsByRef.set(ref, id);
+      }
+    }
+    return parseWorkspaceGroups(r.stdout, workspaceIdsByRef);
   }
   const ping = async (): Promise<"up" | "denied" | "down"> => {
     const r = await cmux(["ping"]);

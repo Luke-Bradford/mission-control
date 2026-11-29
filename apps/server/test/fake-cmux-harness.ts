@@ -28,11 +28,14 @@ export interface FakeState {
   messages?: { to: string; from: string; text: string }[];
   panes?: { ws: string; type: string; url: string }[];
   groups?: {
-    id: string;
+    id?: string;
+    ref?: string;
     external_id?: string;
     name: string;
     anchor_workspace_id?: string;
     workspace_ids?: string[];
+    anchor_workspace_ref?: string;
+    member_workspace_refs?: string[];
   }[];
   surfaceHealth?: string;
   [k: string]: unknown;

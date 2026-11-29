@@ -155,21 +155,30 @@ switch (cmd) {
       });
       state.nextRef = (state.nextRef ?? 1) + 1;
       state.groups.push({
-        id: externalId,
+        ref: `workspace_group:${state.nextGroupRef ?? 1}`,
         external_id: externalId,
         name: more[more.indexOf("--name") + 1],
-        anchor_workspace_id: anchor,
-        workspace_ids: [anchor],
+        anchor_workspace_ref: `workspace:${(state.nextRef ?? 1) - 1}`,
+        member_workspace_refs: [`workspace:${(state.nextRef ?? 1) - 1}`],
+        anchor_workspace_is_generated: true,
       });
+      state.nextGroupRef = (state.nextGroupRef ?? 1) + 1;
       ok("OK");
     }
     if (sub === "add") {
       const group = more[more.indexOf("--group") + 1];
       const workspace = more[more.indexOf("--workspace") + 1];
-      const row = (state.groups ?? []).find((candidate) => candidate.id === group);
+      const row = (state.groups ?? []).find(
+        (candidate) => (candidate.ref ?? candidate.id) === group,
+      );
       if (!row) fail("unknown group");
-      row.workspace_ids ??= [];
-      if (!row.workspace_ids.includes(workspace)) row.workspace_ids.push(workspace);
+      row.member_workspace_refs ??= [];
+      const workspaceRef = (state.workspaces ?? []).find(
+        (candidate) => candidate.id === workspace,
+      )?.ref;
+      if (workspaceRef === undefined) fail("unknown workspace");
+      if (!row.member_workspace_refs.includes(workspaceRef))
+        row.member_workspace_refs.push(workspaceRef);
       ok("OK");
     }
     if (sub === "pin") {
