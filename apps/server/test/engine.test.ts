@@ -5456,6 +5456,52 @@ describe("the engine runs reviews", () => {
     ]);
   });
 
+  // A round-1 blocking review whose seat state went stale before it reported (a turn flag left on,
+  // its row naming no run) planned no line: the author sat at its prompt until someone sent it.
+  it.each([
+    ["a turn flag left on", "turn", SEAT],
+    ["its seat row naming no run", "owner", `owner:${SEAT}`],
+  ] as const)(
+    "%s: a blocking review's rework reaches the author within a minute",
+    async (_what, state, put) => {
+      await toReview();
+      await h.engine.tick();
+      const id = first().id;
+      store.setSeatTurnStarted(SEAT, clock - MIN);
+      if (state === "turn") h.facts = { inTurn: true, resumedAt: null, rateLimitedUntil: null };
+      else {
+        const row = need(store.seatSession(SEAT));
+        store.setSeatSession({ ...row, runId: null });
+      }
+      clock += 1000;
+      reported(id, [finding("Important"), finding("Important")]);
+      await vi.waitFor(() => expect(store.review(id)?.state).toBe("reported"));
+      const reportedAt = clock;
+      await h.engine.reconcileRun(RUN);
+      expect(sentKeys()).toEqual([]);
+      clock += MIN;
+      await h.engine.tick();
+      expect(clock - reportedAt).toBeLessThanOrEqual(MIN);
+      expect(h.staleTurns).toEqual([put]);
+      expect(sentKeys()).toEqual([`fix:${RUN}:0:${id}`]);
+      expect(h.sent[0]?.text).toContain("a Important thing");
+    },
+  );
+
+  it("leaves a turn begun after the blocking review alone", async () => {
+    await toReview();
+    await h.engine.tick();
+    const id = first().id;
+    h.facts = { inTurn: true, resumedAt: null, rateLimitedUntil: null };
+    reported(id, [finding("Important")]);
+    await vi.waitFor(() => expect(store.review(id)?.state).toBe("reported"));
+    store.setSeatTurnStarted(SEAT, clock + 1000);
+    clock += 3 * MIN;
+    await h.engine.tick();
+    expect(h.staleTurns).toEqual([]);
+    expect(sentKeys()).toEqual([]);
+  });
+
   it("stores a concise review hand-off without parking the author", async () => {
     await toReview();
     const findings = Array.from({ length: 6 }, () => ({

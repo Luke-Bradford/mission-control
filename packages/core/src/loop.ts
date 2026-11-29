@@ -224,6 +224,8 @@ export const CI_FLAKED_EVENT_PREFIX = "CI flaked on ";
 export const CI_RERUN_FAILED_EVENT_PREFIX = "CI failed again on the re-run of ";
 /** A CI failure owed to a seat still unsent this long after it was recorded is recovered. */
 export const CI_RELAY_RECOVER_MS = 2 * 60_000;
+/** A blocking review's fix line still unsent this long after the review reported is recovered. */
+export const FIX_RELAY_RECOVER_MS = 30_000;
 /** An attach still replaying this long, with a line owed to the seat, is finished by the hub. */
 export const RELAY_ATTACH_STUCK_MS = 60_000;
 /** How far back the recovery looks for the failure's event. */
