@@ -801,12 +801,14 @@ describe("a Claude run in cmux", () => {
     await until(() =>
       expect(log).toHaveBeenCalledWith(
         expect.stringContaining(
-          `Claude exited in the seat's workspace (its process ${claude.pid} is gone)`,
+          `Claude exit outcome unavailable in the seat's workspace; detected because its process ${claude.pid} is gone`,
         ),
       ),
     );
-    expect(log).toHaveBeenCalledWith(
-      expect.stringContaining(`run ${runId}'s CLI exited, as part of its pending account transfer`),
+    await until(() =>
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining(`run ${runId}'s CLI exited, as part of its pending account transfer`),
+      ),
     );
   });
 
