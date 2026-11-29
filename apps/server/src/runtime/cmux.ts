@@ -22,8 +22,13 @@ const START_WAIT_MS = 10_000;
 const START_RETRY_MS = 500;
 /** One `cmux` call may take this long. */
 const CALL_TIMEOUT_MS = 20_000;
-/** `agents()` shares one call for this long. */
+/** A cmux client with no hub-wide sessions reading of its own shares one call for this long. */
 const AGENTS_CACHE_MS = 1000;
+/** The hub's one `cmux sessions` reading is this old at most, without a session change. */
+const HUB_AGENTS_REFRESH_MS = 5000;
+/** After a session change, or a failed call, the reading is refreshed once it is this old. */
+const AGENTS_EARLIEST_MS = 1000;
+const MINUTE_MS = 60_000;
 /** The pause between a pasted message and its Enter key. */
 const PASTE_SETTLE_MS = 150;
 /** How long `newWorkspace` looks for the workspace it made, and how often. */
@@ -72,9 +77,24 @@ export interface CmuxWorkspaceInput {
   command: string;
 }
 
-export type CmuxEvent = { kind: "created" | "closed"; workspaceId: string | null };
+export type CmuxEvent = {
+  kind: "created" | "closed" | "session";
+  workspaceId: string | null;
+};
 
-/** A cmux events JSON line, limited to workspace lifecycle changes. */
+/** The Claude hooks that move a session between idle, running and needsInput, or start or end it. */
+const SESSION_HOOKS = new Set(
+  [
+    "SessionStart",
+    "SessionEnd",
+    "UserPromptSubmit",
+    "Stop",
+    "Notification",
+    "PermissionRequest",
+  ].map((h) => `agent.hook.${h}`),
+);
+
+/** A cmux events JSON line, limited to workspace lifecycle changes and Claude session changes. */
 export function parseCmuxEvent(line: string): CmuxEvent | null {
   let value: unknown;
   try {
@@ -85,7 +105,13 @@ export function parseCmuxEvent(line: string): CmuxEvent | null {
   if (!isObj(value)) return null;
   const name = pick(value, "name", "event", "type");
   const kind =
-    name === "workspace.created" ? "created" : name === "workspace.closed" ? "closed" : null;
+    name === "workspace.created"
+      ? "created"
+      : name === "workspace.closed"
+        ? "closed"
+        : typeof name === "string" && SESSION_HOOKS.has(name)
+          ? "session"
+          : null;
   if (kind === null) return null;
   const id = pick(value, "workspace_id", "workspaceId");
   return { kind, workspaceId: typeof id === "string" ? id : null };
@@ -133,7 +159,7 @@ export interface Cmux {
   paneAlive(workspace: string, surface: string): Promise<boolean>;
   /** The last `lines` lines of one pane's surface. */
   readPane(surface: string, lines: number): Promise<string>;
-  /** The Claude records cmux holds (`cmux sessions`), from one shared call per second. */
+  /** The Claude records cmux holds (`cmux sessions`), from the one shared reading (`CmuxSessionsCache`). */
   agents(): Promise<CmuxAgent[]>;
   /** "busy": a dialog is open or a draft is typed; nothing was sent. */
   send(ws: string, text: string): Promise<"sent" | "busy">;
@@ -438,7 +464,63 @@ export function parseInbox(text: string): CmuxInboxMessage[] {
   return out;
 }
 
+/**
+ * One `cmux sessions` reading shared by every caller. cmux serialises its whole session list for
+ * each call, so a call per seat per second kept cmux busy (#2375).
+ */
+export interface CmuxSessionsCache {
+  /** The reading, refreshed through `fetch` when it is due; callers wait for a call in flight. */
+  read(fetch: () => Promise<CmuxAgent[]>): Promise<CmuxAgent[]>;
+  /** cmux reported a session change: the next read refreshes as soon as the limits allow. */
+  changed(): void;
+}
+
+export function createCmuxSessionsCache(
+  o: { refreshMs?: number; now?: () => number } = {},
+): CmuxSessionsCache {
+  const refreshMs = o.refreshMs ?? HUB_AGENTS_REFRESH_MS;
+  const now = o.now ?? Date.now;
+  // the steady refresh fills the minute; an early one moves the next refresh along with it
+  const perMinute = Math.ceil(MINUTE_MS / refreshMs);
+  const starts: number[] = [];
+  let last: { at: number; result: Promise<CmuxAgent[]> } | null = null;
+  let inflight: Promise<CmuxAgent[]> | null = null;
+  let stale = false;
+  return {
+    read(fetch) {
+      if (inflight !== null) return inflight;
+      const at = now();
+      while (starts.length > 0 && at - (starts[0] as number) >= MINUTE_MS) starts.shift();
+      if (last !== null) {
+        const age = at - last.at;
+        const due = age >= refreshMs || (stale && age >= AGENTS_EARLIEST_MS);
+        if (!due || starts.length >= perMinute) return last.result;
+      }
+      starts.push(at);
+      stale = false;
+      const call = fetch();
+      inflight = call;
+      const settled = (failed: boolean) => {
+        inflight = null;
+        last = { at, result: call };
+        // a failed call is tried again a second on, not kept for the whole refresh
+        if (failed) stale = true;
+      };
+      call.then(
+        () => settled(false),
+        () => settled(true),
+      );
+      return call;
+    },
+    changed() {
+      stale = true;
+    },
+  };
+}
+
 export interface CmuxOptions {
+  /** The hub's one `cmux sessions` reading, shared with its other cmux clients (#2375). */
+  sessions?: CmuxSessionsCache;
   /** The command that asks macOS to start cmux (tests give a stand-in). */
   open?: readonly string[];
   /** How long `ensure` waits after it has asked (default 10 s). */
@@ -479,8 +561,7 @@ export function createCmux(
     run(file, [...base, ...args], CALL_TIMEOUT_MS, cwd ?? undefined);
   const failed = (what: string, r: Ran) =>
     new CmuxError(`cmux ${what} failed: ${(r.stderr || r.stdout).trim().slice(0, 300)}`);
-  let agentsAt = 0;
-  let agentsCall: Promise<CmuxAgent[]> | null = null;
+  const sessions = options.sessions ?? createCmuxSessionsCache({ refreshMs: AGENTS_CACHE_MS });
 
   const inWindow = async (format: "uuids" | "both", window?: string) => {
     const r = await cmux([
@@ -718,19 +799,11 @@ export function createCmux(
       return r.stdout.trimEnd();
     },
     agents() {
-      if (agentsCall !== null && Date.now() - agentsAt < AGENTS_CACHE_MS) return agentsCall;
-      agentsAt = Date.now();
-      const call = (async () => {
+      return sessions.read(async () => {
         const r = await cmux(["sessions", "--agent", "claude", "--json", "--limit", "1000"]);
         if (r.code !== 0) throw failed("sessions", r);
         return parseAgents(r.stdout);
-      })();
-      agentsCall = call;
-      // a failed call is not kept: the next ask makes its own
-      call.catch(() => {
-        if (agentsCall === call) agentsCall = null;
       });
-      return call;
     },
     async send(ws, text) {
       const pasted = await cmux(["send", "--paste", "--workspace", ws, "--", text]);
