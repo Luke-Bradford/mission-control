@@ -148,10 +148,12 @@ describe("sessions view", () => {
         return Reflect.get(target, key, receiver);
       },
     });
-    const { sessions } = setup(threeSessions(), { cmux: stalled, fieldDeadlineMs: 300 });
+    // The stalled reads never answer; the others are a real fake-cmux process each, which a loaded
+    // runner can take past 300 ms to start (#2302). The deadline leaves them that time.
+    const { sessions } = setup(threeSessions(), { cmux: stalled, fieldDeadlineMs: 2000 });
     const t0 = Date.now();
     const view = await sessions.view();
-    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(Date.now() - t0).toBeLessThan(6000);
     if (!view.ok) throw new Error(view.error);
     const by = Object.fromEntries(view.sessions.map((r) => [r.name, r]));
     expect(by["dev server"]).toMatchObject({ state: "no-agent", lastLine: null, status: null });

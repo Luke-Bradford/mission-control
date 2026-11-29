@@ -569,7 +569,8 @@ describe("a Claude run in cmux", () => {
     await expect(sup.startRun("guido-1", 42)).rejects.toThrow(/earlier cmux workspace/);
     expect(cmuxState().workspaces).toHaveLength(1);
     expect(cmuxState().sameName ?? []).toEqual([]);
-  }, 20_000);
+    // ten keeper runs: 12 s on an idle Mac, past 20 s under load (#2302)
+  }, 60_000);
 
   it.each([
     ["refuses the hub", { denied: true }],
