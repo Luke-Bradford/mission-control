@@ -30,6 +30,7 @@ import {
   FLIGHT_NOTE_KEY,
   FLIGHT_OPERATOR_WAKE_GAP_MS,
   FLIGHT_QUESTION_REWAKE_MS,
+  FLIGHT_REWORK_UNSENT_MS,
   FLIGHT_ROTATIONS_MAX,
   FLIGHT_RUN_TOOLS_SETTING,
   FLIGHT_STARTS_MAX,
@@ -64,7 +65,7 @@ import { wakePieces } from "../telemetry/prompt-cost.ts";
 import { operatorOnlyFacts, readFlightMode } from "./mode.ts";
 import { markRetrospectiveShown, prepareRetrospective, retrospectiveDue } from "./retrospective.ts";
 import { autoLiftRunaway } from "./runaway.ts";
-import { idleSeatsOwed, markFlightSignalsShown } from "./signals.ts";
+import { idleSeatsOwed, markFlightSignalsShown, reworkOwed } from "./signals.ts";
 import {
   deliveredFacts,
   type FlightWakeSnapshot,
@@ -741,6 +742,9 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
       for (const m of owed)
         if (t - m.at < FLIGHT_MESSAGE_UNDELIVERED_MS)
           later(m.at + FLIGHT_MESSAGE_UNDELIVERED_MS - t);
+    // a blocking review whose rework has not gone is looked at again when its 10 minutes are up
+    for (const { at } of reworkOwed(store, found.session.repoId, t - FLIGHT_REWORK_UNSENT_MS, t))
+      if (t - at < FLIGHT_REWORK_UNSENT_MS) later(at + FLIGHT_REWORK_UNSENT_MS - t);
     recordNextFlightWake(store, found.session.repoId, nextWakeAt(state, t));
     // FLIGHT's writes are stopped until the operator lifts the breaker: a wake could only idle
     if (state.breaker.tripped) {

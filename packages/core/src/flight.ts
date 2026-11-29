@@ -1121,6 +1121,8 @@ export const FLIGHT_OLD_PARK_MS = 15 * 60_000;
 export const FLIGHT_MERGE_STALL_MS = 10 * 60_000;
 /** A run's PR red after its one re-run, with nothing from its seat for this long, is a wake reason. */
 export const FLIGHT_RED_PR_IDLE_MS = 30 * 60_000;
+/** A run in review whose blocking review's rework was not sent to its seat for this long is a wake reason. */
+export const FLIGHT_REWORK_UNSENT_MS = 10 * 60_000;
 /** A seat idle at its prompt with its run unreported, silent this long, is a wake reason (#2318). */
 export const FLIGHT_SEAT_WAITING_MS = 30 * 60_000;
 /** A message to a seat idle on its run, not taken this long, is a wake reason (#2342). */
@@ -1160,6 +1162,7 @@ export const FLIGHT_SIGNAL_KINDS = [
   "question_changed",
   "wake_stuck",
   "red_pr_idle",
+  "rework_unsent",
   "seat_waiting",
   "message_undelivered",
 ] as const;
