@@ -165,6 +165,7 @@ class Migrations {
     // A withheld external review comment is not retried until the rendered text changes (#2341).
     this.addColumn("reviews", "comment_problem", "TEXT");
     this.addColumn("reviews", "comment_body_hash", "TEXT");
+    this.addColumn("reviews", "comment_notified_at", "INTEGER");
     // A commit a run only follows, such as someone else's on top of its push (#2099).
     this.addColumn("run_commits", "followed", "INTEGER NOT NULL DEFAULT 0");
     // a hold kept past its calls (a suite left running in the background) survives a restart

@@ -4074,9 +4074,15 @@ export class Store {
       .run(problem, bodyHash, id);
   }
 
+  markReviewCommentNotified(id: number, at: number): void {
+    this.db.prepare("UPDATE reviews SET comment_notified_at = ? WHERE id = ?").run(at, id);
+  }
+
   clearReviewCommentProblem(id: number): void {
     this.db
-      .prepare("UPDATE reviews SET comment_problem = NULL, comment_body_hash = NULL WHERE id = ?")
+      .prepare(
+        "UPDATE reviews SET comment_problem = NULL, comment_body_hash = NULL, comment_notified_at = NULL WHERE id = ?",
+      )
       .run(id);
   }
 

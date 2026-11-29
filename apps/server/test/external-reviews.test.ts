@@ -914,6 +914,81 @@ describe("external PR review subjects", () => {
     expect(h.deps.log).not.toHaveBeenCalled();
   });
 
+  it("retries a failed FLIGHT notification without checking the same body again", async () => {
+    const h = harness();
+    await createExternalReviews(h.deps).sync();
+    const row = defined(store.reviewsIn(["queued"])[0]);
+    store.setReviewState(row.id, ["queued"], "running", { at: 101, runId: "retro:review" });
+    store.recordFindings(row.id, "retro:review", {
+      verdict: { spec: "pass", quality: "pass" },
+      summary: "Sensitive content.",
+      findings: [],
+      at: 102,
+    });
+    const textAllowed = vi.fn(async () => "secret" as const);
+    const tellFlight = vi
+      .fn<() => Promise<boolean>>()
+      .mockRejectedValueOnce(new Error("Flight is unavailable"))
+      .mockResolvedValueOnce(true);
+    const service = createExternalReviews({ ...h.deps, textAllowed, tellFlight });
+    await service.sync();
+    await service.sync();
+    expect(textAllowed).toHaveBeenCalledTimes(1);
+    expect(tellFlight).toHaveBeenCalledTimes(2);
+    expect(store.review(row.id)).toMatchObject({ commentNotifiedAt: 100 });
+  });
+
+  it("checks and publishes again when a withheld review's rendered body changes", async () => {
+    const h = harness();
+    await createExternalReviews(h.deps).sync();
+    const row = defined(store.reviewsIn(["queued"])[0]);
+    store.setReviewState(row.id, ["queued"], "running", { at: 101, runId: "retro:review" });
+    store.recordFindings(row.id, "retro:review", {
+      verdict: { spec: "pass", quality: "pass" },
+      summary: "Checked.",
+      findings: [],
+      at: 102,
+    });
+    const textAllowed = vi.fn().mockResolvedValueOnce("secret").mockResolvedValueOnce(null);
+    const service = createExternalReviews({ ...h.deps, textAllowed });
+    await service.sync();
+    const report: QaReport = {
+      schemaVersion: 1,
+      id: "d".repeat(64),
+      repoId: "sample",
+      github: "example/sample",
+      prNumber: 7,
+      headSha: SHA,
+      prTitle: "Sample change",
+      prUrl: "https://github.com/example/sample/pull/7",
+      branch: "feature/sample",
+      source: "native",
+      reviewer: { id: "retro", label: "retro" },
+      reviewedAt: 103,
+      registeredAt: 103,
+      nativeReviewId: row.id,
+      nativeRunId: "retro:review",
+      verdict: { spec: "pass", quality: "pass" },
+      summary: "Checked.",
+      worksWell: [],
+      coverage: [],
+      findings: [],
+      resolutions: [],
+      tests: [],
+      limitations: [],
+      followUps: [],
+      visual: { applicability: "not_applicable", reason: "Backend only.", pairs: [] },
+      ci: { observedAt: 103, headSha: SHA, source: "github", checks: [] },
+      completeness: { state: "complete", missing: [] },
+      permalink: `/qa?repo=sample&pr=7&report=${"d".repeat(64)}`,
+    };
+    expect(store.putQaReport(report)).toBe(true);
+    await service.sync();
+    expect(textAllowed).toHaveBeenCalledTimes(2);
+    expect(h.comments).toHaveLength(1);
+    expect(store.review(row.id)).not.toMatchObject({ commentProblem: expect.any(String) });
+  });
+
   it.each([
     "@someone",
     "&#64;someone",

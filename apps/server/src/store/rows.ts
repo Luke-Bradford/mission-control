@@ -213,6 +213,9 @@ export const toReview = (r: Row): ReviewRow => ({
     ? { commentProblem: r.comment_problem as ReviewRow["commentProblem"] }
     : {}),
   ...(typeof r.comment_body_hash === "string" ? { commentBodyHash: r.comment_body_hash } : {}),
+  ...(typeof r.comment_notified_at === "number"
+    ? { commentNotifiedAt: r.comment_notified_at }
+    : {}),
 });
 
 export const toGuardHit = (r: Row): GuardHit => ({

@@ -156,7 +156,7 @@ export function createExternalReviews(deps: {
     repoId: string,
     prNumber: number,
     problem: ExternalReviewCommentProblem,
-  ): Promise<void> | void;
+  ): Promise<boolean | undefined> | boolean | undefined;
   now(): number;
   log(text: string): void;
   enabled?(): boolean;
@@ -196,6 +196,14 @@ export function createExternalReviews(deps: {
     "GitHub shows the PR closed, draft, labelled skip-review, on another head, or not based on the default branch";
   /** One line per row and reason: a final result left unposted on purpose says so, once. */
   const said = new Set<string>();
+  async function notifyFlight(
+    row: ReviewRow,
+    problem: ExternalReviewCommentProblem,
+  ): Promise<void> {
+    if (row.commentNotifiedAt !== undefined) return;
+    const delivered = await deps.tellFlight?.(row.repoId, row.prNumber, problem);
+    if (delivered !== false) store.markReviewCommentNotified(row.id, deps.now());
+  }
   function skipped(pr: PullRequestView, row: ReviewRow, why: string): void {
     if (row.state !== "reported" && row.state !== "failed") return;
     const key = `${row.id}:${why}`;
@@ -278,14 +286,17 @@ export function createExternalReviews(deps: {
         "This verdict records a scratch review. It does not waive CI, acceptance or repository merge rules.",
       ].join("\n\n");
       const bodyHash = createHash("sha256").update(body).digest("hex");
-      if (row.commentBodyHash === bodyHash && row.commentProblem !== undefined) return;
+      if (row.commentBodyHash === bodyHash && row.commentProblem !== undefined) {
+        await notifyFlight(row, row.commentProblem);
+        return;
+      }
       const checked =
         body.length > 60_000 ? "length" : await deps.textAllowed(body, repo.github, pr.number);
       const problem =
         checked === false ? "unknown" : checked === true || checked === null ? null : checked;
       if (problem !== null) {
         store.setReviewCommentProblem(row.id, problem, bodyHash);
-        await deps.tellFlight?.(row.repoId, row.prNumber, problem);
+        await notifyFlight(row, problem);
         return;
       }
       if (row.commentProblem !== undefined) store.clearReviewCommentProblem(row.id);

@@ -158,6 +158,8 @@ export interface ReviewRow {
   commentProblem?: "secret" | "named" | "notify" | "unclosed" | "length" | "unknown";
   /** Hash of the withheld rendered comment; a changed body may be checked again. */
   commentBodyHash?: string;
+  /** When FLIGHT received the withheld-comment notification. */
+  commentNotifiedAt?: number;
 }
 
 export type ReviewRequest = Pick<

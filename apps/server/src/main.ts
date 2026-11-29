@@ -999,7 +999,7 @@ export async function main(): Promise<void> {
       },
       tellFlight: async (repoId, prNumber, problem) => {
         const flight = flightSeat(config);
-        if (flight === null) return;
+        if (flight === null) return false;
         await sendComms(
           {
             store,
@@ -1017,6 +1017,7 @@ export async function main(): Promise<void> {
             text: `External review for ${repoId} PR ${prNumber} was withheld by the GitHub text check: ${problem}. Post a cleaned summary from Mission Control.`,
           },
         );
+        return true;
       },
     }),
     ...(prEvidence === undefined ? {} : { evidence: prEvidence }),
