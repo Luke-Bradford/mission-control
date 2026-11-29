@@ -723,6 +723,11 @@ describe("a Claude run in cmux", () => {
     expect(await exitAfter(0, REPORTED_EXIT_WINDOW_MS + 60_000)).toBe("failed");
   });
 
+  it("a Claude that exits after a report its push came before ends its run failed", async () => {
+    // the hub pushes after a report, so a push older than the last report is not that report's
+    expect(await exitAfter(1000, 60_000)).toBe("failed");
+  });
+
   it("a Claude that exits just after its report and push ends its run ok, not failed", async () => {
     const claude = spawn("sleep", ["60"], { stdio: "ignore" });
     fakeCmux({ claudePid: claude.pid });

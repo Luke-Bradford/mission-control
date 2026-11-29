@@ -202,5 +202,5 @@ workspace's shell.
   even while `cmux sessions` fails. Nothing is launched and the run keeps its MCP token, so its mc
   tools keep working.
 - **When a seat's Claude exits on its own**, the hub log has `Claude exited in the seat's workspace`
-  with the last lines of its screen. A Claude that exits when both its run's last report and its
-  push are under 10 minutes old ends the run `ok`, and the seat goes idle.
+  with the last lines of its screen. A Claude that exits when its run's last report is under 10
+  minutes old and was pushed after it ends the run `ok`, and the seat goes idle.

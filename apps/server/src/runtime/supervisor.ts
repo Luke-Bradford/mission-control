@@ -1548,14 +1548,15 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
   }
 
   /**
-   * Whether the run's last report and its push are one recent pair: both only just now. A push long
-   * after its report (more work, unreported), or a report long after an old push, is no such pair.
+   * Whether the run's last report and its push are one recent pair: the push at or after the report
+   * (the hub pushes on a report), and both only just now. A push long after its report (more work,
+   * unreported), or a report after its push, is no such pair.
    */
   function reportedAndPushed(runId: string): boolean {
     const reported = store.evidenceNotes(runId).at(-1)?.at;
     const pushed = store.runPush(runId)?.at;
-    if (reported === undefined || pushed === undefined) return false;
-    return now() - Math.min(reported, pushed) <= REPORTED_EXIT_WINDOW_MS;
+    if (reported === undefined || pushed === undefined || pushed < reported) return false;
+    return now() - reported <= REPORTED_EXIT_WINDOW_MS;
   }
 
   function onExit(
