@@ -794,7 +794,7 @@ describe("a message to a cmux seat (#2342)", () => {
     const sent = briefs() as { ws?: string; text: string }[];
     expect(sent[2]?.text).toBe("Your workspace was full.");
     expect(sent[2]?.ws).toBe(ws(current));
-    expect(sent[2]?.ws).not.toBe(sent[0]?.ws);
+    expect(sent[2]?.ws).toBe(ws(asideRun));
     expect(deliveredAt(id)).not.toBeNull();
   });
 });
