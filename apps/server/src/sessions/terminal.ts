@@ -349,7 +349,6 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
     const workspace = await seatWorkspace(deps.cmux, seatId);
     if (workspace === null) throw new Error("No live cmux workspace for this seat.");
     const surface = await deps.cmux.newPane(workspace, worktree, terminalPaneShell(profileFile));
-    if (profileFile !== undefined) await rm(profileFile, { force: true });
     panes.set(seatId, { surface, worktree, workspace });
     return surface;
   };
@@ -362,6 +361,7 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
       // the operator closed the pane: open a fresh one and type once more
       await deps.cmux.sendPane(await paneOf(seatId, worktree, true, profileFile), text);
     }
+    if (profileFile !== undefined) await rm(profileFile, { force: true });
   };
 
   return {

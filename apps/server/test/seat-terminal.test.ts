@@ -57,7 +57,9 @@ function paneCmux() {
       { id: "ws-eb", name: `${SEAT} · #1`, cwd: worktree },
       { id: "ws-ae", name: `${OTHER} · #2`, cwd: worktree },
     ]),
-    newPane: vi.fn(async () => `surface:${++made}`),
+    newPane: vi.fn(
+      async (_workspace: string, _cwd: string, _command: string) => `surface:${++made}`,
+    ),
     closePane: vi.fn(async () => {}),
     paneAlive: vi.fn(async () => true),
     sendPane: vi.fn(async (surface: string, text: string) => {
@@ -509,6 +511,24 @@ describe("seat terminal", () => {
       );
     },
   );
+
+  it("keeps a sandbox profile through a failed first pane delivery", async () => {
+    const cmux = paneCmux();
+    cmux.newPane.mockImplementation(
+      async (_workspace: string, _cwd: string, paneCommand: string) => {
+        const profile = / -f '([^']+)'/.exec(paneCommand)?.[1];
+        if (profile === undefined || !existsSync(profile)) throw new Error("profile missing");
+        return `surface:${cmux.newPane.mock.calls.length}`;
+      },
+    );
+    cmux.sendPane.mockRejectedValueOnce(new Error("cmux pane not ready"));
+    const t = terminal(cmux, { sandboxProfile: () => "(version 1)" });
+
+    await expect(
+      t.run({ seatId: SEAT, runId: RUN, worktree, command: "echo back", timeoutMs: 5_000 }),
+    ).resolves.toMatchObject({ output: "back\n", exitCode: 0 });
+    expect(cmux.newPane).toHaveBeenCalledTimes(2);
+  });
 
   it("replaces a seat's pane when its active worktree changes", async () => {
     const nextWorktree = join(dir, "next-worktree");
