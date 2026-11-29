@@ -4,7 +4,7 @@ export { fillLoopText, RATE_LIMIT_RETRY_MS } from "./loop-shared.ts";
 
 /** The first loop's texts: what a seat is told when `mc report_evidence` is taken or refused. */
 import { clockHm } from "./hud.ts";
-import { COMMIT_PATHS_NAMED, REFERENCE_ADVICE } from "./mcp.ts";
+import { COMMIT_PATHS_NAMED, noteIsPartOf, REFERENCE_ADVICE } from "./mcp.ts";
 import type { MoveColumn } from "./repos.ts";
 import {
   carriedFrom,
@@ -494,10 +494,8 @@ export const leftOpenText = (issue: number): string =>
   `left #${issue} open: the PR is part of the ticket`;
 
 /**
- * Whether a merged PR's body names ticket `issue` of `repo` (`owner/name`) only as a part of it
- * ("Part of #N", "Refs #N", any case) and never with a closing keyword (Closes, Fixes, Resolves).
- * A bare `#N` is this repo's; `owner/name#N` counts only when it is this repo. A body that names
- * the ticket not at all is not part-only: the engine closes the ticket as before.
+ * Whether a merged PR's body is a stage of ticket `issue` and never closes that ticket. The stage
+ * markers are shared with PR drafting; a bare `#N` is this repo's, and `owner/name#N` must name it.
  */
 export function prIsPartOf(body: string, repo: string, issue: number): boolean {
   const mine = (words: string): boolean =>
@@ -506,7 +504,7 @@ export function prIsPartOf(body: string, repo: string, issue: number): boolean {
         new RegExp(`\\b(?:${words})\\b:?\\s+(?:([\\w.-]+/[\\w.-]+))?#${issue}(?!\\d)`, "gi"),
       ),
     ].some((m) => m[1] === undefined || m[1].toLowerCase() === repo.toLowerCase());
-  return mine("part\\s+of|refs?|references?") && !mine("close[sd]?|fix(?:e[sd])?|resolve[sd]?");
+  return noteIsPartOf(body, issue, repo) && !mine("close[sd]?|fix(?:e[sd])?|resolve[sd]?");
 }
 export const deletedRemoteText = (branch: string): string => `deleted origin's ${branch}`;
 export const deletedLocalText = (branch: string): string => `deleted the local branch ${branch}`;

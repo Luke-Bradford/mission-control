@@ -660,7 +660,7 @@ export async function fetchBoard(
 ): Promise<BoardResult> {
   const [owner = "", repoName = ""] = repo.github.split("/");
   const items: BoardItem[] = [];
-  // Every issue number the item list returned, mapped or not, so the issues pass skips them all.
+  // Issue numbers from the project list count only once when the open-issues read confirms them.
   const listed = new Set<number>();
   let unmapped = 0;
   let raw = 0;
@@ -708,16 +708,28 @@ export async function fetchBoard(
       throw new Error(`open issues not found for ${repo.github}`);
     }
     for (const issue of conn.nodes) {
-      if (!isObj(issue) || typeof issue.number !== "number" || listed.has(issue.number)) continue;
+      if (!isObj(issue) || typeof issue.number !== "number") continue;
       const cards = path(issue, "projectItems", "nodes");
       const card = (Array.isArray(cards) ? cards : []).find(
         (n) => isObj(n) && path(n, "project", "number") === repo.project,
       );
       if (!isObj(card)) continue;
+      const wasListed = listed.has(issue.number);
+      const prior = items.findIndex((item) => item.issueNumber === issue.number);
+      // The project item list can retain a closed or Done snapshot after GitHub has reopened it.
+      // The open-issues read is authoritative for that card on this refresh.
+      if (prior !== -1 && !items[prior]?.closed && items[prior]?.state !== "done") continue;
       const mapped = boardItem(repo, { ...card, content: issue }, now);
-      if (mapped === "unmapped") unmapped++;
-      else if (mapped !== null) recovered.push(mapped);
-      raw++;
+      if (mapped === "unmapped") {
+        if (!wasListed) unmapped++;
+      } else if (mapped !== null) {
+        if (prior === -1) {
+          recovered.push(mapped);
+          if (!wasListed) raw++;
+        } else {
+          items[prior] = mapped;
+        }
+      }
     }
     const pi = isObj(conn.pageInfo) ? conn.pageInfo : {};
     if (pi.hasNextPage !== true || typeof pi.endCursor !== "string") {

@@ -3342,14 +3342,18 @@ describe("merge steps", () => {
       expect(ghCalls.map((c) => c[1])).toEqual(["view", "view", "close"]);
     });
 
-    it.each(["Part of #7.", "refs #7", "REFS #7", "Part of #7, Closes #8"])(
-      "leaves the issue open when the PR body says %j",
-      async (body) => {
-        ghAnswers = [prBody(body)];
-        expect(await publisher().closeIssue(R)).toEqual({ ok: true, left: true });
-        expect(ghCalls).toHaveLength(1);
-      },
-    );
+    it.each([
+      "Part of #7.",
+      "refs #7",
+      "REFS #7",
+      "Slice 1 of 4.",
+      "Refs, not Closes.",
+      "Part of #7, Closes #8",
+    ])("leaves the issue open when the PR body says %j", async (body) => {
+      ghAnswers = [prBody(body)];
+      expect(await publisher().closeIssue(R)).toEqual({ ok: true, left: true });
+      expect(ghCalls).toHaveLength(1);
+    });
 
     it.each(["Part of #7. Closes #7.", "Refs #7\nfixes #7", "Resolves: #7 (Part of #7)"])(
       "closes the issue when the PR body also closes it: %j",

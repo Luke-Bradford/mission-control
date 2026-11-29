@@ -528,6 +528,32 @@ describe("collectGithub board, a stale project item list", () => {
     expect(statusOf()).toMatchObject({ ok: true, error: null });
   });
 
+  it("replaces a stale closed project item when the issue has reopened", async () => {
+    const { gql } = stub({
+      pages: [page([item(1, "Done", { issueState: "CLOSED" })])],
+      issues: [issue(1, [{ project: 2, status: "Todo" }])],
+    });
+    await collectGithub(repo, store, gql, NOW);
+    expect(store.board("shop-app").find((card) => card.issueNumber === 1)).toMatchObject({
+      closed: false,
+      status: "Todo",
+      state: "planned",
+    });
+  });
+
+  it("replaces a stale Done project status when the issue card is open", async () => {
+    const { gql } = stub({
+      pages: [page([item(1, "Done")])],
+      issues: [issue(1, [{ project: 2, status: "Todo" }])],
+    });
+    await collectGithub(repo, store, gql, NOW);
+    expect(store.board("shop-app").find((card) => card.issueNumber === 1)).toMatchObject({
+      closed: false,
+      status: "Todo",
+      state: "planned",
+    });
+  });
+
   it("recovers an issue whose number another repo's card on the list shares", async () => {
     const { gql } = stub({
       pages: [
