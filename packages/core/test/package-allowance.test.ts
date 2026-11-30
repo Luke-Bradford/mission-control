@@ -229,6 +229,97 @@ describe("lockfileProblems", () => {
     ]);
   });
 
+  describe("an allowed package that is an optional peer of an installed one", () => {
+    const MYSQL2: AllowedPackage = { name: "mysql2", version: "3.24.6", licence: "MIT" };
+    const MYSQL2_AT = "3.24.6(@types/node@24.0.0)";
+    const OLD_DRIZZLE = "0.45.2(@types/pg@8.15.6)(pg@8.16.3)";
+    const NEW_DRIZZLE = `0.45.2(@types/pg@8.15.6)(mysql2@${MYSQL2_AT})(pg@8.16.3)`;
+    const packages = {
+      "drizzle-orm@0.45.2": { resolution: { integrity: "sha512-d" } },
+      "pg@8.16.3": { resolution: { integrity: "sha512-p" } },
+    };
+    const oldPeers = { "@types/pg": "8.15.6", pg: "8.16.3" };
+    const drizzle = (version: string) => ({ specifier: "^0.45.2", version });
+    const before = {
+      ...lock({ "drizzle-orm": drizzle(OLD_DRIZZLE) }, packages),
+      snapshots: {
+        [`drizzle-orm@${OLD_DRIZZLE}`]: { optionalDependencies: oldPeers },
+        "pg@8.16.3": {},
+      },
+    };
+    const after = (
+      drizzleVersion: string,
+      snapshotKey: string,
+      snapshot: Record<string, unknown>,
+    ) => ({
+      ...lock(
+        {
+          "drizzle-orm": drizzle(drizzleVersion),
+          mysql2: { specifier: "^3.24.6", version: MYSQL2_AT },
+        },
+        { ...packages, "mysql2@3.24.6": { resolution: { integrity: "sha512-m" } } },
+      ),
+      snapshots: { [snapshotKey]: snapshot, "pg@8.16.3": {}, [`mysql2@${MYSQL2_AT}`]: {} },
+    });
+    const gained = { optionalDependencies: { ...oldPeers, mysql2: MYSQL2_AT } };
+
+    it("accepts drizzle-orm re-keyed with mysql2 in its peer suffix", () => {
+      expect(
+        lockfileProblems(before, after(NEW_DRIZZLE, `drizzle-orm@${NEW_DRIZZLE}`, gained), [
+          MYSQL2,
+        ]),
+      ).toEqual([]);
+    });
+
+    it("refuses a re-key whose snapshot changes anything besides the added peer", () => {
+      const changed = { ...gained, dependencies: { tslib: "2.0.0" } };
+      expect(
+        lockfileProblems(before, after(NEW_DRIZZLE, `drizzle-orm@${NEW_DRIZZLE}`, changed), [
+          MYSQL2,
+        ]),
+      ).toEqual([`removes snapshots drizzle-orm@${OLD_DRIZZLE}`]);
+      expect(
+        lockfileProblems(
+          before,
+          after(NEW_DRIZZLE, `drizzle-orm@${NEW_DRIZZLE}`, { optionalDependencies: oldPeers }),
+          [MYSQL2],
+        ),
+      ).toEqual([`removes snapshots drizzle-orm@${OLD_DRIZZLE}`]);
+    });
+
+    it("refuses a peer suffix that gains an unallowed package or changes another peer", () => {
+      const unallowed = `0.45.2(@types/pg@8.15.6)(mysql2@${MYSQL2_AT})(pg@8.16.3)(zod@4.1.0)`;
+      const repinned = `0.45.2(@types/pg@8.15.6)(mysql2@${MYSQL2_AT})(pg@8.17.0)`;
+      const rebased = `0.45.3(@types/pg@8.15.6)(mysql2@${MYSQL2_AT})(pg@8.16.3)`;
+      const otherVersion = "0.45.2(@types/pg@8.15.6)(mysql2@3.25.0)(pg@8.16.3)";
+      for (const version of [unallowed, repinned, rebased, otherVersion]) {
+        const peers = { ...oldPeers, mysql2: MYSQL2_AT };
+        expect(
+          lockfileProblems(
+            before,
+            after(version, `drizzle-orm@${version}`, { optionalDependencies: peers }),
+            [MYSQL2],
+          ),
+        ).toEqual([
+          `removes snapshots drizzle-orm@${OLD_DRIZZLE}`,
+          ...(version === rebased
+            ? [`adds snapshots drizzle-orm@${version} without a packages record`]
+            : []),
+          "changes drizzle-orm in importer . dependencies",
+        ]);
+      }
+    });
+
+    it("refuses an importer entry whose specifier changes with the peer suffix", () => {
+      const next = after(NEW_DRIZZLE, `drizzle-orm@${NEW_DRIZZLE}`, gained);
+      const deps = next.importers["."].dependencies;
+      deps["drizzle-orm"] = { specifier: "^0.45.0", version: NEW_DRIZZLE };
+      expect(lockfileProblems(before, next, [MYSQL2])).toEqual([
+        "changes drizzle-orm in importer . dependencies",
+      ]);
+    });
+  });
+
   it("refuses a lockfile with no importers", () => {
     expect(lockfileProblems(lock({}), "x", [HYP])).toEqual(["is not a pnpm lockfile"]);
   });
