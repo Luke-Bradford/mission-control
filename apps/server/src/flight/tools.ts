@@ -444,6 +444,7 @@ import { markRetrospectiveShown } from "./retrospective.ts";
 import { isReadCall, noteFlightWrite, runawayTrip } from "./runaway.ts";
 import { markFlightSignalsShown } from "./signals.ts";
 import {
+  crewAreas,
   crewSeatIds,
   flightArrivalSource,
   flightSeat,
@@ -2788,6 +2789,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
       hubLogin: deps.login,
       lock: deps.lockState?.(),
       areas: repo ? await deps.areas?.(repo.id) : undefined,
+      crewAreas: await crewAreas(config, deps.areas),
       conflicts: repo ? await deps.conflicts?.(repo.id) : undefined,
     });
     markFlightSignalsShown(store, state, now());

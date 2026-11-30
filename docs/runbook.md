@@ -1445,11 +1445,11 @@ reasons (the fact categories, e.g. `q`, `signals`) on the run; `GET /api/flight`
 by reason and by hour over the last day. Measure the wake rate from `flight_wakes`.
 
 **A free seat with open tickets (#1451).** The hub checks this itself, with no FLIGHT tokens: a free
-build seat, open tickets near its area (all open tickets, not only the 30 the digest lists; Backlog, Refinement or Ready; an area label that is the seat's,
+build seat in any crew session (FLIGHT runs every repo's crew, not only its own session's, #2418), open tickets on its session repo's board near its area (all open tickets, not only the 30 the digest lists; Backlog, Refinement or Ready; an area label that is the seat's,
 or none or several, which need triage). A ticket with no
 board status counts as work to triage. Each seat is timed on its own. The hub records when each seat's
 spell began in the `flight.idle-seat` setting, and counts the time while FLIGHT is in a turn or rate limited. Each 30-minute period over the first one writes a hub log
-line, `flight watch: seat idle: <seat> <N> min with <K> open tickets; why: <reason>`. Each spell wakes FLIGHT once, when it has lasted 30 minutes (fact `idle`). While any seat still idles, the hub tells FLIGHT again (fact `idleAgain`): 2 hours after a wake last showed it the idle seats, then 4 hours, then every 8 (`FLIGHT_IDLE_SEAT_AGAIN_MS`, `FLIGHT_IDLE_SEAT_AGAIN_MAX_MS`). Any wake that shows the idle seats restarts that wait, and a seat's new spell puts it back to 2 hours. A seat whose account is at its stop line does not ask again. Until the repeat is due, its time is FLIGHT's `nextWakeAt`. The count starts over when no seat idles.
+line, `flight watch: seat idle: <seat> (<repo>) <N> min with <K> open tickets; why: <reason>`, and the wake's summary names the repos (`2 seats idle in mc, eb, longest …`). Each spell wakes FLIGHT once, when it has lasted 30 minutes (fact `idle`). While any seat still idles, the hub tells FLIGHT again (fact `idleAgain`): 2 hours after a wake last showed it the idle seats, then 4 hours, then every 8 (`FLIGHT_IDLE_SEAT_AGAIN_MS`, `FLIGHT_IDLE_SEAT_AGAIN_MAX_MS`). Any wake that shows the idle seats restarts that wait, and a seat's new spell puts it back to 2 hours. A seat whose account is at its stop line does not ask again. Until the repeat is due, its time is FLIGHT's `nextWakeAt`. The count starts over when no seat idles.
 A wait on a person is never the reason a seat idles; only money, direction, irreversible actions and
 security exceptions go to the operator, parked with a brief.
 

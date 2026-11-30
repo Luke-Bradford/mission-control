@@ -254,12 +254,18 @@ const noFlight = () => {
 const makeWatch = (
   over: Pick<
     FlightWatchDeps,
-    "refreshAuthors" | "log" | "blocked" | "announcedMax" | "startupNotice" | "clearStartupNotice"
-  > = {},
+    | "refreshAuthors"
+    | "log"
+    | "blocked"
+    | "announcedMax"
+    | "startupNotice"
+    | "clearStartupNotice"
+    | "areas"
+  > & { config?: CcConfig } = {},
 ) => {
   watch = createFlightWatch({
     ...over,
-    config,
+    config: over.config ?? config,
     store,
     bus,
     enabled: true,
@@ -6345,7 +6351,7 @@ describe("a free seat with open tickets and an empty Ready (#1451)", () => {
       await watch.check();
       expect(sendCalls).toHaveLength(2);
       expect(sendCalls[1]?.text).toContain("idleAgain (1)");
-      expect(sendCalls[1]?.text).toContain("2 seats idle, longest 150 min");
+      expect(sendCalls[1]?.text).toContain("2 seats idle in mc, longest 150 min");
       expect(sendCalls[1]?.text).toContain("A free seat has stood idle while tickets are open");
       expect(sendCalls[1]?.text).toContain(IDLE_SEAT_AGAIN_ASK);
       expect(sendCalls[0]?.text).not.toContain(IDLE_SEAT_AGAIN_ASK);
@@ -6550,6 +6556,99 @@ describe("a free seat with open tickets and an empty Ready (#1451)", () => {
       expect(later).toHaveLength(2);
       expect(later[1]).toContain("61 min");
     });
+  });
+});
+
+describe("an idle seat in another repo's crew session (#2418)", () => {
+  const crew = config.crew as NonNullable<CcConfig["crew"]>;
+  // FLIGHT runs in mc's session; eBull's build seat sits in a session of its own
+  const multi: CcConfig = {
+    ...config,
+    repos: [
+      ...config.repos,
+      { id: "eb", github: "o/eb", project: 2, statusMap: {}, autonomy: "draft" },
+    ],
+    crew: {
+      ...crew,
+      sessions: [
+        ...crew.sessions,
+        {
+          id: "s-eb",
+          repoId: "eb",
+          checkout: "/tmp/none/eb",
+          seats: [seat("guido-eb", "GUIDO", { area: ["app/**"] })],
+        },
+      ],
+    },
+  };
+  const areas = { "area:backend": ["app/**"], "area:frontend": ["web/**"] };
+  const card = (n: number, status: string, labels = ["area:backend"]): BoardItem => ({
+    repoId: "eb",
+    issueNumber: n,
+    title: `eBull ticket ${n}`,
+    status,
+    state: "planned",
+    labels,
+    priority: null,
+    updatedAt: T0,
+    url: "u",
+    stage: null,
+    owner: null,
+    parent: null,
+    subIssues: null,
+    blockedBy: [],
+    milestone: null,
+    size: null,
+    closed: false,
+    prioritySource: null,
+    createdAt: T0 - n,
+    itemId: `E${n}`,
+    projectId: "P2",
+  });
+  const read = (at: number) =>
+    flightState({ config: multi, store, busy: [], now: at, crewAreas: { eb: areas } });
+
+  beforeEach(() => {
+    // mc's own board is empty: only the eBull seat has work near it
+    store.replaceBoard("mc", []);
+    store.replaceBoard("eb", [
+      card(5, "Ready"),
+      card(6, "Backlog"),
+      card(7, "Ready", ["area:frontend"]),
+    ]);
+  });
+
+  it("times the eBull seat, names its repo, and makes it a wake fact", () => {
+    trackIdleSeat(store, read(T0), T0);
+    const state = read(T0 + FLIGHT_IDLE_SEAT_WAKE_MS);
+    expect(state.wake?.idle).toMatchObject({
+      seats: [{ id: "guido-eb", repo: "eb", since: T0, ms: FLIGHT_IDLE_SEAT_WAKE_MS }],
+      open: ["eb#5", "eb#6"],
+      ready: ["eb#5"],
+    });
+    expect(JSON.parse(wakeFacts(state)).idle).toEqual([`guido-eb:${T0}`]);
+    expect(wakeSummary(state)).toContain("1 seat idle in eb, longest 30 min");
+  });
+
+  it("the watcher logs the eBull seat with its repo and wakes FLIGHT for it", async () => {
+    const logged: string[] = [];
+    watch.stop();
+    makeWatch({
+      config: multi,
+      log: (line: string) => void logged.push(line),
+      areas: async (repoId) => (repoId === "eb" ? areas : undefined),
+    });
+    flightOnly();
+    await watch.check();
+    nowMs = T0 + FLIGHT_IDLE_SEAT_WAKE_MS;
+    await watch.check();
+    expect(logged.filter((l) => l.includes("seat idle"))).toEqual([
+      "flight watch: seat idle: guido-eb (eb) 30 min with 2 open tickets; why: Ready eb#5 not started",
+    ]);
+    expect(sendCalls).toHaveLength(1);
+    expect(sendCalls[0]?.text).toContain(`guido-eb:${T0}`);
+    expect(sendCalls[0]?.text).toContain("in eb");
+    expect(sendCalls[0]?.text).toContain("eb#6 [untrusted] eBull ticket 6");
   });
 });
 

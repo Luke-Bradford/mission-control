@@ -71,8 +71,10 @@ import {
 import { operatorOnlyFacts, readFlightMode } from "./mode.ts";
 import { markRetrospectiveShown, prepareRetrospective, retrospectiveDue } from "./retrospective.ts";
 import { autoLiftRunaway } from "./runaway.ts";
+import { crewRepoIds, crewSeats } from "./seat.ts";
 import { idleSeatsOwed, markFlightSignalsShown, reworkOwed } from "./signals.ts";
 import {
+  crewAreas,
   deliveredFacts,
   type FlightWakeSnapshot,
   flightLive,
@@ -395,6 +397,7 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
         hubLogin: deps.login ?? null,
         lock: deps.lockState?.(),
         areas: await deps.areas?.(found.session.repoId),
+        crewAreas: await crewAreas(config, deps.areas),
         conflicts: await deps.conflicts?.(found.session.repoId),
       });
       trackIdleSeat(store, state, t);
@@ -574,6 +577,7 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
         hubLogin: deps.login ?? null,
         lock: deps.lockState?.(),
         areas: await deps.areas?.(found.session.repoId),
+        crewAreas: await crewAreas(config, deps.areas),
         conflicts: await deps.conflicts?.(found.session.repoId),
       });
       // the next try is booked before this one, so a start that throws still gets one
@@ -733,6 +737,7 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
       hubLogin: deps.login ?? null,
       lock: deps.lockState?.(),
       areas: await deps.areas?.(found.session.repoId),
+      crewAreas: await crewAreas(config, deps.areas),
       conflicts: await deps.conflicts?.(found.session.repoId),
     });
     const wake = modeFacts(wakeFacts(state));
@@ -747,12 +752,12 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
       if (asked.has(q.id) && t - q.at < FLIGHT_QUESTION_REWAKE_MS)
         later(q.at + FLIGHT_QUESTION_REWAKE_MS - t);
     // a message an idle seat has not taken is looked at again when its 5 minutes are up (#2342)
-    for (const { owed } of idleSeatsOwed(store, found.session, t))
+    for (const { owed } of idleSeatsOwed(store, crewSeats(config), t))
       for (const m of owed)
         if (t - m.at < FLIGHT_MESSAGE_UNDELIVERED_MS)
           later(m.at + FLIGHT_MESSAGE_UNDELIVERED_MS - t);
     // a blocking review whose rework has not gone is looked at again when its 10 minutes are up
-    for (const { at } of reworkOwed(store, found.session.repoId, t - FLIGHT_REWORK_UNSENT_MS, t))
+    for (const { at } of reworkOwed(store, crewRepoIds(config), t - FLIGHT_REWORK_UNSENT_MS, t))
       if (t - at < FLIGHT_REWORK_UNSENT_MS) later(at + FLIGHT_REWORK_UNSENT_MS - t);
     // a held Update is looked at again when its 5 minutes are up
     const heldUpdate = store.notes().find((x) => x.key === HUB_UPDATE_HELD_KEY);
