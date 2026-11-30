@@ -406,8 +406,10 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
     pane: { surface: string; worktree: string; workspace: string },
   ) => {
     await deps.cmux.closePane(pane.workspace, pane.surface);
-    panes.delete(seatId);
-    save();
+    if (panes.get(seatId) === pane) {
+      panes.delete(seatId);
+      save();
+    }
   };
 
   const paneOf = async (seatId: string, worktree: string, fresh: boolean, profileFile?: string) => {
