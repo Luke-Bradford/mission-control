@@ -33,6 +33,7 @@ import {
   CMUX_ENDED,
   CMUX_ENV_FILE,
   CMUX_LAUNCHER_FILE,
+  CMUX_NOT_ANSWERING,
   CMUX_PID_FILE,
   CMUX_QUIT_EARLY,
   CMUX_START_FAILED,
@@ -52,6 +53,7 @@ import {
   trustMenu,
   withKeeperFallback,
 } from "../src/runtime/cmux-session.ts";
+import { processInfo } from "../src/runtime/keeper.ts";
 import type { CrewSession } from "../src/runtime/session.ts";
 import { patchCmuxState } from "./fake-cmux-lock.ts";
 
@@ -433,9 +435,9 @@ describe("startCmuxSession", () => {
       "exec 'claude' '--session-id'",
     );
     expect(h.session.pid).toBe(ALIVE);
-    expect(h.saved).toEqual([
-      { workspace: ws.id, pid: null },
-      { workspace: ws.id, pid: ALIVE },
+    expect(h.saved).toMatchObject([
+      { workspace: ws.id, pid: null, sessionId: h.sessionId },
+      { workspace: ws.id, pid: ALIVE, sessionId: h.sessionId },
     ]);
     await h.session.close();
   });
@@ -581,7 +583,7 @@ describe("startCmuxSession", () => {
     await wait(() => (state().sent ?? []).length === 1);
     const made = state().workspaces.find((w) => w.id !== STALE)?.id;
     expect(state().sent[0]?.ws).toBe(made);
-    expect(h.saved[0]).toEqual({ workspace: made, pid: null });
+    expect(h.saved[0]).toEqual({ workspace: made, pid: null, sessionId: h.sessionId });
     expect((state().keys ?? []).every((k) => k.ws !== STALE)).toBe(true);
     await h.session.close();
   });
@@ -762,7 +764,11 @@ describe("startCmuxSession", () => {
     await wait(() => h.events.some((e) => e.kind === "exit"));
     expect(h.events.find((e) => e.kind === "exit")).toMatchObject({ reason: CMUX_ENDED });
     // still saved: the run's end or restart closes it, so no bare shell is left behind
-    expect(h.saved.at(-1)).toEqual({ workspace: h.workspace(), pid: claude });
+    expect(h.saved.at(-1)).toMatchObject({
+      workspace: h.workspace(),
+      pid: claude,
+      sessionId: h.sessionId,
+    });
     expect(state().workspaces.map((w) => w.id)).toEqual([h.workspace()]);
   });
 
@@ -1584,6 +1590,96 @@ describe("with no cmux record of the session", () => {
     h.session.detach();
   });
 
+  it("a started Claude that never shows as the run's own is ended to be taken back (#2381)", async () => {
+    const h = await bare({ answerWaitMs: 400 });
+    // a prompt on the screen, but no record of the run's session and no transcript of it: not its Claude
+    patch((s) => {
+      s.screen = PROMPT_SCREEN;
+    });
+    writeFileSync(join(root, "run", CMUX_PID_FILE), `${launched()}\n`);
+    await h.session.ready;
+    await wait(() => h.events.some((e) => e.kind === "exit"));
+    expect(h.events.find((e) => e.kind === "exit")).toMatchObject({
+      reason: CMUX_NOT_ANSWERING,
+      retake: true,
+    });
+    // the workspace and pid stay saved: the restart stops that Claude by its pid first
+    expect(h.saved.at(-1)).not.toBeNull();
+  });
+
+  it("the answer deadline holds while cmux cannot list its sessions (#2381)", async () => {
+    const h = await bare({ answerWaitMs: 400 });
+    patch((s) => {
+      s.screen = PROMPT_SCREEN;
+    });
+    writeFileSync(join(root, "run", CMUX_PID_FILE), `${launched()}\n`);
+    await h.session.ready;
+    patch((s) => {
+      s.sessionsFailUntil = Date.now() + 60_000;
+    });
+    await wait(() => h.events.some((e) => e.kind === "exit"));
+    expect(h.events.find((e) => e.kind === "exit")).toMatchObject({
+      reason: CMUX_NOT_ANSWERING,
+      retake: true,
+    });
+    expect(h.saved.at(-1)).not.toBeNull();
+  });
+
+  it("the answer minute counts from the moment the start is ready, not from the launch (#2381)", async () => {
+    const h = await bare({ answerWaitMs: 1000 });
+    // Claude takes most of the answer wait to come up
+    await new Promise((r) => setTimeout(r, 900));
+    patch((s) => {
+      s.screen = PROMPT_SCREEN;
+    });
+    writeFileSync(join(root, "run", CMUX_PID_FILE), `${launched()}\n`);
+    await h.session.ready;
+    const readyAt = Date.now();
+    await wait(() => h.events.some((e) => e.kind === "exit"));
+    expect(Date.now() - readyAt).toBeGreaterThanOrEqual(900);
+    expect(h.events.find((e) => e.kind === "exit")).toMatchObject({ reason: CMUX_NOT_ANSWERING });
+  });
+
+  it("a dialog open on a started Claude's screen holds its answer minute (#2381)", async () => {
+    const h = await bare({ answerWaitMs: 400 });
+    patch((s) => {
+      s.screen = PROMPT_SCREEN;
+    });
+    writeFileSync(join(root, "run", CMUX_PID_FILE), `${launched()}\n`);
+    await h.session.ready;
+    // an MCP approval, say, waits on someone before Claude writes anything
+    patch((s) => {
+      s.screen = [
+        "────────────────────────────────────────────────────────────",
+        " Use this MCP server?",
+        " ❯ 1. Yes",
+        "   2. No",
+        " Enter to select · Esc to cancel",
+      ].join("\n");
+    });
+    await new Promise((r) => setTimeout(r, 1200));
+    expect(h.events.some((e) => e.kind === "exit")).toBe(false);
+    // the dialog closes and Claude still does not show as the run's: its minute runs out
+    patch((s) => {
+      s.screen = PROMPT_SCREEN;
+    });
+    await wait(() => h.events.some((e) => e.kind === "exit"));
+    expect(h.events.find((e) => e.kind === "exit")).toMatchObject({ reason: CMUX_NOT_ANSWERING });
+  });
+
+  it("a started Claude that writes the run's transcript has answered", async () => {
+    const h = await bare({ answerWaitMs: 400 });
+    patch((s) => {
+      s.screen = PROMPT_SCREEN;
+    });
+    writeFileSync(join(root, "run", CMUX_PID_FILE), `${launched()}\n`);
+    await h.session.ready;
+    own(h, { type: "system", subtype: "init" });
+    await new Promise((r) => setTimeout(r, 1000));
+    expect(h.events.some((e) => e.kind === "exit")).toBe(false);
+    h.session.detach();
+  });
+
   it("starts on Claude's transcript written since the start", async () => {
     const h = await bare();
     writeFileSync(join(root, "run", CMUX_PID_FILE), `${launched()}\n`);
@@ -1712,6 +1808,8 @@ describe("with no cmux record of the session", () => {
       );
       await wait(() => h.events.some((e) => e.kind === "init"));
       expect(h.events.find((e) => e.kind === "init")).toMatchObject({ sessionId: fresh });
+      // the saved pid now runs the cleared session: a later stop checks that pair (#2381)
+      expect(h.saved.filter((s) => s !== null).at(-1)).toMatchObject({ sessionId: fresh });
       await wait(() => readFileSync(h.transcript, "utf8").includes("after clear"));
       const copied = readFileSync(h.transcript, "utf8");
       expect(copied).not.toContain("not ours");
@@ -1812,6 +1910,37 @@ describe("with no cmux record of the session", () => {
     expect(existsSync(join(root, "run", CMUX_ENV_FILE))).toBe(false);
   });
 
+  for (const inSeat of [false, true]) {
+    it(`a close${inSeat ? " in the seat's own workspace" : ""} never signals a launcher pid now reused by a process started after it was written (#2381)`, async () => {
+      const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+      let h: Harness;
+      if (inSeat) {
+        patch((s) => {
+          s.autoClaude = false;
+          s.workspaces = [{ id: seat, ref: "workspace:1", name: "flight-1", cwd: root }];
+        });
+        h = start({ claudeConfigDir: join(root, "config"), seatWorkspace: seat });
+        await wait(() => (state().sent ?? []).length > 0);
+      } else {
+        h = await bare();
+      }
+      const b = sleeper();
+      try {
+        await wait(() => processInfo(b.pid as number) !== null);
+        // the launcher wrote this pid an hour ago; the process on it now started since: another's
+        const file = join(root, "run", CMUX_PID_FILE);
+        writeFileSync(file, `${b.pid}\n`);
+        const old = Date.now() / 1000 - 3600;
+        utimesSync(file, old, old);
+        await h.session.close();
+        expect(gonePid(b.pid as number)).toBe(false);
+        expect((state().sent ?? []).map((m: { text: string }) => m.text)).not.toContain("/exit");
+      } finally {
+        b.kill("SIGKILL");
+      }
+    });
+  }
+
   it("in the seat's own workspace, a close stops Claude and leaves the workspace open", async () => {
     const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
     patch((s) => {
@@ -1836,15 +1965,165 @@ describe("with no cmux record of the session", () => {
 
   it("stopSeatClaude types /exit, then kills a Claude that will not quit", async () => {
     const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    const c = sleeper();
+    // cmux lists it as the workspace's only Claude: /exit reaches it and no other
     patch((s) => {
       s.workspaces = [{ id: seat, ref: "workspace:1", name: "writer-1", cwd: root }];
+      s.sessions = [
+        {
+          session_id: "a-session",
+          lifecycle: "idle",
+          pid: c.pid as number,
+          workspace_id: seat,
+          transcript_path: join(root, "a.jsonl"),
+        },
+      ];
     });
-    const c = sleeper();
-    expect(await stopSeatClaude(fake(), seat, c.pid as number, { graceMs: 100 })).toBe(true);
+    expect(
+      await stopSeatClaude(fake(), seat, c.pid as number, { graceMs: 100, sessionId: "a-session" }),
+    ).toBe(true);
     expect(gonePid(c.pid as number)).toBe(true);
     expect(state().sent.map((m) => [m.ws, m.text])).toEqual([[seat, "/exit"]]);
     // never the hub itself
     expect(await stopSeatClaude(fake(), seat, process.pid, { graceMs: 100 })).toBe(true);
+  });
+
+  it("ending run A while run B starts in the seat's workspace never stops B's Claude (#2381)", async () => {
+    const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    const a = sleeper();
+    const b = sleeper();
+    try {
+      // B's Claude is the one in the seat's shell now; A's is still going
+      patch((s) => {
+        s.workspaces = [{ id: seat, ref: "workspace:1", name: "flight-1", cwd: root }];
+        s.sessions = [
+          {
+            session_id: "b-session",
+            lifecycle: "idle",
+            pid: b.pid as number,
+            workspace_id: seat,
+            transcript_path: join(root, "b.jsonl"),
+          },
+        ];
+      });
+      const logged: string[] = [];
+      // A's Claude is its own by the start time A saved: cmux lists it nowhere
+      await wait(() => processInfo(a.pid as number) !== null);
+      const stopped = await stopSeatClaude(fake(), seat, a.pid as number, {
+        graceMs: 100,
+        runId: "run-a",
+        sessionId: "a-session",
+        pidStart: processInfo(a.pid as number)?.startedAt as number,
+        reason: "its run ended",
+        log: (m) => logged.push(m),
+      });
+      expect(stopped).toBe(true);
+      expect(gonePid(a.pid as number)).toBe(true);
+      // nothing typed: a /exit would reach B's Claude, not A's
+      expect((state().sent ?? []).map((m) => m.text)).not.toContain("/exit");
+      expect(gonePid(b.pid as number)).toBe(false);
+      // the stop says whose Claude, which pid and why
+      expect(
+        logged.some(
+          (m) => m.includes("run-a") && m.includes(`pid ${a.pid}`) && m.includes("its run ended"),
+        ),
+      ).toBe(true);
+    } finally {
+      a.kill("SIGKILL");
+      b.kill("SIGKILL");
+    }
+  });
+
+  it("run A's late stop on its saved pid, now reused by run B's Claude, stops nothing (#2381)", async () => {
+    const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    const b = sleeper();
+    try {
+      // A's Claude is gone; the system gave its pid to B's, the one Claude in the seat's shell
+      patch((s) => {
+        s.workspaces = [{ id: seat, ref: "workspace:1", name: "flight-1", cwd: root }];
+        s.sessions = [
+          {
+            session_id: "b-session",
+            lifecycle: "idle",
+            pid: b.pid as number,
+            workspace_id: seat,
+            transcript_path: join(root, "b.jsonl"),
+          },
+        ];
+      });
+      const logged: string[] = [];
+      const stopped = await stopSeatClaude(fake(), seat, b.pid as number, {
+        graceMs: 100,
+        runId: "run-a",
+        sessionId: "a-session",
+        reason: "its run ended",
+        log: (m) => logged.push(m),
+      });
+      // A's Claude is gone, so the stop is done; B's is untouched
+      expect(stopped).toBe(true);
+      expect((state().sent ?? []).map((m) => m.text)).not.toContain("/exit");
+      expect(gonePid(b.pid as number)).toBe(false);
+      expect(
+        logged.some(
+          (m) =>
+            m.includes("not stopping run-a") &&
+            m.includes(`pid ${b.pid}`) &&
+            m.includes("b-session"),
+        ),
+      ).toBe(true);
+      // the same pid with its own session is stopped as before
+      expect(
+        await stopSeatClaude(fake(), seat, b.pid as number, {
+          graceMs: 100,
+          sessionId: "b-session",
+        }),
+      ).toBe(true);
+      expect(gonePid(b.pid as number)).toBe(true);
+    } finally {
+      b.kill("SIGKILL");
+    }
+  });
+
+  it("with cmux unable to list, run A's stop on a pid now B's stops nothing unless its start time proves it A's (#2381)", async () => {
+    const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    const b = sleeper();
+    try {
+      await wait(() => processInfo(b.pid as number) !== null);
+      patch((s) => {
+        s.workspaces = [{ id: seat, ref: "workspace:1", name: "flight-1", cwd: root }];
+        s.sessionsFailUntil = Date.now() + 60_000;
+      });
+      const logged: string[] = [];
+      const stop = (extra: { pidStart?: number; sessionId?: string }) =>
+        stopSeatClaude(fake(), seat, b.pid as number, {
+          graceMs: 100,
+          runId: "run-a",
+          reason: "its run ended",
+          log: (m) => logged.push(m),
+          ...extra,
+        });
+      // a record with neither session nor start time (saved before either was kept) stops nothing
+      expect(await stop({})).toBe(false);
+      expect(gonePid(b.pid as number)).toBe(false);
+      expect(logged.some((m) => m.includes("no session is saved"))).toBe(true);
+      // cmux's agents() throws, so A's session cannot be matched: it stops nothing and says so,
+      // so the close or start retries
+      expect(await stop({ sessionId: "a-session" })).toBe(false);
+      expect(gonePid(b.pid as number)).toBe(false);
+      expect(
+        logged.some((m) => m.includes("not stopping run-a") && m.includes("would not list")),
+      ).toBe(true);
+      // A's Claude started at another time: the pid is reused, A's is gone, B's stays
+      expect(await stop({ sessionId: "a-session", pidStart: 0 })).toBe(true);
+      expect(gonePid(b.pid as number)).toBe(false);
+      expect((state().sent ?? []).map((m) => m.text)).not.toContain("/exit");
+      // the start time A saved is this process's: it is A's, and it is stopped by signal
+      const started = processInfo(b.pid as number)?.startedAt as number;
+      expect(await stop({ sessionId: "a-session", pidStart: started })).toBe(true);
+      expect(gonePid(b.pid as number)).toBe(true);
+    } finally {
+      b.kill("SIGKILL");
+    }
   });
 
   it("ends when Claude's process ends", async () => {
@@ -1862,7 +2141,8 @@ describe("with no cmux record of the session", () => {
   });
 
   it("a start that runs out of time stops the Claude it launched and is marked a failed start", async () => {
-    const h = await bare({ startWaitMs: 300 });
+    const logged: string[] = [];
+    const h = await bare({ startWaitMs: 300, runId: "run-a", log: (m) => logged.push(m) });
     const c = sleeper();
     // up, but never at a prompt the hub knows, and never writing its transcript
     writeFileSync(join(root, "run", CMUX_PID_FILE), `${c.pid}\n`);
@@ -1874,6 +2154,16 @@ describe("with no cmux record of the session", () => {
     expect(gonePid(c.pid as number)).toBe(true);
     expect(state().closed).toHaveLength(1);
     expect(h.saved.at(-1)).toBeNull();
+    // the stop names its run, pid and reason (#2381)
+    expect(
+      logged.some(
+        (m) =>
+          m.includes("stopping run-a's Claude") &&
+          m.includes(`pid ${c.pid}`) &&
+          m.includes(`its start failed: ${CMUX_START_FAILED}`) &&
+          m.includes("SIGTERM"),
+      ),
+    ).toBe(true);
   });
 
   it("a Claude that quits before it is up is a failed start", async () => {

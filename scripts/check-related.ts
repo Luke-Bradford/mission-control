@@ -1,5 +1,5 @@
 /** Resolve the comparison before Vitest: passWithNoTests must not hide an unreadable git base. */
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   closeSync,
   createReadStream,
@@ -17,6 +17,96 @@ import { pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { readVitestReportTotals, vitestVerdict } from "../apps/server/src/ci-vitest.ts";
 
+const RELATED_TEST_TIMEOUT_MS = 10 * 60 * 1000;
+// The server and web apps both import core, so a core change runs their projects too.
+const PROJECTS = [
+  ["apps/server/", ["server", "server-process"]],
+  ["packages/core/", ["server", "server-process", "core", "web"]],
+  ["apps/web/", ["web"]],
+] as const;
+
+function stopProcessGroup(pid: number | undefined): void {
+  if (pid === undefined || process.platform === "win32") return;
+  const group = -pid;
+  try {
+    process.kill(group, "SIGTERM");
+  } catch {
+    return;
+  }
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  const deadline = Date.now() + 1_000;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(group, 0);
+    } catch {
+      return;
+    }
+    Atomics.wait(pause, 0, 0, 25);
+  }
+  try {
+    process.kill(group, "SIGKILL");
+  } catch {}
+}
+
+type RelatedResult = {
+  error?: Error;
+  pid: number | undefined;
+  signal: NodeJS.Signals | null;
+  status: number | null;
+  timedOut: boolean;
+};
+
+function runRelated(
+  cwd: string,
+  args: string[],
+  fd: number,
+  timeoutMs: number,
+): Promise<RelatedResult> {
+  return new Promise((resolve) => {
+    const child = spawn("pnpm", args, { cwd, detached: true, stdio: ["inherit", fd, fd] });
+    let settled = false;
+    let timedOut = false;
+    const finish = (result: Omit<RelatedResult, "timedOut">) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      resolve({ ...result, timedOut });
+    };
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      stopProcessGroup(child.pid);
+    }, timeoutMs);
+    child.once("error", (error) => finish({ error, pid: child.pid, signal: null, status: null }));
+    child.once("close", (status, signal) => finish({ pid: child.pid, signal, status }));
+  });
+}
+
+export type RelatedScope = { everyTest: boolean; projects: string[] };
+
+/**
+ * Keep a whole-suite related run inside the changed workspace projects. A changed top-level
+ * file (package.json, a tsconfig, the Vitest config, the lockfile) is outside Vitest's import
+ * graph, so it runs every test, still capped to the projects the branch's other paths name
+ * (every project when only root files changed); Markdown there is read as data, not built.
+ */
+export function relatedProjects(cwd: string, base: string): RelatedScope {
+  const changed = execFileSync("git", ["diff", "--name-only", `${base}...HEAD`, "--"], {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const paths = changed.split("\n").filter(Boolean);
+  const touched = PROJECTS.filter(([prefix]) => paths.some((path) => path.startsWith(prefix)));
+  const projects = [...new Set(touched.flatMap(([, names]) => names))];
+  if (paths.some((path) => !path.includes("/") && !path.endsWith(".md")))
+    return { everyTest: true, projects };
+  for (const path of paths) {
+    if (PROJECTS.find(([prefix]) => path.startsWith(prefix)) === undefined)
+      return { everyTest: false, projects: [] };
+  }
+  return { everyTest: false, projects };
+}
+
 export function relatedBase(cwd: string): string {
   const git = (...args: string[]) =>
     execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -30,7 +120,10 @@ export function relatedBase(cwd: string): string {
   return base;
 }
 
-export async function checkRelated(cwd: string): Promise<number> {
+export async function checkRelated(
+  cwd: string,
+  { timeoutMs = RELATED_TEST_TIMEOUT_MS }: { timeoutMs?: number } = {},
+): Promise<number> {
   let base: string;
   try {
     base = relatedBase(cwd);
@@ -43,18 +136,20 @@ export async function checkRelated(cwd: string): Promise<number> {
   // Keep the complete output on disk: large failures must survive without a maxBuffer limit.
   const dir = mkdtempSync(join(tmpdir(), "mc-related-output-"));
   const report = join(dir, "report.json");
+  const scope = relatedProjects(cwd, base);
   const args = [
     "-s",
     "test",
-    `--changed=${base}`,
+    ...(scope.everyTest ? [] : [`--changed=${base}`]),
     "--reporter=dot",
     "--reporter=json",
     `--outputFile.json=${report}`,
     "--silent=passed-only",
   ];
+  args.push(...scope.projects.map((project) => `--project=${project}`));
   const fd = openSync(join(dir, "output"), "w+", 0o600);
   try {
-    const result = spawnSync("pnpm", args, { cwd, stdio: ["inherit", fd, fd] });
+    const result = await runRelated(cwd, args, fd, timeoutMs);
     const output = result.status === 0 ? "" : readFileSync(join(dir, "output"), "utf8");
     const totals = readVitestReportTotals(report);
     const verdict = totals ? vitestVerdict(result.status ?? 1, totals, output) : 1;
@@ -73,6 +168,7 @@ export async function checkRelated(cwd: string): Promise<number> {
     }
     await pipeline(createReadStream(join(dir, "output")), process.stdout, { end: false });
     if (result.error) console.error(`Affected tests could not start: ${result.error.message}`);
+    if (result.timedOut) console.error("Affected tests exceeded the time limit.");
     if (result.signal) console.error(`Affected tests ended on signal ${result.signal}.`);
     if (!totals) console.error("Affected tests wrote no JSON report, so their result is unknown.");
     return result.status || 1;
