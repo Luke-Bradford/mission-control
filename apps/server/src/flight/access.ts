@@ -177,9 +177,10 @@ export function createAccessTools(h: PowerHelpers) {
           `--repo=${repo.github}`,
           "--json=headRefName,state,isCrossRepository",
         ]);
-        let pr: { headRefName?: unknown; state?: unknown; isCrossRepository?: unknown } | null;
+        type View = { headRefName?: unknown; state?: unknown; isCrossRepository?: unknown };
+        let pr: View | null;
         try {
-          pr = view.code === 0 ? parseJson(view.stdout, undefined, rethrowJson) : null;
+          pr = view.code === 0 ? parseJson<View | null>(view.stdout, null, rethrowJson) : null;
         } catch {
           pr = null;
         }
