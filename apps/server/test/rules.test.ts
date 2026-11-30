@@ -240,6 +240,14 @@ describe("parseRepoRules", () => {
     expect(() => parseRepoRules(block("mc: {checks: pnpm}"))).toThrow(RepoRulesError);
   });
 
+  it("requires related tests in Mission Control's push gate", () => {
+    const claudeMd = readFileSync(
+      join(fileURLToPath(new URL("../../..", import.meta.url)), "CLAUDE.md"),
+      "utf8",
+    );
+    expect(parseRepoRules(claudeMd).checks).toContain("pnpm -s test:related");
+  });
+
   it("trims a check and refuses one that chains, pipes or spans lines", () => {
     expect(parseRepoRules(block('mc: {checks: ["  pnpm -s lint  "]}')).checks).toEqual([
       "pnpm -s lint",
