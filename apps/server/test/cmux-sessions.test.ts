@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SESSION_APP_HEALTH_STATUS_KEY, SESSION_APP_STATUS_KEY } from "@mc/core";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CcConfig } from "../src/config.ts";
 import { CMUX_REFUSED_TEXT } from "../src/runtime/cmux.ts";
 import {
@@ -304,6 +304,15 @@ describe("sessions view", () => {
     nowMs += 3000;
     await sessions.view();
     expect(fake.log().filter((entry) => commandOf(entry) === "list-status")).toHaveLength(3);
+  });
+
+  it("keeps failed workspace status reads rate-limited for a minute", async () => {
+    const { fake, sessions } = setup(threeSessions());
+    vi.spyOn(fake.cmux, "statuses").mockRejectedValue(new Error("cmux unavailable"));
+    await sessions.view();
+    nowMs += 3000;
+    await sessions.view();
+    expect(fake.cmux.statuses).toHaveBeenCalledTimes(3);
   });
 
   it("an app status shows its address and whether it answers", async () => {

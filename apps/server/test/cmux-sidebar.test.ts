@@ -290,6 +290,19 @@ describe("cmux sidebar", () => {
     expect(cmux.clearStatus).toHaveBeenCalledWith("workspace", "mc-ci");
   });
 
+  it("clears a stale hub-owned key after a sidebar restart", async () => {
+    const cmux = {
+      setStatus: vi.fn(async () => {}),
+      clearStatus: vi.fn(async () => {}),
+      linkPr: vi.fn(async () => {}),
+      clearPr: vi.fn(async () => {}),
+      notify: vi.fn(async () => {}),
+    };
+    const sessions = { view: async () => ({ ok: true as const, at: 0, sessions: [row({ pr: null })], repos: [] }) };
+    await createSessionSidebar({ sessions, cmux, store: { getSetting: () => null } }).tick();
+    expect(cmux.clearStatus).toHaveBeenCalledWith("workspace", "mc-ci");
+  });
+
   it("does not write or notify from a preview hub", async () => {
     const cmux = {
       statuses: vi.fn(async () => ({})),

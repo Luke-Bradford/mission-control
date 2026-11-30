@@ -30,7 +30,8 @@ type Deps = {
 };
 
 export function createSessionSidebar(deps: Deps) {
-  const values = new Map<string, Map<string, string>>();
+  // `null` records a cleared hub-owned key too, so a restarted hub clears stale values once.
+  const values = new Map<string, Map<string, string | null>>();
   const urls = new Map<string, string | null>();
   const states = new Map<string, CmuxSessionRow["state"]>();
   const appAnswers = new Map<string, boolean | null>();
@@ -45,12 +46,11 @@ export function createSessionSidebar(deps: Deps) {
     return true;
   };
   const set = async (id: string, key: string, value: string | null) => {
-    const previous = values.get(id) ?? new Map<string, string>();
-    if (previous.get(key) === value) return;
+    const previous = values.get(id) ?? new Map<string, string | null>();
+    if (previous.has(key) && previous.get(key) === value) return;
     if (value === null) {
-      if (!previous.has(key)) return;
       if (!(await mutate(() => deps.cmux.clearStatus(id, key)))) return;
-      previous.delete(key);
+      previous.set(key, null);
     } else {
       if (!(await mutate(() => deps.cmux.setStatus(id, key, value)))) return;
       previous.set(key, value);

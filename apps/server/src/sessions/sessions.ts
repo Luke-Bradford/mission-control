@@ -366,9 +366,6 @@ export function createSessions(deps: SessionsDeps): SessionsService {
     if (previous !== undefined && now() - previous.at < STATUS_CACHE_MS) return previous.result;
     const result = cmux.statuses(id);
     statuses.set(id, { at: now(), result });
-    void result.catch(() => {
-      if (statuses.get(id)?.result === result) statuses.delete(id);
-    });
     return result;
   }
 
