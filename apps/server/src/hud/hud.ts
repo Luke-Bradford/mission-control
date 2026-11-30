@@ -1473,16 +1473,18 @@ function buildAttentionItems(
   }
 
   for (const row of rows) {
-    if (row.hudState === "stalled" && row.run && row.lastOutputAt !== null) {
+    const stalledAt =
+      row.lastOutputAt ?? (row.kind === "crew" ? row.stateSince : null);
+    if (row.hudState === "stalled" && row.run && stalledAt !== null) {
       items.push({
         owner: row.kind === "loop" ? OWNER_LOOP : OWNER_OPERATOR,
-        key: `stall:${row.id}:${row.run.id}:${row.lastOutputAt}`,
+        key: `stall:${row.id}:${row.run.id}:${stalledAt}`,
         kind: "stalled",
         agentId: row.id,
         repoId: row.repoId,
         text: STALL_TEXT,
         tool: row.digest?.liveTool?.name ?? null,
-        at: row.lastOutputAt,
+        at: stalledAt,
         url: null,
         escalationId: null,
         ticket: null,
