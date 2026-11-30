@@ -535,7 +535,7 @@ describe("seat terminal", () => {
           seatId: SEAT,
           runId: RUN,
           worktree,
-          command: `echo "CI=$CI ${SEAT_SANDBOX_ENV}=\$${SEAT_SANDBOX_ENV}"`,
+          command: `echo "CI=$CI ${SEAT_SANDBOX_ENV}=$${SEAT_SANDBOX_ENV}"`,
           timeoutMs: 10_000,
         }),
       ).resolves.toMatchObject({ output: `CI=1 ${SEAT_SANDBOX_ENV}=1\n`, exitCode: 0 });
