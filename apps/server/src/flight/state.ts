@@ -1895,6 +1895,7 @@ const LIFTS_WAKE: ReadonlySet<string> = new Set(["breaker"]);
  * instruction change, FLIGHT's own plan falling due, and the daily retrospective. Each is the
  * operator's or FLIGHT's own doing, or at most daily. `unheld` is the exception: a crew PR nobody
  * owns stands still until FLIGHT places it, so its settled CI or review is not left for the batch.
+ * `update` too: a held Update has already waited five minutes for someone to run it.
  */
 const URGENT_CATEGORIES: readonly string[] = [
   "operator",
@@ -1906,6 +1907,7 @@ const URGENT_CATEGORIES: readonly string[] = [
   "retrospective",
   "audit",
   "unheld",
+  "update",
 ];
 
 /**
@@ -1933,15 +1935,20 @@ export function urgentChange(previous: string, current: string): boolean {
 }
 
 /**
- * Whether a changed fact set adds a `message_undelivered` signal: a seat already waited 5 minutes for
- * it, so it does not wait out the minimum wake gap as well (#2342).
+ * Whether a changed fact set adds a `message_undelivered` signal or a held Update's fact: each has
+ * already waited 5 minutes, so it does not wait out the minimum wake gap as well (#2342).
  */
 export function undeliveredChange(previous: string, current: string): boolean {
-  const before = new Set(
-    (parseJson<Facts>(previous, {}).signals ?? []).map((v) => JSON.stringify(v)),
-  );
-  return (parseJson<Facts>(current, {}).signals ?? []).some(
-    (v) => !before.has(JSON.stringify(v)) && String(v).startsWith("message_undelivered:"),
+  const before = parseJson<Facts>(previous, {});
+  const after = parseJson<Facts>(current, {});
+  const old = new Set((before.signals ?? []).map((v) => JSON.stringify(v)));
+  // a held Update's fact is likewise raised only once it has waited its five minutes
+  const updateRaised = (after.update ?? []).length > 0 && (before.update ?? []).length === 0;
+  return (
+    updateRaised ||
+    (after.signals ?? []).some(
+      (v) => !old.has(JSON.stringify(v)) && String(v).startsWith("message_undelivered:"),
+    )
   );
 }
 

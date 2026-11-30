@@ -651,9 +651,14 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   let engine: EngineHooks | null = null;
   const cliHold = deps.cliHold ?? new CliHold();
   // A ticket left queued by a held start has no later seat event to wake it. Retry the engine once
-  // the last hold lifts, whether the hold was a CLI check or an Update.
+  // the last hold lifts, whether the hold was a CLI check or an Update. It goes through the guarded
+  // tick, so it never overlaps a pass and a failure is recorded; a pass already running may have
+  // been refused by the hold, so one more follows it.
   const unholdStarts = cliHold.onRelease(() => {
-    void engine?.tick();
+    if (engine === null) return;
+    const running = inFlight.get("engine");
+    if (running === undefined) void tick("engine");
+    else void running.then(() => tick("engine"));
   });
   /** The re-check armed while new runs are held. */
   let cliRetry: NodeJS.Timeout | null = null;

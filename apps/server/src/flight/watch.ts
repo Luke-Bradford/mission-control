@@ -62,6 +62,7 @@ import { parseJson, rethrowJson } from "../json.ts";
 import type { Supervisor } from "../runtime/supervisor.ts";
 import { ACTIVE_SEAT_STATES, type Store } from "../store.ts";
 import { wakePieces } from "../telemetry/prompt-cost.ts";
+import { FLIGHT_UPDATE_WAKE_MS, HUB_UPDATE_HELD_KEY } from "../update.ts";
 import { operatorOnlyFacts, readFlightMode } from "./mode.ts";
 import { markRetrospectiveShown, prepareRetrospective, retrospectiveDue } from "./retrospective.ts";
 import { autoLiftRunaway } from "./runaway.ts";
@@ -746,6 +747,10 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
     // a blocking review whose rework has not gone is looked at again when its 10 minutes are up
     for (const { at } of reworkOwed(store, found.session.repoId, t - FLIGHT_REWORK_UNSENT_MS, t))
       if (t - at < FLIGHT_REWORK_UNSENT_MS) later(at + FLIGHT_REWORK_UNSENT_MS - t);
+    // a held Update is looked at again when its 5 minutes are up
+    const heldUpdate = store.notes().find((x) => x.key === HUB_UPDATE_HELD_KEY);
+    if (heldUpdate !== undefined && t - heldUpdate.at < FLIGHT_UPDATE_WAKE_MS)
+      later(heldUpdate.at + FLIGHT_UPDATE_WAKE_MS - t);
     recordNextFlightWake(store, found.session.repoId, nextWakeAt(state, t));
     // FLIGHT's writes are stopped until the operator lifts the breaker: a wake could only idle
     if (state.breaker.tripped) {
