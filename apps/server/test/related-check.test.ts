@@ -74,15 +74,7 @@ it("uses the merge-base when the default branch has advanced", () => {
     }).trim();
   const commit = (message: string) => {
     git("add", ".");
-    git(
-      "-c",
-      "user.name=Test",
-      "-c",
-      "user.email=test@example.invalid",
-      "commit",
-      "-qm",
-      message,
-    );
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", message);
   };
   try {
     git("init", "-q", "-b", "main");
