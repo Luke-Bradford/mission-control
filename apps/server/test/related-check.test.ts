@@ -3,7 +3,12 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it, vi } from "vitest";
-import { checkRelated, relatedBase, relatedProjects } from "../../../scripts/check-related.ts";
+import {
+  checkRelated,
+  RELATED_TEST_TIMEOUT_MS,
+  relatedBase,
+  relatedProjects,
+} from "../../../scripts/check-related.ts";
 
 const passedReport = {
   numFailedTests: 0,
@@ -11,6 +16,10 @@ const passedReport = {
   numTotalTestSuites: 1,
   testResults: [{ assertionResults: [{ status: "passed" }] }],
 };
+
+it("allows the affected-test check enough time to report a result", () => {
+  expect(RELATED_TEST_TIMEOUT_MS).toBe(40 * 60 * 1000);
+});
 
 it("rejects missing or unrelated default history and returns a verified immutable base", () => {
   const dir = mkdtempSync(join(tmpdir(), "mc-related-base-"));
@@ -50,6 +59,40 @@ it("rejects missing or unrelated default history and returns a verified immutabl
     git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"));
     git("checkout", "main");
     expect(() => relatedBase(dir)).toThrow();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("uses the merge-base when the default branch has advanced", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mc-related-advanced-base-"));
+  const git = (...args: string[]) =>
+    execFileSync("git", args, {
+      cwd: dir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  const commit = (message: string) => {
+    git("add", ".");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", message);
+  };
+  try {
+    git("init", "-q", "-b", "main");
+    writeFileSync(join(dir, "file"), "one");
+    commit("base");
+    const base = git("rev-parse", "HEAD");
+    git("update-ref", "refs/remotes/origin/main", base);
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    git("checkout", "-qb", "feature");
+    writeFileSync(join(dir, "feature"), "one");
+    commit("feature");
+    git("checkout", "main");
+    writeFileSync(join(dir, "main"), "one");
+    commit("main");
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    git("checkout", "feature");
+
+    expect(relatedBase(dir)).toBe(base);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

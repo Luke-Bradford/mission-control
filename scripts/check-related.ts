@@ -17,7 +17,9 @@ import { pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { readVitestReportTotals, vitestVerdict } from "../apps/server/src/ci-vitest.ts";
 
-const RELATED_TEST_TIMEOUT_MS = 10 * 60 * 1000;
+// Widely imported server modules can need more than ten minutes to finish their affected tests.
+// Keep the cap so an orphaned run still receives a verdict, but give a healthy run time to finish.
+export const RELATED_TEST_TIMEOUT_MS = 40 * 60 * 1000;
 // The server and web apps both import core, so a core change runs their projects too.
 const PROJECTS = [
   ["apps/server/", ["server", "server-process"]],
@@ -117,7 +119,7 @@ export function relatedBase(cwd: string): string {
   const common = git("merge-base", base, head);
   // Verify the comparison itself: Vitest's no-tests success cannot prove git read it.
   git("diff", "--name-only", "-z", common, head, "--");
-  return base;
+  return common;
 }
 
 export async function checkRelated(
