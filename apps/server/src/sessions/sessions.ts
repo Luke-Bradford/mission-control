@@ -560,6 +560,7 @@ export function createSessions(deps: SessionsDeps): SessionsService {
   async function readAll(at: number): Promise<CmuxSessionsView> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let probeTimer: ReturnType<typeof setTimeout> | undefined;
+    const viewDeadline = Date.now() + (deps.viewDeadlineMs ?? VIEW_DEADLINE_MS);
     let fieldsTimedOut = false;
     const late = new Promise<void>((done) => {
       timer = setTimeout(() => {
@@ -599,7 +600,7 @@ export function createSessions(deps: SessionsDeps): SessionsService {
           : await cmux.agentsFor?.(
               missing.map((ws) => ws.id),
               agents,
-              Date.now() + (deps.viewDeadlineMs ?? VIEW_DEADLINE_MS),
+              viewDeadline,
             );
       if (refreshed !== undefined) {
         agents = refreshed;
