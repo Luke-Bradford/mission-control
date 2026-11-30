@@ -910,6 +910,37 @@ describe("startCmuxSession", () => {
     await h.session.close();
   });
 
+  // #2413: an interrupt runs no Stop hook, so cmux's record said `running` for hours over an idle
+  // prompt and the hub counted the seat mid-turn, refusing every Update
+  it("ends the turn when cmux still says running but Claude sits idle at its prompt", async () => {
+    patch((s) => {
+      s.claudePid = ALIVE;
+      s.screen = BUSY_SCREEN;
+    });
+    const h = start({ staleRunningMs: 200 });
+    await h.session.ready;
+    h.setLifecycle("running");
+    await wait(() => h.events.some((e) => e.kind === "turn-start"));
+    // the spinner holds the turn open however long the transcript is quiet
+    await new Promise((r) => setTimeout(r, 400));
+    expect(h.events.some((e) => e.kind === "result")).toBe(false);
+    // Escape: Claude is back at its prompt, and cmux's record is left as it was
+    patch((s) => {
+      s.screen = PROMPT_SCREEN;
+    });
+    await wait(() => h.events.some((e) => e.kind === "result"));
+    // a later turn is seen from the screen while the record goes on saying running
+    patch((s) => {
+      s.screen = BUSY_SCREEN;
+    });
+    await wait(() => h.events.filter((e) => e.kind === "turn-start").length === 2);
+    patch((s) => {
+      s.screen = PROMPT_SCREEN;
+    });
+    await wait(() => h.events.filter((e) => e.kind === "result").length === 2);
+    await h.session.close();
+  });
+
   it("reports a dialog closing or changing while cmux stays needs-input", async () => {
     patch((s) => {
       s.claudePid = ALIVE;

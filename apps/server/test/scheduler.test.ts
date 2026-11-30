@@ -3,16 +3,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   BACKFILL_COLLECTOR,
+  type BoardItem,
   COMMS_OPEN_ITEM_ROLLOUT_CUTOFF_AT,
   type CrewRow,
   ENGINE_TICK_MS,
   FLIGHT_LOOPS_SETTING,
+  freezeRules,
   GITHUB_SLOWED_PREFIX,
   type HudState,
   MACHINE_COLLECTOR,
   type MachineSample,
   type PullRequestView,
   REPO_UNWATCHED_REASON,
+  type RepoRules,
   type Run,
   SESSION_SPEND_INTERVAL_MS,
   type TestLockState,
@@ -21,6 +24,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { holdItem, holds } from "../src/attention/holds.ts";
 import { ChangeBus, type Topic } from "../src/bus.ts";
+import { CliHold } from "../src/cli/update.ts";
 import { collectorName, FOLD_WINDOW_MS } from "../src/collectors/common.ts";
 import {
   forgetGithubToken,
@@ -38,10 +42,11 @@ import {
 import { fetchUsage } from "../src/collectors/usage-sources.ts";
 import type { CcConfig } from "../src/config.ts";
 import { TRANSCRIPT_RETENTION_DEFAULTS } from "../src/config.ts";
+import { type TakeDeps, takeNext } from "../src/engine/queue.ts";
 import { flightState, markItemsShown } from "../src/flight/state.ts";
 import * as hud from "../src/hud/hud.ts";
 import * as views from "../src/hud/views.ts";
-import type { SupervisorEvent } from "../src/runtime/supervisor.ts";
+import { SupervisorError, type SupervisorEvent } from "../src/runtime/supervisor.ts";
 import {
   BACKFILL_BUDGET_MS,
   BACKFILL_FIRST_DELAY_MS,
@@ -72,7 +77,18 @@ import {
   FILE_SERVICE_RUNAWAY_KEY,
   MACHINE_CAPACITY_KEY,
 } from "../src/telemetry/machine-capacity.ts";
-import { AUTO_UPDATE_INTERVAL_MS, VERSION_CHECK_MS } from "../src/update.ts";
+import {
+  AUTO_UPDATE_INTERVAL_MS,
+  type AutoUpdateDeps,
+  createAutoUpdate,
+  createHeldUpdateNote,
+  HUB_UPDATE_HELD_KEY,
+  heldStarts,
+  UPDATE_HOLD_OWNER,
+  UPDATE_HOLD_TEXT,
+  VERSION_CHECK_MS,
+} from "../src/update.ts";
+import { defined } from "./defined.ts";
 
 const NOW = Date.parse("2026-10-17T12:00:00Z");
 
@@ -338,6 +354,241 @@ describe("scheduler", () => {
     release();
     expect(await again).toBe("ran");
     expect(ta).toHaveBeenCalledTimes(2);
+  });
+
+  describe("starts and a waiting Update", () => {
+    const SEAT = "guido-1";
+    let hold: CliHold;
+    let started: number[];
+    let logs: string[];
+    const card = (n: number): BoardItem => ({
+      repoId: "shop-app",
+      issueNumber: n,
+      title: `Ticket ${n}`,
+      status: "Ready",
+      state: "planned",
+      labels: [],
+      assignees: [],
+      priority: null,
+      updatedAt: NOW,
+      url: "u",
+      stage: null,
+      owner: null,
+      parent: null,
+      subIssues: null,
+      blockedBy: [],
+      milestone: null,
+      size: "S",
+      closed: false,
+      prioritySource: null,
+      createdAt: NOW - 1000,
+      itemId: `I${n}`,
+      projectId: "P1",
+    });
+    const rules: RepoRules = freezeRules({
+      pickFrom: ["Ready"],
+      promoteBacklog: false,
+      needs: [],
+      areas: {},
+      hardRules: ["CLAUDE.md"],
+      hardRulesSet: true,
+      hardRulesBy: "operator",
+      alwaysAsk: [],
+      uat: { labels: [], paths: [] },
+      checks: [],
+    });
+    /** The real queue take, with a start that refuses while new runs are held, as the supervisor's does. */
+    const takeDeps = (): TakeDeps => ({
+      config,
+      store,
+      enabled: true,
+      login: "me",
+      rules: async () => rules,
+      readCard: async (_repoId, issue) => store.boardItem("shop-app", issue),
+      git: async () => "",
+      transientTakes: new Map(),
+      now: () => NOW,
+      log: (line) => logs.push(line),
+      supervisor: {
+        async startRun(seatId, issue) {
+          if (hold.reason !== null) throw new SupervisorError(409, hold.reason);
+          started.push(issue);
+          store.upsertRun({
+            id: `${seatId}:${issue}`,
+            agentId: seatId,
+            repoId: "shop-app",
+            seq: 1,
+            startedAt: NOW,
+            endedAt: null,
+            status: "running",
+            sessionId: null,
+            model: "haiku",
+            branch: `feature/${issue}-x`,
+            ticket: `shop-app#${issue}`,
+            ticketTitle: "x",
+            costUsd: null,
+            tokens: null,
+            transcriptPath: "",
+            prs: [],
+            summary: null,
+          });
+          return { runId: `${seatId}:${issue}`, branch: `feature/${issue}-x` };
+        },
+      },
+    });
+    const schedulerWith = (over: Partial<SchedulerDeps> = {}) => {
+      const s = createScheduler({
+        config,
+        store,
+        bus,
+        now: () => NOW,
+        collectors: stubs(),
+        cliHold: hold,
+        ...over,
+      });
+      s.setEngine({
+        tick: () => takeNext(takeDeps(), SEAT),
+        reconcileRepo: async () => undefined,
+      });
+      return s;
+    };
+
+    beforeEach(() => {
+      hold = new CliHold();
+      started = [];
+      logs = [];
+      config.repos = [{ ...defined(config.repos[0]), autonomy: "merge" }];
+      config.crew = {
+        worktrees: join(dir, "worktrees"),
+        maxSeats: 2,
+        sessions: [
+          {
+            id: "shop-crew",
+            repoId: "shop-app",
+            checkout: join(dir, "clone"),
+            seats: [
+              { id: SEAT, role: "GUIDO", accountId: "claude-main", model: "haiku", area: [] },
+            ],
+          },
+        ],
+      };
+      store.replaceBoard("shop-app", [card(5)]);
+      store.replaceQueues([{ seatId: SEAT, items: [{ repoId: "shop-app", issue: 5 }] }]);
+    });
+
+    it("starts a start the hold refused exactly once after the Update runs", async () => {
+      const s = schedulerWith();
+      hold.hold(UPDATE_HOLD_TEXT, UPDATE_HOLD_OWNER);
+      await s.tick("engine");
+      expect(started).toEqual([]);
+      expect(logs).toEqual([`${SEAT}: could not take shop-app#5: ${UPDATE_HOLD_TEXT}`]);
+      expect(store.queue(SEAT).map((q) => [q.issue, q.takenAt])).toEqual([[5, null]]);
+      // the Update has run: the hold lifts, and nothing else wakes the queue
+      hold.release(UPDATE_HOLD_OWNER);
+      await vi.waitFor(() => expect(started).toEqual([5]));
+      await s.stop();
+      expect(started).toEqual([5]);
+      expect(store.queue(SEAT)).toEqual([]);
+    });
+
+    it("retries after an engine pass that was running when the hold lifted", async () => {
+      let passes = 0;
+      let finish: () => void = () => undefined;
+      const s = schedulerWith();
+      s.setEngine({
+        tick: async () => {
+          passes++;
+          // the first pass is refused under the hold and is still running when the hold lifts
+          if (passes === 1)
+            await new Promise<void>((r) => {
+              finish = r;
+            });
+          await takeNext(takeDeps(), SEAT);
+        },
+        reconcileRepo: async () => undefined,
+      });
+      hold.hold(UPDATE_HOLD_TEXT, UPDATE_HOLD_OWNER);
+      const first = s.tick("engine");
+      hold.release(UPDATE_HOLD_OWNER);
+      hold.hold(UPDATE_HOLD_TEXT, UPDATE_HOLD_OWNER);
+      // no second pass overlaps the running one
+      expect(passes).toBe(1);
+      finish();
+      await first;
+      expect(started).toEqual([]);
+      hold.release(UPDATE_HOLD_OWNER);
+      await vi.waitFor(() => expect(started).toEqual([5]));
+      await s.stop();
+      expect(passes).toBe(3);
+    });
+
+    it("counts each start the Update hold refused until the Update runs", async () => {
+      store.replaceBoard("shop-app", [card(5), card(6)]);
+      const s = schedulerWith();
+      hold.hold(UPDATE_HOLD_TEXT, UPDATE_HOLD_OWNER);
+      await s.tick("engine");
+      await s.tick("engine");
+      store.replaceQueues([{ seatId: SEAT, items: [{ repoId: "shop-app", issue: 6 }] }]);
+      await s.tick("engine");
+      expect(started).toEqual([]);
+      // two tickets refused, the first one twice: each ticket counts once
+      expect(heldStarts(store)).toEqual(["shop-app#5", "shop-app#6"]);
+      // the Update has run: its count goes with its note
+      createHeldUpdateNote(store, bus)(null);
+      expect(heldStarts(store)).toEqual([]);
+      await s.stop();
+    });
+
+    it("records an engine pass the release starts that fails", async () => {
+      const s = schedulerWith();
+      s.setEngine({
+        tick: async () => {
+          throw new Error("engine pass failed");
+        },
+        reconcileRepo: async () => undefined,
+      });
+      hold.hold(UPDATE_HOLD_TEXT, UPDATE_HOLD_OWNER);
+      hold.release(UPDATE_HOLD_OWNER);
+      await vi.waitFor(() =>
+        expect(row("scheduler:engine")).toMatchObject({ ok: false, error: "engine pass failed" }),
+      );
+      await s.stop();
+    });
+
+    it("starts a free seat's Ready ticket while a hard-rule Update waits for a person", async () => {
+      config.updates = { hub: "auto", cli: "off" };
+      const update = vi.fn(async () => ({ swapped: true as const }));
+      const autoUpdate = createAutoUpdate({
+        enabled: true,
+        updater: {
+          check: async () => ({
+            sha: "a".repeat(40),
+            checkedAt: NOW,
+            behind: 1,
+            canUpdate: true,
+            reason: null,
+          }),
+          changes: async () => ({ commits: ["a1 hard rule"], paths: ["CLAUDE.md"] }),
+          update,
+          restart: () => undefined,
+        } as unknown as AutoUpdateDeps["updater"],
+        held: createHeldUpdateNote(store, bus),
+        blocked: () => null,
+        locked: () => null,
+        headSha: async () => null,
+        record: () => undefined,
+      });
+      const s = schedulerWith({ autoUpdate: async () => void (await autoUpdate()) });
+      await s.tick("update");
+      // the Update is waiting for someone to run it, and does not run itself
+      expect(update).not.toHaveBeenCalled();
+      expect(store.notes().some((n) => n.key === HUB_UPDATE_HELD_KEY)).toBe(true);
+      await s.tick("engine");
+      expect(started).toEqual([5]);
+      expect(hold.reason).toBeNull();
+      expect(store.notes().some((n) => n.key === HUB_UPDATE_HELD_KEY)).toBe(true);
+      await s.stop();
+    });
   });
 
   it("records a throwing collector in collector status and never throws", async () => {

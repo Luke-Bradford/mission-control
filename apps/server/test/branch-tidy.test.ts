@@ -214,6 +214,17 @@ it("leaves a branch whose only closed PR came from a fork's same-named branch at
   expect(deleted).toEqual([]);
 });
 
+it("keeps a branch shared by an open PR when another PR on it closes", async () => {
+  const branch = "feature/12-shared";
+  store.upsertRun(run("r", branch, { endedAt: NOW - 40 * HOUR, status: "ok" }));
+  const { gh, deleted, leased } = fakeGh({ [branch]: 48 }, [branch, branch], [], {
+    [branch]: [{ head: `sha-${branch}`, hours: 31 * 24 }],
+  });
+  expect(await tidyWith(gh).sweep()).toEqual([]);
+  expect(leased).toEqual([]);
+  expect(deleted).toEqual([]);
+});
+
 it("keeps a closed PR's branch when it moves between the read and the delete", async () => {
   store.upsertRun(run("r", "feature/1-closed", { endedAt: NOW - 40 * HOUR, status: "ok" }));
   const { gh } = fakeGh({ "feature/1-closed": 48 }, [], [], {

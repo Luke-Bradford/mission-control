@@ -545,6 +545,8 @@ export interface SupervisorDeps {
   cmuxExitGraceMs?: number;
   /** How long a started run's own Claude has to show in cmux or its transcript (default 60 s). */
   cmuxAnswerWaitMs?: number;
+  /** How long cmux's `running` record over Claude's idle prompt waits to be taken as a turn ended (default 30 s). */
+  cmuxStaleRunningMs?: number;
   /**
    * When this hub process started (default: from process.uptime). A Claude started before it was
    * launched by an earlier hub, so a saved pid with no start time may be trusted with its own.
@@ -1991,6 +1993,9 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         break;
       }
       case "attached":
+        // a cmux attach began on cmux's record alone, which can say `running` long after the turn
+        // ended (#2413); the driver's first poll read the screen too, and its word stands
+        if (viaCmux(l.run)) l.inTurn = e.awaiting;
         onAttached(l, e.awaiting);
         break;
       case "rate-limit":
@@ -2972,6 +2977,9 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
             save: (saved) => keepWorkspace(run.id, saved),
             log,
             ...(deps.cmuxPollMs === undefined ? {} : { pollMs: deps.cmuxPollMs }),
+            ...(deps.cmuxStaleRunningMs === undefined
+              ? {}
+              : { staleRunningMs: deps.cmuxStaleRunningMs }),
             ...(deps.cmuxStartWaitMs === undefined ? {} : { startWaitMs: deps.cmuxStartWaitMs }),
             ...(deps.cmuxAnswerWaitMs === undefined ? {} : { answerWaitMs: deps.cmuxAnswerWaitMs }),
             ...exitGrace,
@@ -4101,6 +4109,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       save: (state) => keepWorkspace(runId, state),
       log,
       ...(deps.cmuxPollMs === undefined ? {} : { pollMs: deps.cmuxPollMs }),
+      ...(deps.cmuxStaleRunningMs === undefined ? {} : { staleRunningMs: deps.cmuxStaleRunningMs }),
       ...exitGrace,
       workspace: saved.workspace,
       ...(durable ? { seatWorkspace: saved.workspace } : {}),

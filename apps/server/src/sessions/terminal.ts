@@ -33,6 +33,8 @@ export const TERMINAL_TIMEOUT_DEFAULT_MS = 10 * 60_000;
 export const TERMINAL_START_TIMEOUT_MS = 30_000;
 /** The most of a command's output one answer carries: its end. */
 export const TERMINAL_OUTPUT_MAX = 64 * 1024;
+/** Durable record of the terminal panes the hub owns in seat workspaces. */
+export const CREW_TERMINAL_STATE_SETTING = "crew-terminal-panes";
 
 export interface TerminalResult {
   output: string;
@@ -287,13 +289,20 @@ interface SeatTerminalDeps {
   paneShell?: (profileFile?: string, testWorkers?: number) => string;
   /** Test-runner CPU workers in this pane. */
   testWorkers?: number;
+  /** Durable terminal-pane state, so a restarted hub can close the panes it opened. */
+  state?: { get(): string | null; set(value: string): void };
   log?(message: string): void;
+}
+
+export interface SeatTerminalSeat {
+  id: string;
+  worktree: string;
 }
 
 export interface SeatTerminal {
   run(input: TerminalRun): Promise<TerminalResult>;
   /** Closes the panes of seats whose run has ended, and ends any command they left running. */
-  tick(liveSeatIds: readonly string[]): Promise<void>;
+  tick(liveSeats: readonly SeatTerminalSeat[]): Promise<void>;
   /** Whether `runId` has a command running on `seatId`, and its last command that ended. */
   activity(seatId: string, runId: string): HubToolActivity;
 }
@@ -359,6 +368,25 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
   const pollMs = deps.pollMs ?? 500;
   const profileDir = deps.profileDir ?? `${deps.dir}-profiles`;
   const panes = new Map<string, { surface: string; worktree: string; workspace: string }>();
+  const save = () =>
+    deps.state?.set(JSON.stringify([...panes].map(([seat, pane]) => ({ seat, ...pane }))));
+  try {
+    const saved = JSON.parse(deps.state?.get() ?? "[]") as unknown;
+    if (Array.isArray(saved))
+      for (const entry of saved) {
+        if (typeof entry !== "object" || entry === null) continue;
+        const { seat, surface, worktree, workspace } = entry as Record<string, unknown>;
+        if (
+          typeof seat === "string" &&
+          typeof surface === "string" &&
+          typeof worktree === "string" &&
+          typeof workspace === "string"
+        )
+          panes.set(seat, { surface, worktree, workspace });
+      }
+  } catch {
+    // A malformed prior record must never prevent a seat from using its terminal.
+  }
   /** The command each seat has running, until it ends or its run is torn down. */
   const busy = new Map<
     string,
@@ -373,12 +401,23 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
     lastEnded.set(seatId, { runId: held.runId, startedAt: held.startedAt, endedAt: Date.now() });
   };
 
+  const closePane = async (
+    seatId: string,
+    pane: { surface: string; worktree: string; workspace: string },
+  ) => {
+    await deps.cmux.closePane(pane.workspace, pane.surface);
+    if (panes.get(seatId) === pane) {
+      panes.delete(seatId);
+      save();
+    }
+  };
+
   const paneOf = async (seatId: string, worktree: string, fresh: boolean, profileFile?: string) => {
     const kept = panes.get(seatId);
     if (kept !== undefined && !fresh && kept.worktree === worktree) {
       if (await deps.cmux.paneAlive(kept.workspace, kept.surface)) return kept.surface;
     }
-    if (kept !== undefined) await deps.cmux.closePane(kept.workspace, kept.surface).catch(() => {});
+    if (kept !== undefined) await closePane(seatId, kept);
     const workspace = await seatWorkspace(deps.cmux, deps.workspace(seatId));
     if (workspace === null) throw new Error("No live cmux workspace for this seat.");
     const surface = await deps.cmux.newPane(
@@ -388,6 +427,7 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
         terminalPaneShell(profileFile, undefined, deps.testWorkers),
     );
     panes.set(seatId, { surface, worktree, workspace });
+    save();
     return surface;
   };
 
@@ -478,7 +518,7 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
         // CI=1: the pane is a terminal, so a bare `vitest` would start watch mode and never end
         await writeFile(
           files.command,
-          `cd ${shellQuote(worktree)} || exit 1\nexport CI=1\n${command}\n`,
+          `cd ${shellQuote(worktree)} || exit 1\nexport CI=1 ${SEAT_SANDBOX_ENV}=1\n${command}\n`,
         );
         // bash, whatever the pane's shell: PIPESTATUS keeps the command's own exit code past tee
         await writeFile(
@@ -565,15 +605,12 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
           ended?.runId === runId ? { startedAt: ended.startedAt, endedAt: ended.endedAt } : null,
       };
     },
-    async tick(liveSeatIds) {
-      const live = new Set(liveSeatIds);
+    async tick(liveSeats) {
+      const live = new Map(liveSeats.map((seat) => [seat.id, seat.worktree]));
       for (const [seatId, running] of busy) if (!live.has(seatId)) await running.cancel();
       for (const [seatId, pane] of panes) {
-        if (live.has(seatId)) continue;
-        panes.delete(seatId);
-        await deps.cmux
-          .closePane(pane.workspace, pane.surface)
-          .catch((error) => deps.log?.(String(error)));
+        if (live.get(seatId) === pane.worktree) continue;
+        await closePane(seatId, pane).catch((error) => deps.log?.(String(error)));
       }
     },
   };

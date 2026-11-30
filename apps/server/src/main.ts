@@ -131,9 +131,9 @@ import {
   readKnown,
 } from "./mcp/tools.ts";
 import {
+  controllerTokenForBoot,
   newOperatorToken,
   operatorTokenMatches,
-  writeControllerToken,
   writeOperatorToken,
 } from "./operator.ts";
 import { peerIsSeat } from "./peer-process.ts";
@@ -187,6 +187,7 @@ import { createBranchPrs } from "./sessions/pr.ts";
 import { createSessions, probeLocal, SESSIONS_APP_WATCH_MS } from "./sessions/sessions.ts";
 import { createSessionSidebar } from "./sessions/sidebar.ts";
 import {
+  CREW_TERMINAL_STATE_SETTING,
   createSeatTerminal,
   type SeatTerminal,
   terminalCommandPolicy,
@@ -206,7 +207,6 @@ import {
   commitsOf,
   createAutoUpdate,
   createHeldUpdateNote,
-  createQuietGate,
   createUpdater,
   crewRefusal,
   headSha,
@@ -280,8 +280,7 @@ export async function main(): Promise<void> {
   const operatorToken = newOperatorToken(); // per boot; FLIGHT alone also receives it in memory
   let bootstrapCapability: string | undefined = newOperatorToken();
   writeOperatorToken(dirname(dbPath), operatorToken);
-  const controllerToken = newOperatorToken(); // the controller's own key, per boot
-  writeControllerToken(dirname(dbPath), controllerToken);
+  const controllerToken = controllerTokenForBoot(dirname(dbPath));
   const hubStartedAt = Date.now();
   markHubStarted(hubStartedAt);
   const store = new Store(dbPath);
@@ -1249,6 +1248,10 @@ export async function main(): Promise<void> {
         denyRead: config.crew?.denyRead ?? [],
         denyLocalPorts: [port],
       }),
+    state: {
+      get: () => store.getSetting(CREW_TERMINAL_STATE_SETTING),
+      set: (value) => store.setSetting(CREW_TERMINAL_STATE_SETTING, value),
+    },
     log: (m) => log(m),
   });
   const seatIds = () => config.crew?.sessions.flatMap((s) => s.seats.map((seat) => seat.id)) ?? [];
@@ -1558,8 +1561,6 @@ export async function main(): Promise<void> {
     supervisor,
     engine,
     updater,
-    // FLIGHT's Update holds new runs while it waits for running turns to end
-    updateGate: createQuietGate(cliHold),
     // the guard and /mcp: tokens, the test lock, and each seat judged by its configured role
     ...crewGuardDeps(config, tokens, lock, store),
     repoRules: engineRules,
@@ -1587,11 +1588,22 @@ export async function main(): Promise<void> {
   app.addHook("onClose", async () => sessionChecks.stop());
   if (process.env.MC_NO_LOOP_WRITES !== "1") {
     void crewApps.tick().catch((error) => log(String(error)));
+    void seatTerminal
+      .tick(
+        store
+          .liveSeatRuns()
+          .flatMap(({ seatId, worktree }) => (worktree ? [{ id: seatId, worktree }] : [])),
+      )
+      .catch((error) => log(`Seat terminal tick failed: ${String(error)}`));
     trackTimer(
       setInterval(() => {
         void crewApps?.tick().catch((error) => log(`Crew app tick failed: ${String(error)}`));
         void seatTerminal
-          ?.tick(store.liveSeatRuns().map(({ seatId }) => seatId))
+          ?.tick(
+            store
+              .liveSeatRuns()
+              .flatMap(({ seatId, worktree }) => (worktree ? [{ id: seatId, worktree }] : [])),
+          )
           .catch((error) => log(`Seat terminal tick failed: ${String(error)}`));
       }, 60_000),
     ).unref();

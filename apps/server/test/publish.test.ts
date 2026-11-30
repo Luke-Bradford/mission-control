@@ -45,7 +45,6 @@ import {
   ciLogBody,
   cleanLog,
   createPublisher,
-  EARLIER_PR_OPEN,
   EMPTY_LOG,
   MERGE_CONFLICTING,
   MERGE_HEAD_MOVED,
@@ -149,13 +148,13 @@ const list =
     ...prs: {
       number: number;
       createdAt: string;
-      closingIssuesReferences?: { number: number; url?: string }[];
-      body?: string;
+      isDraft?: boolean;
+      isCrossRepository?: boolean;
     }[]
   ) =>
   () => ({
     code: 0,
-    stdout: JSON.stringify(prs),
+    stdout: JSON.stringify(prs.map((pr) => ({ isDraft: true, isCrossRepository: false, ...pr }))),
   });
 const TICKET = { issue: 7, title: "Fix the thing" };
 
@@ -345,7 +344,7 @@ describe("openPr", () => {
     });
   });
 
-  it("takes a PR already open on the branch only when it began with this run", async () => {
+  it("adopts an open PR already on the branch and opens none", async () => {
     ghAnswers = [list({ number: 30, createdAt: "2026-10-21T10:01:00Z" })];
     expect(await createPublisher(deps()).openPr(run(), TICKET, "n")).toEqual({
       ok: true,
@@ -355,12 +354,37 @@ describe("openPr", () => {
 
     ghAnswers = [list({ number: 29, createdAt: "2026-10-20T10:00:00Z" })];
     expect(await createPublisher(deps()).openPr(run(), TICKET, "n")).toEqual({
-      ok: false,
-      text: EARLIER_PR_OPEN,
-      transient: false,
+      ok: true,
+      prNumber: 29,
     });
-    expect(EARLIER_PR_OPEN).toBe("an earlier PR is open on this branch");
     expect(tools.openDraftPr).not.toHaveBeenCalled();
+  });
+
+  it("restores an adopted ready PR to draft", async () => {
+    ghAnswers = [list({ number: 29, createdAt: "2026-10-20T10:00:00Z", isDraft: false }), list()];
+    expect(await createPublisher(deps()).openPr(run(), TICKET, "n")).toEqual({
+      ok: true,
+      prNumber: 29,
+    });
+    expect(ghCalls[1]).toEqual(["pr", "ready", "29", "--repo=o/mc", "--undo"]);
+    expect(tools.openDraftPr).not.toHaveBeenCalled();
+  });
+
+  it("opens the run's PR instead of adopting a fork PR with the same branch name", async () => {
+    ghAnswers = [
+      list({
+        number: 29,
+        createdAt: "2026-10-20T10:00:00Z",
+        isCrossRepository: true,
+      }),
+    ];
+    tools.openDraftPr.mockResolvedValueOnce({ text: OPENED });
+    expect(await createPublisher(deps()).openPr(run(), TICKET, "n")).toEqual({
+      ok: true,
+      prNumber: 31,
+    });
+    expect(tools.openDraftPr).toHaveBeenCalledOnce();
+    expect(ghCalls).toHaveLength(1);
   });
 
   it("adopts a recorded PR from an ended earlier run of the same seat and ticket", async () => {
@@ -401,67 +425,6 @@ describe("openPr", () => {
     expect(tools.openDraftPr).not.toHaveBeenCalled();
   });
 
-  it("does not adopt an earlier PR while another run on the ticket is live", async () => {
-    store.upsertRun(
-      run({
-        id: "r0",
-        agentId: "other-seat",
-        branch: "feature/other",
-        startedAt: START - 1_000,
-        endedAt: START - 500,
-        status: "ok",
-        loop: { ...NEW_LOOP, prNumber: 29 },
-      }),
-    );
-    store.upsertRun(run({ id: "r9", agentId: "third-seat", startedAt: START - 200 }));
-    ghAnswers = [list({ number: 29, createdAt: "2026-10-20T10:00:00Z" })];
-    expect(await createPublisher(deps()).openPr(run(), TICKET, "n")).toEqual({
-      ok: false,
-      text: EARLIER_PR_OPEN,
-      transient: false,
-    });
-  });
-
-  it("does not adopt an ended ticket PR from another branch", async () => {
-    store.upsertRun(
-      run({
-        id: "r0-other-branch",
-        agentId: "other-seat",
-        branch: "feature/other",
-        startedAt: START - 1_000,
-        endedAt: START - 500,
-        status: "ok",
-        loop: { ...NEW_LOOP, prNumber: 29 },
-      }),
-    );
-    ghAnswers = [list({ number: 29, createdAt: "2026-10-20T10:00:00Z" })];
-
-    expect(await createPublisher(deps()).openPr(run(), TICKET, "n")).toEqual({
-      ok: false,
-      text: EARLIER_PR_OPEN,
-      transient: false,
-    });
-  });
-
-  it("does not adopt a PR recorded on another ticket", async () => {
-    store.upsertRun(
-      run({
-        id: "r0",
-        ticket: "mc#8",
-        startedAt: START - 1_000,
-        endedAt: START - 500,
-        status: "ok",
-        loop: { ...NEW_LOOP, prNumber: 29 },
-      }),
-    );
-    ghAnswers = [list({ number: 29, createdAt: "2026-10-20T10:00:00Z" })];
-    expect(await createPublisher(deps()).openPr(run(), TICKET, "n")).toEqual({
-      ok: false,
-      text: EARLIER_PR_OPEN,
-      transient: false,
-    });
-  });
-
   it("adopts the earlier PR of an ended run on the same branch, whatever its seat", async () => {
     store.upsertRun(
       run({
@@ -480,156 +443,18 @@ describe("openPr", () => {
     });
   });
 
-  it("does not adopt a same-seat PR from a run that ended after this one started", async () => {
-    store.upsertRun(
-      run({
-        id: "r0",
-        startedAt: START - 1_000,
-        endedAt: START + 500,
-        status: "ok",
-        loop: { ...NEW_LOOP, prNumber: 29 },
-      }),
-    );
-    ghAnswers = [list({ number: 29, createdAt: "2026-10-20T10:00:00Z" })];
+  it("uses the first open PR when repairing a branch that already has two", async () => {
+    ghAnswers = [
+      list(
+        { number: 29, createdAt: "2026-10-20T10:00:00Z" },
+        { number: 30, createdAt: "2026-10-20T10:01:00Z" },
+      ),
+    ];
     expect(await createPublisher(deps()).openPr(run(), TICKET, "n")).toEqual({
-      ok: false,
-      text: EARLIER_PR_OPEN,
-      transient: false,
+      ok: true,
+      prNumber: 29,
     });
-  });
-
-  describe("a PR opened outside any run", () => {
-    const OUTSIDE = {
-      number: 29,
-      createdAt: "2026-10-20T10:00:00Z",
-      closingIssuesReferences: [{ number: 7, url: "https://github.com/o/mc/issues/7" }],
-    };
-
-    it("adopts the single open PR that closes the run's ticket when no run recorded it", async () => {
-      ghAnswers = [list(OUTSIDE)];
-      expect(await createPublisher(deps()).openPr(run(), TICKET, "n")).toEqual({
-        ok: true,
-        prNumber: 29,
-      });
-      expect(tools.openDraftPr).not.toHaveBeenCalled();
-    });
-
-    it("adopts the single open PR whose body says Part of the run's ticket", async () => {
-      ghAnswers = [
-        list({
-          number: 29,
-          createdAt: "2026-10-20T10:00:00Z",
-          closingIssuesReferences: [],
-          body: "Stage 6a.\n\nPart of #7.",
-        }),
-      ];
-      expect(await createPublisher(deps()).openPr(run(), TICKET, "n")).toEqual({
-        ok: true,
-        prNumber: 29,
-      });
-      expect(tools.openDraftPr).not.toHaveBeenCalled();
-    });
-
-    it("refuses a Part of PR for another ticket, or one that only starts with the number", async () => {
-      for (const body of ["Part of #8.", "Part of #70.", "Part of #7x", "Apart of #7"]) {
-        ghAnswers = [
-          list({
-            number: 29,
-            createdAt: "2026-10-20T10:00:00Z",
-            closingIssuesReferences: [],
-            body,
-          }),
-        ];
-        expect(await createPublisher(deps()).openPr(run(), TICKET, "n")).toMatchObject({
-          ok: false,
-          text: EARLIER_PR_OPEN,
-        });
-      }
-    });
-
-    it("refuses a Part of PR that another run on the ticket has recorded", async () => {
-      store.upsertRun(
-        run({
-          id: "r0",
-          agentId: "other-seat",
-          startedAt: START - 1_000,
-          loop: { ...NEW_LOOP, prNumber: 29 },
-        }),
-      );
-      ghAnswers = [
-        list({
-          number: 29,
-          createdAt: "2026-10-20T10:00:00Z",
-          closingIssuesReferences: [],
-          body: "Part of #7.",
-        }),
-      ];
-      expect(await createPublisher(deps()).openPr(run(), TICKET, "n")).toMatchObject({
-        ok: false,
-        text: EARLIER_PR_OPEN,
-      });
-    });
-
-    it("refuses a PR on the branch that closes another ticket", async () => {
-      ghAnswers = [
-        list({
-          ...OUTSIDE,
-          closingIssuesReferences: [{ number: 8, url: "https://github.com/o/mc/issues/8" }],
-        }),
-      ];
-      expect(await createPublisher(deps()).openPr(run(), TICKET, "n")).toEqual({
-        ok: false,
-        text: EARLIER_PR_OPEN,
-        transient: false,
-      });
-    });
-
-    it("refuses a PR that closes an issue with the same number in another repository", async () => {
-      ghAnswers = [
-        list({
-          ...OUTSIDE,
-          closingIssuesReferences: [{ number: 7, url: "https://github.com/someone/else/issues/7" }],
-        }),
-      ];
-      expect(await createPublisher(deps()).openPr(run(), TICKET, "n")).toEqual({
-        ok: false,
-        text: EARLIER_PR_OPEN,
-        transient: false,
-      });
-    });
-
-    it("refuses a PR that closes no ticket", async () => {
-      ghAnswers = [list({ ...OUTSIDE, closingIssuesReferences: [] })];
-      expect(await createPublisher(deps()).openPr(run(), TICKET, "n")).toMatchObject({
-        ok: false,
-        text: EARLIER_PR_OPEN,
-      });
-    });
-
-    it("refuses a PR that a live run of another seat has recorded", async () => {
-      store.upsertRun(
-        run({
-          id: "r0",
-          agentId: "other-seat",
-          startedAt: START - 1_000,
-          loop: { ...NEW_LOOP, prNumber: 29 },
-        }),
-      );
-      ghAnswers = [list(OUTSIDE)];
-      expect(await createPublisher(deps()).openPr(run(), TICKET, "n")).toEqual({
-        ok: false,
-        text: EARLIER_PR_OPEN,
-        transient: false,
-      });
-    });
-
-    it("refuses when two PRs are open on the branch", async () => {
-      ghAnswers = [list(OUTSIDE, { ...OUTSIDE, number: 30 })];
-      expect(await createPublisher(deps()).openPr(run(), TICKET, "n")).toMatchObject({
-        ok: false,
-        text: EARLIER_PR_OPEN,
-      });
-    });
+    expect(tools.openDraftPr).not.toHaveBeenCalled();
   });
 
   it("is transient when gh cannot list, or the tool's own failure text comes back", async () => {
@@ -685,7 +510,7 @@ describe("openPr: the branch has moved on, and a PR that cannot be named", () =>
       "--repo=o/mc",
       `--head=${BRANCH}`,
       "--state=open",
-      "--json=number,createdAt,closingIssuesReferences,body",
+      "--json=number,createdAt,isDraft,isCrossRepository",
     ]);
   });
 

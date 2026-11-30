@@ -63,6 +63,7 @@ import { CREW_ACTION_FAILED, type Supervisor, SupervisorError } from "../runtime
 import type { Store } from "../store.ts";
 import { MACHINE_CAPACITY_DEFAULTS, storedMachineCapacity } from "../telemetry/machine-capacity.ts";
 import { paceStartCheck } from "../telemetry/pace.ts";
+import { recordHeldStart, UPDATE_HOLD_TEXT } from "../update.ts";
 import { wakeDueAsideRun } from "./aside.ts";
 import { RepoRulesError } from "./rules.ts";
 
@@ -674,6 +675,8 @@ export async function takeNext(deps: TakeDeps, seatId: string, continuing = fals
     }
     store.untake(seatId, repoId, issue);
     deps.log?.(`${seatId}: could not take ${ref}: ${logText}`);
+    // FLIGHT's wake for the held Update says how many starts it has held
+    if (e instanceof SupervisorError && e.message === UPDATE_HOLD_TEXT) recordHeldStart(store, ref);
     // a seat that could not start its CLI shows its own error state; a busy seat is no failure
     if (e instanceof SupervisorError && (e.status === 500 || e.status === 409)) return;
     const n = (deps.transientTakes.get(seatId) ?? 0) + 1;

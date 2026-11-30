@@ -62,6 +62,12 @@ import { parseJson, rethrowJson } from "../json.ts";
 import type { Supervisor } from "../runtime/supervisor.ts";
 import { ACTIVE_SEAT_STATES, type Store } from "../store.ts";
 import { wakePieces } from "../telemetry/prompt-cost.ts";
+import {
+  FLIGHT_UPDATE_WAKE_MS,
+  HUB_UPDATE_HELD_KEY,
+  heldUpdateSince,
+  startsHeldText,
+} from "../update.ts";
 import { operatorOnlyFacts, readFlightMode } from "./mode.ts";
 import { markRetrospectiveShown, prepareRetrospective, retrospectiveDue } from "./retrospective.ts";
 import { autoLiftRunaway } from "./runaway.ts";
@@ -80,6 +86,7 @@ import {
   markItemsShown,
   markPointersShown,
   markPrsShown,
+  markUpdateShown,
   nextWakeAt,
   onlySettled,
   operatorItems,
@@ -155,6 +162,7 @@ export const changedWakeFacts = (previous: string, current: string): string[] =>
   return Object.keys(after)
     .filter((key) => JSON.stringify(before[key] ?? []) !== JSON.stringify(after[key]))
     .map((key) => {
+      if (key === "update") return `Update waiting, ${(after[key] ?? [startsHeldText(0)])[0]}`;
       const old = new Set((before[key] ?? []).map((v) => JSON.stringify(v)));
       const current = new Set((after[key] ?? []).map((v) => JSON.stringify(v)));
       const count =
@@ -611,6 +619,7 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
         markIdleSeatsShown(store, state, t);
         markRetrospectiveShown(store, state);
         markAuditShown(store, state);
+        markUpdateShown(store, state);
         markPointersShown(store, config, state, t);
         lastFacts = modeFacts(deliveredFacts(state));
         lastWakeAt = t;
@@ -745,6 +754,11 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
     // a blocking review whose rework has not gone is looked at again when its 10 minutes are up
     for (const { at } of reworkOwed(store, found.session.repoId, t - FLIGHT_REWORK_UNSENT_MS, t))
       if (t - at < FLIGHT_REWORK_UNSENT_MS) later(at + FLIGHT_REWORK_UNSENT_MS - t);
+    // a held Update is looked at again when its 5 minutes are up
+    const heldUpdate = store.notes().find((x) => x.key === HUB_UPDATE_HELD_KEY);
+    const heldSince = heldUpdate === undefined ? null : heldUpdateSince(store, heldUpdate);
+    if (heldSince !== null && t - heldSince < FLIGHT_UPDATE_WAKE_MS)
+      later(heldSince + FLIGHT_UPDATE_WAKE_MS - t);
     recordNextFlightWake(store, found.session.repoId, nextWakeAt(state, t));
     // FLIGHT's writes are stopped until the operator lifts the breaker: a wake could only idle
     if (state.breaker.tripped) {
@@ -795,6 +809,7 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
         markIdleSeatsShown(store, state, t);
         markRetrospectiveShown(store, state);
         markAuditShown(store, state);
+        markUpdateShown(store, state);
         markPointersShown(store, config, state, t);
         const woke = causes.length > 0 ? causes : [FLIGHT_WAKE_REMINDER];
         lastFacts = modeFacts(deliveredFacts(state));
