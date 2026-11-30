@@ -581,8 +581,8 @@ export function createSessions(deps: SessionsDeps): SessionsService {
         ]),
       ]);
       const seats = deps.seatIds();
-      let agents = initialAgents;
-      let rows = await withAnswers(
+      const agents = initialAgents;
+      const rows = await withAnswers(
         await inTurns(workspaces, READS_AT_ONCE, (ws) =>
           rowOf(ws, agentOf(agents, ws.id), inbox, seats, late),
         ),

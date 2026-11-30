@@ -208,12 +208,7 @@ describe("cmux agent sessions", () => {
           },
         }),
       );
-      const fake = fakeCmux(
-        dir,
-        { sessions: [] },
-        undefined,
-        { hookSessionsFile: hookSessions },
-      );
+      const fake = fakeCmux(dir, { sessions: [] }, undefined, { hookSessionsFile: hookSessions });
 
       await expect(fake.cmux.agents()).resolves.toEqual([
         {
@@ -291,7 +286,6 @@ describe("cmux agent sessions", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
-
 });
 
 describe("workspace groups", () => {

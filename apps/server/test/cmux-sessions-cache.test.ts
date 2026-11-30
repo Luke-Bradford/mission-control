@@ -138,7 +138,6 @@ describe("the hub's shared cmux sessions reading", () => {
     expect(await again).toEqual([]);
     expect(cmux.calls).toBe(2);
   });
-
 });
 
 describe("cmux session events", () => {
