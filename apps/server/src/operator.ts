@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /** The operator token's file in the hub's data dir, which every seat's sandbox denies reads of. */
@@ -26,6 +26,23 @@ export function writeControllerToken(dataDir: string, token: string): string {
   writeFileSync(path, `${token}\n`, { mode: 0o600 });
   chmodSync(path, 0o600);
   return path;
+}
+
+/** The controller keeps this credential across hub restarts, unlike the HUD's per-boot token. */
+export function controllerTokenForBoot(dataDir: string): string {
+  try {
+    const path = join(dataDir, CONTROLLER_TOKEN_FILE);
+    const token = readFileSync(path, "utf8").trim();
+    if (/^[A-Za-z0-9_-]{43}$/.test(token)) {
+      chmodSync(path, 0o600);
+      return token;
+    }
+  } catch {
+    // The first hub start has no controller credential yet.
+  }
+  const token = newOperatorToken();
+  writeControllerToken(dataDir, token);
+  return token;
 }
 
 export function operatorTokenMatches(expected: string, given: unknown): boolean {

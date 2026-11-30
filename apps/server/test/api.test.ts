@@ -116,7 +116,7 @@ import { FLIGHT_OPERATOR_ACTOR_HEADER, operatorCall } from "../src/flight/operat
 import { recordSeatCall } from "../src/flight/signals.ts";
 import { TestLock } from "../src/guard/lock.ts";
 import * as views from "../src/hud/views.ts";
-import { BOOTSTRAP_REFUSED } from "../src/operator.ts";
+import { BOOTSTRAP_REFUSED, controllerTokenForBoot } from "../src/operator.ts";
 import { PREVIEW_ACTIVITY_HEADER, PreviewManager } from "../src/preview/previews.ts";
 import { qaNativeIdentity } from "../src/qa/history-key.ts";
 import * as files from "../src/repo/files.ts";
@@ -10075,6 +10075,37 @@ describe("operator token", () => {
     );
 
     expect(response.statusCode, response.body).toBe(200);
+  });
+
+  it("keeps the controller token through a restart before its first seat message", async () => {
+    const beforeRestart = controllerTokenForBoot(dir);
+    const afterRestart = controllerTokenForBoot(dir);
+    expect(afterRestart).toBe(beforeRestart);
+    const restarted = buildApp({
+      config,
+      store,
+      bus,
+      now: () => clock,
+      configPath,
+      crewReloader: stubReloader(),
+      supervisor: stubSupervisor(),
+      updater: stubUpdater(),
+      operatorToken: "tok-after-restart",
+      controllerToken: afterRestart,
+      consumeBootstrapCapability: () => true,
+    });
+    await restarted.ready();
+    try {
+      const response = await restarted.inject({
+        method: "POST",
+        url: "/api/seats/guido-1/message",
+        headers: { ...json, [CONTROLLER_HEADER]: beforeRestart },
+        payload: { text: "Check the restart." },
+      });
+      expect(response.statusCode, response.body).toBe(200);
+    } finally {
+      await restarted.close();
+    }
   });
 
   it("refuses a seat message with an invalid controller token", async () => {

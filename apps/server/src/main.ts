@@ -133,7 +133,7 @@ import {
 import {
   newOperatorToken,
   operatorTokenMatches,
-  writeControllerToken,
+  controllerTokenForBoot,
   writeOperatorToken,
 } from "./operator.ts";
 import { peerIsSeat } from "./peer-process.ts";
@@ -279,8 +279,7 @@ export async function main(): Promise<void> {
   const operatorToken = newOperatorToken(); // per boot; FLIGHT alone also receives it in memory
   let bootstrapCapability: string | undefined = newOperatorToken();
   writeOperatorToken(dirname(dbPath), operatorToken);
-  const controllerToken = newOperatorToken(); // the controller's own key, per boot
-  writeControllerToken(dirname(dbPath), controllerToken);
+  const controllerToken = controllerTokenForBoot(dirname(dbPath));
   const hubStartedAt = Date.now();
   markHubStarted(hubStartedAt);
   const store = new Store(dbPath);

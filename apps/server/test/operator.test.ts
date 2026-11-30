@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { CREW_MODES, crewSandboxSettings } from "@mc/core";
 import { describe, expect, it } from "vitest";
 import {
+  controllerTokenForBoot,
+  CONTROLLER_TOKEN_FILE,
   newOperatorToken,
   OPERATOR_TOKEN_FILE,
   operatorTokenMatches,
@@ -11,6 +13,16 @@ import {
 } from "../src/operator.ts";
 
 describe("operator token", () => {
+  it("keeps the controller token across hub boots", () => {
+    const dataDir = realpathSync(mkdtempSync(join(tmpdir(), "mc-controller-")));
+    const first = controllerTokenForBoot(dataDir);
+    const second = controllerTokenForBoot(dataDir);
+
+    expect(second).toBe(first);
+    expect(readFileSync(join(dataDir, CONTROLLER_TOKEN_FILE), "utf8").trim()).toBe(first);
+    expect(statSync(join(dataDir, CONTROLLER_TOKEN_FILE)).mode & 0o777).toBe(0o600);
+  });
+
   it("writes the token where every seat's sandbox denies reads", () => {
     const dataDir = realpathSync(mkdtempSync(join(tmpdir(), "mc-op-")));
     const path = writeOperatorToken(dataDir, "tok-1");
