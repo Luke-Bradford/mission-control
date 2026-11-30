@@ -635,7 +635,7 @@ export function createEngine(deps: EngineDeps): Engine {
     const ticket = run.ticket === null ? null : parseTicket(run.ticket);
     const ticketSize =
       ticket?.repoId === run.repoId
-        ? store.board(run.repoId).find((card) => card.issueNumber === ticket.number)?.size
+        ? store.boardItem(run.repoId, ticket.number)?.size
         : undefined;
     const claudeWaitSince =
       sha === undefined
