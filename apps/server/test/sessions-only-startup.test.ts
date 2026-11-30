@@ -61,7 +61,11 @@ vi.mock("../src/runtime/cmux.ts", async (original) => {
           ? [process.execPath, FAKE_CMUX, "--state", seen.cmuxState]
           : command,
         log,
-        { activate: ["/usr/bin/true"], ...options },
+        {
+          activate: ["/usr/bin/true"],
+          hookSessionsFile: join(dir, "claude-hook-sessions.json"),
+          ...options,
+        },
       ),
   };
 });

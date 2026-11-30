@@ -445,7 +445,11 @@ function make(
             ? {}
             : { messageTypedWaitMs: over.messageTypedWaitMs }),
           // never the real cmux app: a stand-in that starts nothing, and a short wait for it
-          cmuxOptions: { open: ["/usr/bin/true"], startWaitMs: 300 },
+          cmuxOptions: {
+            hookSessionsFile: join(dir, "claude-hook-sessions.json"),
+            open: ["/usr/bin/true"],
+            startWaitMs: 300,
+          },
         }),
     codexCommand: over.codexCommand,
     codexAuthPath,
