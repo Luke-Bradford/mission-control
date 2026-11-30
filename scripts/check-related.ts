@@ -1,5 +1,5 @@
 /** Resolve the comparison before Vitest: passWithNoTests must not hide an unreadable git base. */
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   closeSync,
   createReadStream,
@@ -45,6 +45,39 @@ function stopProcessGroup(pid: number | undefined): void {
   try {
     process.kill(group, "SIGKILL");
   } catch {}
+}
+
+type RelatedResult = {
+  error?: Error;
+  pid: number | undefined;
+  signal: NodeJS.Signals | null;
+  status: number | null;
+  timedOut: boolean;
+};
+
+function runRelated(
+  cwd: string,
+  args: string[],
+  fd: number,
+  timeoutMs: number,
+): Promise<RelatedResult> {
+  return new Promise((resolve) => {
+    const child = spawn("pnpm", args, { cwd, detached: true, stdio: ["inherit", fd, fd] });
+    let settled = false;
+    let timedOut = false;
+    const finish = (result: Omit<RelatedResult, "timedOut">) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      resolve({ ...result, timedOut });
+    };
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      stopProcessGroup(child.pid);
+    }, timeoutMs);
+    child.once("error", (error) => finish({ error, pid: child.pid, signal: null, status: null }));
+    child.once("close", (status, signal) => finish({ pid: child.pid, signal, status }));
+  });
 }
 
 /** Keep a whole-suite related run inside the changed workspace projects. */
@@ -104,14 +137,7 @@ export async function checkRelated(
   args.push(...relatedProjects(cwd, base).map((project) => `--project=${project}`));
   const fd = openSync(join(dir, "output"), "w+", 0o600);
   try {
-    const result = spawnSync("pnpm", args, {
-      cwd,
-      detached: true,
-      stdio: ["inherit", fd, fd],
-      timeout: timeoutMs,
-    });
-    const timedOut = (result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
-    if (timedOut) stopProcessGroup(result.pid);
+    const result = await runRelated(cwd, args, fd, timeoutMs);
     const output = result.status === 0 ? "" : readFileSync(join(dir, "output"), "utf8");
     const totals = readVitestReportTotals(report);
     const verdict = totals ? vitestVerdict(result.status ?? 1, totals, output) : 1;
@@ -130,7 +156,7 @@ export async function checkRelated(
     }
     await pipeline(createReadStream(join(dir, "output")), process.stdout, { end: false });
     if (result.error) console.error(`Affected tests could not start: ${result.error.message}`);
-    if (timedOut) console.error("Affected tests exceeded the time limit.");
+    if (result.timedOut) console.error("Affected tests exceeded the time limit.");
     if (result.signal) console.error(`Affected tests ended on signal ${result.signal}.`);
     if (!totals) console.error("Affected tests wrote no JSON report, so their result is unknown.");
     return result.status || 1;
