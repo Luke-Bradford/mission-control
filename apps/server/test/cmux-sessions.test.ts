@@ -298,6 +298,14 @@ describe("sessions view", () => {
     });
   });
 
+  it("reads each workspace's statuses at most once a minute", async () => {
+    const { fake, sessions } = setup(threeSessions());
+    await sessions.view();
+    nowMs += 3000;
+    await sessions.view();
+    expect(fake.log().filter((entry) => commandOf(entry) === "list-status")).toHaveLength(3);
+  });
+
   it("an app status shows its address and whether it answers", async () => {
     const statuses = {
       [PRICING]: { app: "http://localhost:5173", task: "migrating prices" },

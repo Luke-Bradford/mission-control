@@ -243,15 +243,14 @@ describe("cmux sidebar", () => {
   it("serializes overlapping ticks", async () => {
     let release!: () => void;
     const cmux = {
-      statuses: vi.fn(
-        () =>
-          new Promise<Record<string, string>>((resolve) => {
-            release = () => resolve({});
-          }),
-      ),
       setStatus: vi.fn(async () => {}),
       clearStatus: vi.fn(async () => {}),
-      linkPr: vi.fn(async () => {}),
+      linkPr: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            release = resolve;
+          }),
+      ),
       clearPr: vi.fn(async () => {}),
       notify: vi.fn(async () => {}),
     };
@@ -262,16 +261,16 @@ describe("cmux sidebar", () => {
     });
     const one = sidebar.tick();
     const two = sidebar.tick();
-    await vi.waitFor(() => expect(cmux.statuses).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(cmux.linkPr).toHaveBeenCalledTimes(1));
     release();
     await Promise.all([one, two]);
     expect(cmux.linkPr).toHaveBeenCalledTimes(1);
     expect(cmux.setStatus).toHaveBeenCalledTimes(1);
   });
 
-  it("clears remembered mc keys, but not foreign keys", async () => {
+  it("clears a sidebar key that this hub wrote", async () => {
+    const current = [row()];
     const cmux = {
-      statuses: vi.fn(async () => ({ "mc-ci": "CI running", build: "running" })),
       setStatus: vi.fn(async () => {}),
       clearStatus: vi.fn(async () => {}),
       linkPr: vi.fn(async () => {}),
@@ -280,14 +279,15 @@ describe("cmux sidebar", () => {
     };
     const sidebar = createSessionSidebar({
       sessions: {
-        view: async () => ({ ok: true as const, at: 0, sessions: [row({ pr: null })], repos: [] }),
+        view: async () => ({ ok: true as const, at: 0, sessions: current, repos: [] }),
       },
       cmux,
       store: { getSetting: () => null },
     });
     await sidebar.tick();
+    current[0] = row({ pr: null });
+    await sidebar.tick();
     expect(cmux.clearStatus).toHaveBeenCalledWith("workspace", "mc-ci");
-    expect(cmux.clearStatus).not.toHaveBeenCalledWith("workspace", "build");
   });
 
   it("does not write or notify from a preview hub", async () => {

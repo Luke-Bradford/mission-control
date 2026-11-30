@@ -5,7 +5,6 @@ import {
   type SessionCheckResult,
   type SessionNoticeKind,
   SIDEBAR_CI_TEXT,
-  SIDEBAR_KEY_PREFIX,
   SIDEBAR_KEYS,
   SIDEBAR_REVIEW_TEXT,
 } from "@mc/core";
@@ -19,7 +18,7 @@ export const cmuxWritesOn = (store: Pick<Store, "getSetting">) =>
 
 type Deps = {
   sessions: Pick<SessionsService, "view">;
-  cmux: Pick<Cmux, "statuses" | "setStatus" | "clearStatus" | "linkPr" | "clearPr" | "notify">;
+  cmux: Pick<Cmux, "setStatus" | "clearStatus" | "linkPr" | "clearPr" | "notify">;
   store: Pick<Store, "getSetting">;
   /** Preview hubs read sessions but must never write to the operator's cmux. */
   writes?: boolean;
@@ -85,13 +84,6 @@ export function createSessionSidebar(deps: Deps) {
     for (const id of prFailures.keys()) if (!live.has(id)) prFailures.delete(id);
     for (const row of view.sessions) {
       try {
-        if (!values.has(row.id)) {
-          const existing = await deps.cmux.statuses(row.id);
-          values.set(
-            row.id,
-            new Map(Object.entries(existing).filter(([key]) => key.startsWith(SIDEBAR_KEY_PREFIX))),
-          );
-        }
         const previousState = states.get(row.id);
         const previousAnswer = appAnswers.get(row.id);
         const app = row.app;

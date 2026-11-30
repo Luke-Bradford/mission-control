@@ -157,7 +157,8 @@ model provider; the hub sends nothing else off this Mac.
 ## The cmux sidebar
 
 The hub follows `cmux events` as well as its three-second read, so workspace opens and closes
-refresh Sessions without waiting for the next poll. It reads a workspace branch directly from
+refresh Sessions without waiting for the next poll. It reads each workspace's sidebar statuses at
+most once a minute. It reads a workspace branch directly from
 `.git/HEAD`, then shows an open pull request, CI and review state when it can identify one.
 
 The Sessions switch `Write to cmux` controls all hub-owned sidebar fields and notifications. When

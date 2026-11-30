@@ -43,6 +43,8 @@ import type { createBranchPrs } from "./pr.ts";
 export const CMUX_NOT_RUNNING_TEXT = "cmux is not running.";
 /** One read is shared by every reader for this long. */
 const VIEW_CACHE_MS = 2000;
+/** A workspace's sidebar statuses are expensive for cmux to list. */
+const STATUS_CACHE_MS = 60_000;
 /** Workspaces read at once (status, screen, transcript). */
 const READS_AT_ONCE = 4;
 /** An app's answer is kept this long. */
@@ -324,6 +326,7 @@ export function createSessions(deps: SessionsDeps): SessionsService {
   let appsTurn: Promise<void> = Promise.resolve();
   let appsAt = Number.NEGATIVE_INFINITY;
   const probes = new Map<string, { at: number; answers: Promise<boolean> }>();
+  const statuses = new Map<string, { at: number; result: Promise<Record<string, string>> }>();
   let cached: { at: number; view: Promise<CmuxSessionsView> } | null = null;
   let lastRows = new Map<string, CmuxSessionRow>();
   let lastRepos: Extract<CmuxSessionsView, { ok: true }>["repos"] = [];
@@ -356,6 +359,17 @@ export function createSessions(deps: SessionsDeps): SessionsService {
     const call = probe(url).catch(() => false);
     probes.set(url, { at: now(), answers: call });
     return call;
+  }
+
+  function statusesOf(id: string): Promise<Record<string, string>> {
+    const previous = statuses.get(id);
+    if (previous !== undefined && now() - previous.at < STATUS_CACHE_MS) return previous.result;
+    const result = cmux.statuses(id);
+    statuses.set(id, { at: now(), result });
+    void result.catch(() => {
+      if (statuses.get(id)?.result === result) statuses.delete(id);
+    });
+    return result;
   }
 
   async function sinceOf(id: string, state: CmuxSessionState, agent: CmuxAgent | null) {
@@ -425,7 +439,7 @@ export function createSessions(deps: SessionsDeps): SessionsService {
     const [since, checkout, statuses] = await Promise.all([
       sinceOf(ws.id, state, agent),
       folder === null ? null : checkoutOf(folder),
-      byDeadline(cmux.statuses(ws.id), {} as Record<string, string>),
+      byDeadline(statusesOf(ws.id), {} as Record<string, string>),
     ]);
     let lastLine: string | null = null;
     if (agent !== null && transcriptOk(agent.transcriptPath))
@@ -659,6 +673,7 @@ export function createSessions(deps: SessionsDeps): SessionsService {
       const ids = new Set(rows.map((row) => row.id));
       for (const id of seen.keys()) if (!ids.has(id)) seen.delete(id);
       for (const id of lastRows.keys()) if (!ids.has(id)) lastRows.delete(id);
+      for (const id of statuses.keys()) if (!ids.has(id)) statuses.delete(id);
       const view = { ok: true as const, at, sessions: sortSessions(rows), repos: lastRepos };
       cached = { at, view: Promise.resolve(view) };
     } catch {
