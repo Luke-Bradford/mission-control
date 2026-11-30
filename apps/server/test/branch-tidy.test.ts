@@ -69,10 +69,35 @@ const pr = (number: number, branch: string, state: PullRequestView["state"]): Pu
   mergeable: null,
 });
 
-/** GitHub as the tidy sees it: branches with ages in hours, branches with an open PR, and the DELETEs it gets. */
-function fakeGh(branches: Record<string, number>, openHeads: string[], openBases: string[] = []) {
+/** A closed PR as `gh pr list --state=closed` gives it: its head, hours since it closed, and its state. */
+interface ClosedPr {
+  head: string;
+  hours: number;
+  state?: "CLOSED" | "MERGED";
+}
+
+/**
+ * GitHub as the tidy sees it: branches with ages in hours, branches with an open PR, the closed PRs
+ * of each branch, the DELETEs it gets and the conditional deletes (`branch@beforeOid`) it gets.
+ */
+function fakeGh(
+  branches: Record<string, number>,
+  openHeads: string[],
+  openBases: string[] = [],
+  closedPrs: Record<string, ClosedPr[]> = {},
+) {
   const deleted: string[] = [];
+  const leased: string[] = [];
   const gh: GhRunner = async (args) => {
+    if (args[0] === "api" && args[1] === "graphql" && args.some((a) => a.includes("updateRefs"))) {
+      const val = (k: string) => args.find((a) => a.startsWith(`${k}=`))?.slice(k.length + 1);
+      const name = (val("name") ?? "").replace(/^refs\/heads\//, "");
+      const before = val("before") ?? "";
+      if (val("repo") !== "R_mc" || before !== `sha-${name}`)
+        return { code: 1, stdout: "", stderr: "GraphQL: ref has moved" };
+      leased.push(`${name}@${before}`);
+      return { code: 0, stdout: '{"data":{"updateRefs":{}}}', stderr: "" };
+    }
     if (args[0] === "api" && args[1] === "graphql") {
       const nodes = Object.entries(branches).map(([name, hours]) => ({
         name,
@@ -80,11 +105,22 @@ function fakeGh(branches: Record<string, number>, openHeads: string[], openBases
       }));
       const data = {
         repository: {
+          id: "R_mc",
           defaultBranchRef: { name: "main" },
           refs: { nodes, pageInfo: { hasNextPage: false, endCursor: null } },
         },
       };
       return { code: 0, stdout: JSON.stringify({ data }), stderr: "" };
+    }
+    if (args[0] === "pr" && args[1] === "list" && args.includes("--state=closed")) {
+      const head = args.find((a) => a.startsWith("--head="))?.slice("--head=".length) ?? "";
+      const out = (closedPrs[head] ?? []).map((c) => ({
+        headRefName: head,
+        headRefOid: c.head,
+        state: c.state ?? "CLOSED",
+        closedAt: new Date(NOW - c.hours * HOUR).toISOString(),
+      }));
+      return { code: 0, stdout: JSON.stringify(out), stderr: "" };
     }
     if (args[0] === "pr" && args[1] === "list") {
       const open = openHeads.map((h, i) => ({
@@ -99,7 +135,7 @@ function fakeGh(branches: Record<string, number>, openHeads: string[], openBases
     }
     return { code: 1, stdout: "", stderr: "unexpected" };
   };
-  return { gh, deleted };
+  return { gh, deleted, leased };
 }
 
 const tidyWith = (gh: GhRunner, keep: string[] = []) =>
@@ -132,62 +168,73 @@ it("the sweep deletes a crew branch whose PR closed unmerged a day ago, and leav
     "chore/3-closed-recently",
     "docs/4-pushed-after-close",
     "mc/5-not-crew-named",
+    "feature/6-merged",
   ])
     store.upsertRun(run(`r-${b}`, b, ended));
-  const closed = (n: number, branch: string, over: Partial<PullRequestView> = {}) => ({
-    ...pr(n, branch, "closed"),
-    headSha: `sha-${branch}`,
-    updatedAt: NOW - 25 * HOUR,
-    ...over,
-  });
-  store.upsertPullRequests(
-    "mc",
-    [
-      closed(1, "feature/1-closed"),
-      closed(3, "chore/3-closed-recently", { updatedAt: NOW - 2 * HOUR }),
-      closed(4, "docs/4-pushed-after-close", { headSha: "older" }),
-      closed(5, "mc/5-not-crew-named"),
-    ],
-    NOW,
-  );
-  const { gh, deleted } = fakeGh(
+  // GitHub's own record of the closed PRs: nothing in the store, as after the 30-day PR cache drops them
+  const { gh, deleted, leased } = fakeGh(
     {
       "feature/1-closed": 48,
       "fix/2-no-pr": 48,
       "chore/3-closed-recently": 48,
       "docs/4-pushed-after-close": 48,
       "mc/5-not-crew-named": 48,
+      "feature/6-merged": 48,
     },
     [],
+    [],
+    {
+      "feature/1-closed": [{ head: "sha-feature/1-closed", hours: 31 * 24 }],
+      "chore/3-closed-recently": [{ head: "sha-chore/3-closed-recently", hours: 2 }],
+      "docs/4-pushed-after-close": [{ head: "older", hours: 31 * 24 }],
+      "mc/5-not-crew-named": [{ head: "sha-mc/5-not-crew-named", hours: 31 * 24 }],
+      "feature/6-merged": [{ head: "sha-feature/6-merged", hours: 31 * 24, state: "MERGED" }],
+    },
   );
+  expect(store.pullRequests("mc")).toEqual([]);
   expect(await tidyWith(gh).sweep()).toEqual(["mc:feature/1-closed"]);
-  expect(deleted).toEqual([ref("feature/1-closed")]);
+  // a closed PR's branch goes only while it is still at the PR's head: a push since keeps it
+  expect(leased).toEqual(["feature/1-closed@sha-feature/1-closed"]);
+  expect(deleted).toEqual([]);
   expect(store.hubEvents(0).map((e) => e.text)).toEqual([
     "Deleted branch feature/1-closed in o/mc: its PR closed unmerged over 24 hours ago, no open PR, no live run",
   ]);
 });
 
-it("a closed PR's crew branch is kept while it is kept, open or live", async () => {
-  for (const b of ["feature/1-kept", "feature/2-open", "feature/3-live"]) {
+it("keeps a closed PR's branch when it moves between the read and the delete", async () => {
+  store.upsertRun(run("r", "feature/1-closed", { endedAt: NOW - 40 * HOUR, status: "ok" }));
+  const { gh } = fakeGh({ "feature/1-closed": 48 }, [], [], {
+    "feature/1-closed": [{ head: "sha-feature/1-closed", hours: 30 }],
+  });
+  // GitHub refuses the conditional delete: the branch has a newer commit than the listing showed
+  const moved: GhRunner = async (args, o) =>
+    args.some((a) => a.includes("updateRefs"))
+      ? { code: 1, stdout: "", stderr: "GraphQL: ref has moved" }
+      : gh(args, o);
+  expect(await tidyWith(moved).sweep()).toEqual([]);
+  expect(store.hubEvents(0)).toEqual([]);
+});
+
+it("a closed PR's crew branch is kept while it is kept, open or live, and when GitHub cannot list its PRs", async () => {
+  for (const b of ["feature/1-kept", "feature/2-open", "feature/3-live", "feature/4-unread"]) {
     store.upsertRun(
       run(`r-${b}`, b, b === "feature/3-live" ? {} : { endedAt: NOW - 40 * HOUR, status: "ok" }),
     );
   }
-  store.upsertPullRequests(
-    "mc",
-    ["feature/1-kept", "feature/2-open", "feature/3-live"].map((b, i) => ({
-      ...pr(i + 1, b, "closed"),
-      headSha: `sha-${b}`,
-      updatedAt: NOW - 25 * HOUR,
-    })),
-    NOW,
-  );
-  const { gh, deleted } = fakeGh(
-    { "feature/1-kept": 48, "feature/2-open": 48, "feature/3-live": 48 },
+  const branches = ["feature/1-kept", "feature/2-open", "feature/3-live", "feature/4-unread"];
+  const { gh, deleted, leased } = fakeGh(
+    Object.fromEntries(branches.map((b) => [b, 48])),
     ["feature/2-open"],
+    [],
+    Object.fromEntries(branches.map((b) => [b, [{ head: `sha-${b}`, hours: 31 * 24 }]])),
   );
-  expect(await tidyWith(gh, ["feature/1-*"]).sweep()).toEqual([]);
+  const unread: GhRunner = async (args, o) =>
+    args.includes("--head=feature/4-unread")
+      ? { code: 1, stdout: "", stderr: "HTTP 502" }
+      : gh(args, o);
+  expect(await tidyWith(unread, ["feature/1-*"]).sweep()).toEqual([]);
   expect(deleted).toEqual([]);
+  expect(leased).toEqual([]);
 });
 
 it("the sweep deletes its own ended, merged branches older than 24 hours and keeps open-PR, live-run, young, kept and stacked-on branches", async () => {

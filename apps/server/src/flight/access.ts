@@ -20,7 +20,7 @@ import type { GhResult } from "../mcp/gh.ts";
 import type { McToolContext, McToolResult } from "../mcp/server.ts";
 import { readKnown } from "../mcp/tools.ts";
 import { ownsBranch } from "../queue/ownership.ts";
-import { CREW_BRANCH, isKept, SAFE_BRANCH } from "../repo/branch-tidy.ts";
+import { CREW_BRANCH, deleteBranchAt, isKept, SAFE_BRANCH } from "../repo/branch-tidy.ts";
 import { crewDir } from "../store/crew-paths.ts";
 import type { PowerHelpers } from "./powers.ts";
 import { cut } from "./tools.ts";
@@ -132,9 +132,13 @@ export function createAccessTools(h: PowerHelpers) {
       const refused = (r: { stderr: string }): McToolResult =>
         fail(`GitHub refused: ${cut(r.stderr.trim().split("\n")[0] ?? "", 200)}`);
 
-      /** Deletes `branch` on origin, or says why not: plain name, not kept, no live run, no open PR. */
+      /**
+       * Deletes `branch` on origin, or says why not: plain name, not kept, no live run, no open PR.
+       * With `at`, only while the branch still points at `at.sha` (`repoId` is the repo's node id).
+       */
       const deleteBranch = async (
         branch: string,
+        at?: { repoId: string; sha: string },
       ): Promise<{ refusal: string } | { r: GhResult }> => {
         if (
           !SAFE_BRANCH.test(branch) ||
@@ -164,6 +168,24 @@ export function createAccessTools(h: PowerHelpers) {
         if (open.code !== 0 || !Array.isArray(openPrs))
           return { refusal: "could not check for an open PR on that branch" };
         if (openPrs.length > 0) return { refusal: `${branch} has an open PR` };
+        if (at !== undefined) {
+          const gone = await deleteBranchAt(
+            deps.gh,
+            crewDir(deps.dbPath),
+            at.repoId,
+            branch,
+            at.sha,
+          );
+          return {
+            r: gone
+              ? { code: 0, stdout: "", stderr: "" }
+              : {
+                  code: 1,
+                  stdout: "",
+                  stderr: `it is no longer at the closed PR's head ${at.sha}`,
+                },
+          };
+        }
         const path = `repos/${repo.github}/git/refs/heads/${branch.split("/").map(encodeURIComponent).join("/")}`;
         return { r: await run(["api", "--method", "DELETE", path]) };
       };
@@ -175,9 +197,15 @@ export function createAccessTools(h: PowerHelpers) {
           "view",
           String(n),
           `--repo=${repo.github}`,
-          "--json=headRefName,state,isCrossRepository",
+          "--json=headRefName,headRefOid,headRepository,state,isCrossRepository",
         ]);
-        type View = { headRefName?: unknown; state?: unknown; isCrossRepository?: unknown };
+        type View = {
+          headRefName?: unknown;
+          headRefOid?: unknown;
+          headRepository?: { id?: unknown } | null;
+          state?: unknown;
+          isCrossRepository?: unknown;
+        };
         let pr: View | null;
         try {
           pr = view.code === 0 ? parseJson<View | null>(view.stdout, null, rethrowJson) : null;
@@ -185,11 +213,20 @@ export function createAccessTools(h: PowerHelpers) {
           pr = null;
         }
         const branch = pr?.headRefName;
-        if (typeof branch !== "string" || pr?.state !== "CLOSED" || pr.isCrossRepository !== false)
+        const sha = pr?.headRefOid;
+        const repoId = pr?.headRepository?.id;
+        if (
+          typeof branch !== "string" ||
+          typeof sha !== "string" ||
+          typeof repoId !== "string" ||
+          pr?.state !== "CLOSED" ||
+          pr.isCrossRepository !== false
+        )
           return "";
         // only a crew branch this hub's own run made: an operator's or another hub's stays
         if (!CREW_BRANCH.test(branch) || !ownsBranch(store, repo.id, branch)) return "";
-        const out = await deleteBranch(branch);
+        // a commit pushed after the PR's head was never part of it: the branch then stays
+        const out = await deleteBranch(branch, { repoId, sha });
         if ("refusal" in out) return ` Kept its branch: ${out.refusal}.`;
         if (out.r.code !== 0)
           return ` Could not delete its branch ${branch}: ${cut(out.r.stderr.trim().split("\n")[0] ?? "", 200)}.`;

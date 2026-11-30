@@ -1,8 +1,8 @@
 /**
  * Branch tidying. GitHub's delete-on-merge removes a branch only when its PR merges, so the hub
  * removes the rest: a branch with no open PR, no live run, no commit for a day and a tip a merged PR
- * carried as its head, or a crew-named branch whose PR closed unmerged over a day ago at that tip
- * (`sweep`). It also drops the local branches of the seat clones that are merged, whose remote is
+ * carried as its head, or a crew-named branch whose PR closed unmerged over a day ago at that tip,
+ * by GitHub's own list of the branch's closed PRs, not the 30-day PR cache (`sweep`). It also drops the local branches of the seat clones that are merged, whose remote is
  * gone, or that a closed crew PR carried once origin's copy is gone (`pruneLocal`). Each closed
  * PR's commits stay restorable from its PR page.
  *
@@ -10,8 +10,10 @@
  * adopted a branch already on origin, whose tip must still be merged): a second hub on the same repo
  * has runs this store cannot see, so a branch with no run here is not proven unused.
  *
- * The one GitHub write is `DELETE /git/refs/heads/<branch>`. A branch is deleted only after
- * reads that all succeeded: a failed read skips the repo, never guesses.
+ * The GitHub writes are `DELETE /git/refs/heads/<branch>` for a merged tip and, for a closed PR's
+ * branch, `updateRefs` with the PR's head as `beforeOid`, so a branch pushed to since is kept
+ * (`deleteBranchAt`). A branch is deleted only after reads that all succeeded: a failed read skips
+ * the repo or the branch, never guesses.
  */
 import { realpath } from "node:fs/promises";
 import { join } from "node:path";
@@ -79,6 +81,7 @@ export interface BranchTidy {
 
 const REFS_QUERY = `query($owner: String!, $name: String!, $after: String) {
   repository(owner: $owner, name: $name) {
+    id
     defaultBranchRef { name }
     refs(refPrefix: "refs/heads/", first: 100, after: $after) {
       nodes { name target { ... on Commit { oid committedDate } } }
@@ -86,6 +89,50 @@ const REFS_QUERY = `query($owner: String!, $name: String!, $after: String) {
     }
   }
 }`;
+
+const DELETE_AT_MUTATION = `mutation($repo: ID!, $name: GitRefname!, $before: GitObjectID!) {
+  updateRefs(input: { repositoryId: $repo, refUpdates: [
+    { name: $name, beforeOid: $before, afterOid: "${"0".repeat(40)}", force: true }
+  ] }) { clientMutationId }
+}`;
+
+/**
+ * Deletes `branch` only while it still points at `sha`: one `updateRefs` with `beforeOid`, so a
+ * commit pushed since keeps the branch. `repoId` is the repository's GraphQL node id. False when
+ * GitHub refused or the name is not plain.
+ */
+export async function deleteBranchAt(
+  gh: GhRunner,
+  cwd: string,
+  repoId: string,
+  branch: string,
+  sha: string,
+): Promise<boolean> {
+  if (!SAFE_BRANCH.test(branch)) return false;
+  const r = await gh(
+    [
+      "api",
+      "graphql",
+      "-f",
+      `query=${DELETE_AT_MUTATION}`,
+      "-f",
+      `repo=${repoId}`,
+      "-f",
+      `name=refs/heads/${branch}`,
+      "-f",
+      `before=${sha}`,
+    ],
+    { cwd },
+  );
+  return r.code === 0;
+}
+
+/** Whether to delete a branch, and the tip a conditional delete must still find. */
+interface Wanted {
+  reason: string;
+  /** Delete only while the branch is still at this sha; absent for a plain delete. */
+  at?: string;
+}
 
 export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
   const now = deps.now ?? Date.now;
@@ -95,10 +142,11 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
   /** The repo's remote branches and its default branch, or null when any page could not be read. */
   async function remoteBranches(
     repo: string,
-  ): Promise<{ defaultBranch: string; branches: RemoteBranch[] } | null> {
+  ): Promise<{ id: string; defaultBranch: string; branches: RemoteBranch[] } | null> {
     const [owner = "", name = ""] = repo.split("/");
     const branches: RemoteBranch[] = [];
     let defaultBranch: string | null = null;
+    let id: string | null = null;
     let after: string | null = null;
     for (let page = 0; page < MAX_PAGES; page++) {
       const args = [
@@ -115,6 +163,7 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
       const r = await deps.gh(args, { cwd: cwd() });
       if (r.code !== 0) return null;
       let repository: {
+        id?: unknown;
         defaultBranchRef?: { name?: unknown } | null;
         refs?: {
           nodes?: { name?: unknown; target?: { oid?: unknown; committedDate?: unknown } | null }[];
@@ -136,6 +185,7 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
       if (typeof repository?.defaultBranchRef?.name === "string") {
         defaultBranch = repository.defaultBranchRef.name;
       }
+      if (typeof repository?.id === "string") id = repository.id;
       for (const n of refs.nodes) {
         if (typeof n?.name !== "string") continue;
         const at = Date.parse(String(n.target?.committedDate));
@@ -143,7 +193,7 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
         branches.push({ name: n.name, committedAt: Number.isNaN(at) ? null : at, sha });
       }
       if (refs.pageInfo?.hasNextPage !== true) {
-        return defaultBranch === null ? null : { defaultBranch, branches };
+        return defaultBranch === null || id === null ? null : { id, defaultBranch, branches };
       }
       if (typeof refs.pageInfo.endCursor !== "string") return null;
       after = refs.pageInfo.endCursor;
@@ -181,6 +231,46 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
     }
   }
 
+  /**
+   * When each closed-unmerged PR of `branch` closed, by its head sha, from GitHub itself: the store
+   * drops a closed PR after 30 days, and a branch held longer must still go. Null when gh could not say.
+   */
+  async function closedPrHeads(repo: string, branch: string): Promise<Map<string, number> | null> {
+    const r = await deps.gh(
+      [
+        "pr",
+        "list",
+        `--repo=${repo}`,
+        "--state=closed",
+        `--head=${branch}`,
+        "--limit=100",
+        "--json=headRefName,headRefOid,state,closedAt",
+      ],
+      { cwd: cwd() },
+    );
+    if (r.code !== 0) return null;
+    try {
+      const parsed: unknown = parseJson<unknown>(r.stdout, undefined, rethrowJson);
+      if (!Array.isArray(parsed)) return null;
+      const out = new Map<string, number>();
+      for (const p of parsed as {
+        headRefName?: unknown;
+        headRefOid?: unknown;
+        state?: unknown;
+        closedAt?: unknown;
+      }[]) {
+        // `--state=closed` lists merged PRs too; --head matches the name, so check it anyway
+        if (p?.state !== "CLOSED" || p.headRefName !== branch) continue;
+        const at = Date.parse(String(p.closedAt));
+        if (typeof p.headRefOid !== "string" || Number.isNaN(at)) continue;
+        out.set(p.headRefOid, Math.max(at, out.get(p.headRefOid) ?? at));
+      }
+      return out;
+    } catch {
+      return null;
+    }
+  }
+
   /** Whether the crew has a session in the repo and no observed loop works in it. */
   const crewWorks = (repoId: string): boolean =>
     (deps.config.crew?.sessions ?? []).some((x) => x.repoId === repoId) &&
@@ -205,7 +295,7 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
 
   /** Deletes, in each repo, the branches `wanted` gives a reason for that are not kept, open or live. */
   async function tidy(
-    wanted: (b: RemoteBranch, repoId: string) => string | null,
+    wanted: (b: RemoteBranch, repoId: string, github: string) => Promise<Wanted | null>,
   ): Promise<string[]> {
     const deleted: string[] = [];
     for (const repo of deps.config.repos) {
@@ -229,13 +319,20 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
           ) {
             continue;
           }
-          const reason = wanted(b, repo.id);
-          if (reason === null) continue;
-          if (!(await deleteBranch(repo.github, b.name))) {
+          const want = await wanted(b, repo.id, repo.github);
+          if (want === null) continue;
+          const gone =
+            want.at === undefined
+              ? await deleteBranch(repo.github, b.name)
+              : await deleteBranchAt(deps.gh, cwd(), listed.id, b.name, want.at);
+          if (!gone) {
             log(`${repo.id}: could not delete ${b.name}`);
             continue;
           }
-          deps.store.addHubEvent(`Deleted branch ${b.name} in ${repo.github}: ${reason}`, now());
+          deps.store.addHubEvent(
+            `Deleted branch ${b.name} in ${repo.github}: ${want.reason}`,
+            now(),
+          );
           deleted.push(`${repo.id}:${b.name}`);
         }
       } catch (e) {
@@ -347,17 +444,22 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
         }
         merged.set(repo.id, tips);
       }
-      const closed = new Map(deps.config.repos.map((r) => [r.id, closedTips(r.id)]));
-      return tidy((b, repoId) => {
+      return tidy(async (b, repoId, github) => {
         if (b.committedAt === null || b.committedAt > cutoff || b.sha === null) return null;
-        const tip = `${b.name}@${b.sha}`;
-        if (merged.get(repoId)?.has(tip) === true)
-          return "no open PR, no live run, no commit for 24 hours, its tip merged";
-        // a PR's update time is at or after its close, so this waits at least the full day
-        const closedAt = closed.get(repoId)?.get(tip);
-        if (closedAt !== undefined && closedAt <= cutoff)
-          return "its PR closed unmerged over 24 hours ago, no open PR, no live run";
-        return null;
+        if (merged.get(repoId)?.has(`${b.name}@${b.sha}`) === true)
+          return { reason: "no open PR, no live run, no commit for 24 hours, its tip merged" };
+        if (!CREW_BRANCH.test(b.name)) return null;
+        const closed = await closedPrHeads(github, b.name);
+        if (closed === null) {
+          log(`${repoId}: the closed PRs of ${b.name} could not be read; kept`);
+          return null;
+        }
+        const closedAt = closed.get(b.sha);
+        if (closedAt === undefined || closedAt > cutoff) return null;
+        return {
+          reason: "its PR closed unmerged over 24 hours ago, no open PR, no live run",
+          at: b.sha,
+        };
       });
     },
 

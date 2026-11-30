@@ -11195,16 +11195,28 @@ describe("FLIGHT's full access (#1214)", () => {
     });
 
     describe("closing a crew PR unmerged", () => {
-      /** GitHub with PR 12 closed on `branch`, and the open PRs on that branch. */
-      const github = (branch: string, state = "CLOSED", open = "[]") => {
+      /** GitHub with PR 12 closed on `branch` at head `pr-tip`, the open PRs on it, and its answer to a conditional delete. */
+      const github = (branch: string, state = "CLOSED", open = "[]", leaseCode = 0) => {
         ghImpl = async (a) => {
           if (a[0] === "pr" && a[1] === "view")
             return {
               code: 0,
-              stdout: JSON.stringify({ headRefName: branch, state, isCrossRepository: false }),
+              stdout: JSON.stringify({
+                headRefName: branch,
+                headRefOid: "pr-tip",
+                headRepository: { id: "R_mc" },
+                state,
+                isCrossRepository: false,
+              }),
               stderr: "",
             };
           if (a[0] === "pr" && a[1] === "list") return { code: 0, stdout: open, stderr: "" };
+          if (a.some((x) => x.includes("updateRefs")))
+            return {
+              code: leaseCode,
+              stdout: "",
+              stderr: leaseCode === 0 ? "" : "GraphQL: ref has moved",
+            };
           return { code: 0, stdout: "", stderr: "" };
         };
       };
@@ -11212,17 +11224,33 @@ describe("FLIGHT's full access (#1214)", () => {
         store.upsertRun(
           run(`r-${branch}`, "guido-1", { branch, endedAt: NOW - 1000, status: "ok" }),
         );
-      const deletes = () => ghCalls.filter((a) => a.includes("DELETE"));
+      /** Every ref delete sent, plain or conditional. */
+      const deletes = () =>
+        ghCalls.filter((a) => a.includes("DELETE") || a.some((x) => x.includes("updateRefs")));
 
-      it("deletes its branch", async () => {
+      it("deletes its branch, only while it is still at the PR's head", async () => {
         ownRun("feature/12-x");
         github("feature/12-x");
         const r = await call("gh_write", { action: "close", target: "pr", number: 12 });
         expect(r.isError).toBeUndefined();
-        expect(deletes()).toEqual([
-          ["api", "--method", "DELETE", "repos/o/mc/git/refs/heads/feature/12-x"],
-        ]);
+        expect(deletes()).toHaveLength(1);
+        expect(deletes()[0]).toEqual(
+          expect.arrayContaining(["repo=R_mc", "name=refs/heads/feature/12-x", "before=pr-tip"]),
+        );
         expect(r.text).toContain("Deleted its branch feature/12-x");
+        expect(store.hubEvents(0).map((e) => e.text)).toEqual([
+          "Deleted branch feature/12-x in o/mc: its PR closed unmerged",
+        ]);
+      });
+
+      it("keeps the branch when a commit landed on it after the PR's head", async () => {
+        ownRun("feature/12-x");
+        github("feature/12-x", "CLOSED", "[]", 1);
+        const r = await call("gh_write", { action: "close", target: "pr", number: 12 });
+        expect(r.isError).toBeUndefined();
+        expect(ghCalls.some((a) => a.includes("DELETE"))).toBe(false);
+        expect(r.text).toContain("Could not delete its branch feature/12-x");
+        expect(store.hubEvents(0)).toEqual([]);
       });
 
       it.each([
