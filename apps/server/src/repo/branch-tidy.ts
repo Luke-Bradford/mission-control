@@ -139,10 +139,10 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
   const cwd = () => crewDir(deps.dbPath);
   const log = (line: string) => deps.log?.(`branch tidy: ${line}`);
 
-  /** The repo's remote branches and its default branch, or null when any page could not be read. */
+  /** The repo's node id (null when GitHub gave none), remote branches and default branch; null when a page could not be read. */
   async function remoteBranches(
     repo: string,
-  ): Promise<{ id: string; defaultBranch: string; branches: RemoteBranch[] } | null> {
+  ): Promise<{ id: string | null; defaultBranch: string; branches: RemoteBranch[] } | null> {
     const [owner = "", name = ""] = repo.split("/");
     const branches: RemoteBranch[] = [];
     let defaultBranch: string | null = null;
@@ -193,7 +193,7 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
         branches.push({ name: n.name, committedAt: Number.isNaN(at) ? null : at, sha });
       }
       if (refs.pageInfo?.hasNextPage !== true) {
-        return defaultBranch === null || id === null ? null : { id, defaultBranch, branches };
+        return defaultBranch === null ? null : { id, defaultBranch, branches };
       }
       if (typeof refs.pageInfo.endCursor !== "string") return null;
       after = refs.pageInfo.endCursor;
@@ -324,7 +324,8 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
           const gone =
             want.at === undefined
               ? await deleteBranch(repo.github, b.name)
-              : await deleteBranchAt(deps.gh, cwd(), listed.id, b.name, want.at);
+              : listed.id !== null &&
+                (await deleteBranchAt(deps.gh, cwd(), listed.id, b.name, want.at));
           if (!gone) {
             log(`${repo.id}: could not delete ${b.name}`);
             continue;
