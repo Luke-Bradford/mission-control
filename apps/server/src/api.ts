@@ -480,7 +480,6 @@ import {
   HUB_UNSAFE_NEEDS_PERSON,
   HUB_UPDATE_HELD_KEY,
   NOT_ON_MAIN,
-  type QuietGate,
   raiseUpdatePersonNote,
   UNCOMMITTED_CHANGES,
   UPDATE_FAILED,
@@ -631,8 +630,6 @@ export interface AppDeps {
   consumeBootstrapCapability?: (capability: unknown) => boolean;
   /** The per-boot controller token: the controller's own key, which labels its messages. */
   controllerToken?: string;
-  /** Holds new runs while FLIGHT's Update waits for running turns; without it FLIGHT's Update refuses a busy crew. */
-  updateGate?: QuietGate;
   /** The mc tools only a `flight_powers: superuser` repo's seats may call; default: core's list. */
   superuserTools?: readonly McToolName[];
   gh?: GhRunner;
@@ -6248,28 +6245,21 @@ export function buildApp(deps: AppDeps): FastifyInstance {
               return reply.code(500).send({ error: flightCheckRetry(CHECK_FAILED), logged: false });
             }
           }
-          // a busy crew: hold new runs and wait for the running turns to end (a quiet gap)
-          const busy = () => supervisor?.busy() ?? [];
-          if (deps.updateGate === undefined) {
-            const working = busy().find((b) => b.seatId !== actor.seatId);
-            if (working !== undefined)
-              return reply.code(409).send({
-                error: `${seatCallSign(working.seatId)} is working: run Update once the crew is idle.`,
-                logged: false,
-              });
-          } else {
-            const wait = await deps.updateGate.wait(busy, actor.seatId);
-            if (wait !== null) return reply.code(409).send({ error: wait, logged: false });
-          }
+          // FLIGHT decides when to retry a held Update. Do not make idle build seats wait for it:
+          // a hard-rule change may still need the operator or controller after this first check.
+          const working = (supervisor?.busy() ?? []).find((b) => b.seatId !== actor.seatId);
+          if (working !== undefined)
+            return reply.code(409).send({
+              error: `${seatCallSign(working.seatId)} is working: run Update once the crew is idle.`,
+              logged: false,
+            });
         }
-        let restarting = false;
         try {
           // FLIGHT's run never applies a shortcut: only a person does
           const out = await updater.update(actor === null ? undefined : { refuseUnsafe: true });
           // main is now running (or was already): no Update is waiting any more
           createHeldUpdateNote(store, bus)(null);
           if ("restarting" in out) {
-            restarting = true;
             updater.restart();
           }
           if (!("upToDate" in out))
@@ -6289,9 +6279,6 @@ export function buildApp(deps: AppDeps): FastifyInstance {
             return reply.code(e.status).send({ error: e.message, logged: e.logged });
           reply.log.warn({ err: e instanceof Error ? e.name : typeof e }, "update failed");
           return reply.code(500).send({ error: UPDATE_FAILED, logged: false });
-        } finally {
-          // the hub exits after a restart; otherwise new runs start again
-          if (!restarting) deps.updateGate?.release();
         }
       });
       // Reader: apps/web/src/setup/UpdateLog.tsx (why the last update failed)

@@ -13,8 +13,10 @@ import {
   writeFlightMode,
 } from "../src/flight/mode.ts";
 import { flightState, wakeFacts } from "../src/flight/state.ts";
+import { changedWakeFacts } from "../src/flight/watch.ts";
 import { RunTokens } from "../src/mcp/tokens.ts";
 import { Store } from "../src/store.ts";
+import { FLIGHT_UPDATE_WAKE_MS, HUB_UPDATE_HELD_KEY } from "../src/update.ts";
 
 const T0 = Date.parse("2026-11-25T12:00:00Z");
 const base = (): CcConfig =>
@@ -41,6 +43,36 @@ const withFlight = (): CcConfig => ({
 const op = { [OPERATOR_HEADER]: "op", "content-type": "application/json" };
 
 describe("FLIGHT's mode setting", () => {
+  it("adds one wake fact when a held Update reaches five minutes", () => {
+    const store = new Store(":memory:");
+    try {
+      store.raiseNote({
+        key: HUB_UPDATE_HELD_KEY,
+        kind: "blocked",
+        runId: null,
+        seatId: null,
+        repoId: null,
+        text: "A new version is waiting.",
+        at: T0,
+      });
+      const before = JSON.parse(
+        wakeFacts(
+          flightState({ config: withFlight(), store, busy: [], now: T0 + FLIGHT_UPDATE_WAKE_MS - 1 }),
+        ),
+      );
+      const after = JSON.parse(
+        wakeFacts(flightState({ config: withFlight(), store, busy: [], now: T0 + FLIGHT_UPDATE_WAKE_MS })),
+      );
+      expect(before.update).toBeUndefined();
+      expect(after.update).toEqual(["0 starts held"]);
+      expect(changedWakeFacts(JSON.stringify(before), JSON.stringify(after))).toEqual([
+        "Update waiting, 0 starts held",
+      ]);
+    } finally {
+      store.close();
+    }
+  });
+
   it("the mode is read live from the setting", async () => {
     const store = new Store(":memory:");
     const bus = new ChangeBus();

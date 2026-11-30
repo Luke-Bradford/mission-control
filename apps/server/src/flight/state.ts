@@ -123,6 +123,7 @@ import {
 } from "../telemetry/machine-capacity.ts";
 import { paceStartCheck, paceView } from "../telemetry/pace.ts";
 import { trustedAuthor } from "./collaborators.ts";
+import { FLIGHT_UPDATE_WAKE_MS, HUB_UPDATE_HELD_KEY } from "../update.ts";
 import { controllerDecisions } from "./controller-decisions.ts";
 import {
   flightCostInWindow,
@@ -1781,6 +1782,12 @@ export function wakeFacts(s: FlightState & TeamsDigestState): string {
     .filter((seat) => !delivered.has(idleKey(seat)))
     .map(idleKey);
   const idleAgain = s.wake?.idle?.again ?? null;
+  // A held Update is normally shown with the rest of the attention list. After five minutes it
+  // becomes its own wake fact, so FLIGHT is called back even when the original item was seen.
+  const update = s.items
+    .filter((item) => item.key === `${NOTE_KEY}${HUB_UPDATE_HELD_KEY}`)
+    .filter((item) => item.ageMin * 60_000 >= FLIGHT_UPDATE_WAKE_MS)
+    .map(() => "0 starts held");
   // one fact per head, CI verdict and review result of a PR nobody owns
   const unheld = s.prs
     .filter((p) => p.unheld !== undefined)
@@ -1830,6 +1837,7 @@ export function wakeFacts(s: FlightState & TeamsDigestState): string {
     ...(idle.length === 0 ? {} : { idle }),
     ...(idleAgain === null ? {} : { idleAgain: [idleAgain] }),
     ...(unheld.length === 0 ? {} : { unheld }),
+    ...(update.length === 0 ? {} : { update }),
     // blockers and messages; a PR's own steps are the hub's
     items: (s.wake?.fresh ?? wakeItems(s).map(itemFactId)).slice().sort(),
     breaker: s.breaker.tripped ? [s.breaker.reason ?? "tripped"] : [],

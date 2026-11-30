@@ -21,6 +21,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { holdItem, holds } from "../src/attention/holds.ts";
 import { ChangeBus, type Topic } from "../src/bus.ts";
+import { CliHold } from "../src/cli/update.ts";
 import { collectorName, FOLD_WINDOW_MS } from "../src/collectors/common.ts";
 import {
   forgetGithubToken,
@@ -338,6 +339,17 @@ describe("scheduler", () => {
     release();
     expect(await again).toBe("ran");
     expect(ta).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries queued starts when an Update hold is released", async () => {
+    const hold = new CliHold();
+    const tick = vi.fn(async () => undefined);
+    const s = createScheduler({ config, store, bus, now: () => NOW, collectors: stubs(), cliHold: hold });
+    s.setEngine({ tick, reconcileRepo: async () => undefined });
+    hold.hold("Update is waiting for running turns to end", "hub-update");
+    hold.release("hub-update");
+    await vi.waitFor(() => expect(tick).toHaveBeenCalledTimes(1));
+    await s.stop();
   });
 
   it("records a throwing collector in collector status and never throws", async () => {

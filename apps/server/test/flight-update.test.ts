@@ -11,7 +11,6 @@ import type { Supervisor } from "../src/runtime/supervisor.ts";
 import { Store } from "../src/store.ts";
 import {
   CREW_STATE_UNREADABLE,
-  createQuietGate,
   HUB_HEAD_OFF_MAIN,
   HUB_INSTALL_NEEDS_PERSON,
   HUB_UNSAFE_NEEDS_PERSON,
@@ -77,7 +76,7 @@ const asFlight = {
   ...headers,
   [FLIGHT_OPERATOR_ACTOR_HEADER]: JSON.stringify({ seatId: SEAT, runId: RUN }),
 };
-const build = (powers: "standard" | "superuser", gate = false, hub: "off" | "auto" = "auto") => {
+const build = (powers: "standard" | "superuser", hub: "off" | "auto" = "auto") => {
   const config = configFor(powers, hub);
   expect(crewProfileOf("FLIGHT", crewSeatDef(config, SEAT).loop)).toBe("flight-full");
   const updater = {
@@ -107,7 +106,6 @@ const build = (powers: "standard" | "superuser", gate = false, hub: "off" | "aut
     now: () => NOW,
     updater,
     supervisor,
-    ...(gate ? { updateGate: createQuietGate(hold, { waitMs: 50, pollMs: 5 }) } : {}),
   });
 };
 beforeEach(() => {
@@ -182,7 +180,7 @@ it("refuses FLIGHT's Update on a standard repo", async () => {
 });
 
 it("refuses FLIGHT's Update when hub updates are off", async () => {
-  build("superuser", false, "off");
+  build("superuser", "off");
   store.clearNote(HUB_UPDATE_HELD_KEY, NOW);
   updateCheck = { behind: 1, canUpdate: true, reason: null };
   const r = await update(asFlight);
@@ -275,43 +273,31 @@ it("leaves the operator's own Update alone while seats are busy", async () => {
   expect(calls).toEqual(["update"]);
 });
 
-it("holds new runs and runs FLIGHT's Update once the working seat's turn ends", async () => {
-  build("superuser", true);
+it("leaves starts free while FLIGHT waits for a working seat to finish", async () => {
+  build("superuser");
   busy = [...busy, { seatId: "guido-1", state: "running" }];
-  // the seat's turn ends on the gate's own first poll that sees the hold set, not on a timer
-  let heldWhenFreed: boolean | undefined;
-  supervisorBusy = () => {
-    if (hold.heldBy(UPDATE_HOLD_OWNER)) {
-      heldWhenFreed = true;
-      busy = busy.filter((b) => b.seatId !== "guido-1");
-    }
-    return busy;
-  };
   const r = await update(asFlight);
-  expect(heldWhenFreed).toBe(true);
-  expect(r.statusCode).toBe(200);
-  expect(calls).toEqual(["update"]);
-  expect(updateOpts).toEqual({ refuseUnsafe: true });
-  // the Update is done: new runs start again
+  expect(r.statusCode).toBe(409);
+  expect(calls).toEqual([]);
   expect(hold.reason).toBeNull();
 });
 
-it("answers 409 naming the seat when it is still working after the wait, and keeps new runs held", async () => {
-  build("superuser", true);
+it("does not hold new runs when FLIGHT cannot apply a waiting Update", async () => {
+  build("superuser");
   busy = [...busy, { seatId: "guido-1", state: "running" }];
   const r = await update(asFlight);
   expect(r.statusCode).toBe(409);
   expect(r.json<{ error: string }>().error).toContain("GUIDO-1");
   expect(calls).toEqual([]);
-  expect(hold.heldBy(UPDATE_HOLD_OWNER)).toBe(true);
-  // a repeat call finds the quiet gap the hold made
+  expect(hold.heldBy(UPDATE_HOLD_OWNER)).toBe(false);
+  // Once the seat is free, FLIGHT can run the same waiting Update.
   busy = busy.filter((b) => b.seatId !== "guido-1");
   expect((await update(asFlight)).statusCode).toBe(200);
   expect(hold.reason).toBeNull();
 });
 
 it("never asks a person-only Update of FLIGHT: a shortcut in the change goes to the operator with its reason", async () => {
-  build("superuser", true);
+  build("superuser");
   updateError = new UpdateError(409, HUB_UNSAFE_NEEDS_PERSON, {
     held: { commits: ["a1 one"], paths: ["docs/linked"], unsafePaths: ["docs/linked"] },
   });
@@ -323,7 +309,7 @@ it("never asks a person-only Update of FLIGHT: a shortcut in the change goes to 
 });
 
 it("raises a person-only note when pnpm needs a person", async () => {
-  build("superuser", true);
+  build("superuser");
   updateError = new UpdateError(409, HUB_INSTALL_NEEDS_PERSON);
   expect((await update(asFlight)).statusCode).toBe(409);
   expect(store.notes().find((n) => n.key === HUB_UPDATE_PERSON_KEY)?.text).toContain(
@@ -332,7 +318,7 @@ it("raises a person-only note when pnpm needs a person", async () => {
 });
 
 it("raises the operator's note when the checkout has drifted off main", async () => {
-  build("superuser", true);
+  build("superuser");
   updateError = new UpdateError(409, HUB_HEAD_OFF_MAIN);
   expect((await update(asFlight)).statusCode).toBe(409);
   expect(store.notes().find((n) => n.key === HUB_UPDATE_PERSON_KEY)?.text).toContain(

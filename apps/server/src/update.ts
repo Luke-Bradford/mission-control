@@ -120,6 +120,8 @@ export const HUB_UPDATE_HELD_KEY = "hub-update-held";
 export const HUB_UPDATE_PERSON_KEY = "hub-update-person";
 /** Setting: when the current held Update was first held. Kept and cleared with the note; no timer reads it. */
 export const HUB_UPDATE_HELD_SINCE = "hub-update-held-since";
+/** A held Update that has not been handled in this time wakes FLIGHT once more. */
+export const FLIGHT_UPDATE_WAKE_MS = 5 * 60_000;
 /** The 409 `update({ auto: true })` answers for a range that is not all on the allowlist. */
 export const HUB_CODE_NEEDS_PERSON =
   "main changes more than the page and docs; a person runs this Update";

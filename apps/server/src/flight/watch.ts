@@ -155,6 +155,7 @@ export const changedWakeFacts = (previous: string, current: string): string[] =>
   return Object.keys(after)
     .filter((key) => JSON.stringify(before[key] ?? []) !== JSON.stringify(after[key]))
     .map((key) => {
+      if (key === "update") return `Update waiting, ${(after[key] ?? ["0 starts held"])[0]}`;
       const old = new Set((before[key] ?? []).map((v) => JSON.stringify(v)));
       const current = new Set((after[key] ?? []).map((v) => JSON.stringify(v)));
       const count =

@@ -650,6 +650,11 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   let titlesDone = false;
   let engine: EngineHooks | null = null;
   const cliHold = deps.cliHold ?? new CliHold();
+  // A ticket left queued by a held start has no later seat event to wake it. Retry the engine once
+  // the last hold lifts, whether the hold was a CLI check or an Update.
+  const unholdStarts = cliHold.onRelease(() => {
+    void engine?.tick();
+  });
   /** The re-check armed while new runs are held. */
   let cliRetry: NodeJS.Timeout | null = null;
   /** The re-check armed while an automatic CLI update waits for a free seat. */
@@ -1859,6 +1864,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       }
     },
     async stop() {
+      unholdStarts();
       for (const t of timers.splice(0)) clearTimeout(t); // also clears intervals
       clearUsageRetry();
       unsubscribeCrew?.();
