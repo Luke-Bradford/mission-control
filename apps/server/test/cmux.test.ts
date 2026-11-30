@@ -189,7 +189,7 @@ describe("cmux parsers", () => {
 });
 
 describe("cmux agent sessions", () => {
-  it("reads current crew and operator agents in one bounded call", async () => {
+  it("reads current crew and operator agents beyond saved history", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mc-cmux-sessions-limit-"));
     try {
       const current = Array.from({ length: 11 }, (_, n) => ({
@@ -209,10 +209,12 @@ describe("cmux agent sessions", () => {
       const scoped = fakeCmux(
         dir,
         {
-          // cmux keeps saved records after its current sessions; do not ask it to serialise that history.
+          workspaces: [
+            ...current.map((session) => ({ id: session.workspace_id, name: session.workspace_id })),
+            { id: operator.workspace_id, name: "Operator workspace" },
+          ],
           sessions: [
-            ...current,
-            operator,
+            // A global limit hides every live record, including the operator's session.
             ...Array.from({ length: 20 }, (_, n) => ({
               session_id: `saved-${n}`,
               lifecycle: "idle",
@@ -220,14 +222,20 @@ describe("cmux agent sessions", () => {
               workspace_id: `saved-workspace-${n}`,
               transcript_path: null,
             })),
+            ...current,
+            operator,
           ],
         },
         undefined,
       );
 
-      const started = performance.now();
-      const agents = await scoped.cmux.agents();
-      expect(performance.now() - started).toBeLessThan(300);
+      const first = await scoped.cmux.agents();
+      const agents = await scoped.cmux.agentsFor?.(
+        [...current.map((session) => session.workspace_id), operator.workspace_id],
+        first,
+        Date.now() + 5000,
+      );
+      if (agents === undefined) throw new Error("cmux should support scoped agent reads");
       expect(agents.map((session) => session.sessionId)).toEqual(
         expect.arrayContaining([
           ...current.map((session) => session.session_id),
@@ -237,6 +245,26 @@ describe("cmux agent sessions", () => {
 
       expect(scoped.log().filter((args) => commandOf(args) === "sessions")).toEqual([
         ["sessions", "--agent", "claude", "--json", "--limit", "20"],
+        ...current.map((session) => [
+          "sessions",
+          "--agent",
+          "claude",
+          "--json",
+          "--workspace",
+          session.workspace_id,
+          "--limit",
+          "1",
+        ]),
+        [
+          "sessions",
+          "--agent",
+          "claude",
+          "--json",
+          "--workspace",
+          operator.workspace_id,
+          "--limit",
+          "1",
+        ],
       ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });

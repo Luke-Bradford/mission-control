@@ -560,8 +560,12 @@ export function createSessions(deps: SessionsDeps): SessionsService {
   async function readAll(at: number): Promise<CmuxSessionsView> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let probeTimer: ReturnType<typeof setTimeout> | undefined;
+    let fieldsTimedOut = false;
     const late = new Promise<void>((done) => {
-      timer = setTimeout(done, deps.fieldDeadlineMs ?? FIELD_DEADLINE_MS);
+      timer = setTimeout(() => {
+        fieldsTimedOut = true;
+        done();
+      }, deps.fieldDeadlineMs ?? FIELD_DEADLINE_MS);
     });
     const probesLate = new Promise<void>((done) => {
       probeTimer = setTimeout(done, deps.probeDeadlineMs ?? PROBE_DEADLINE_MS);
@@ -570,7 +574,7 @@ export function createSessions(deps: SessionsDeps): SessionsService {
       const up = await cmux.ping();
       if (up === "denied") return { ok: false, at, error: CMUX_REFUSED_TEXT };
       if (up === "down") return { ok: false, at, error: CMUX_NOT_RUNNING_TEXT };
-      const [workspaces, agents, inbox] = await Promise.all([
+      const [workspaces, initialAgents, inbox] = await Promise.all([
         cmux.workspaces(),
         cmux.agents(),
         Promise.race([
@@ -579,12 +583,36 @@ export function createSessions(deps: SessionsDeps): SessionsService {
         ]),
       ]);
       const seats = deps.seatIds();
-      const rows = await withAnswers(
+      let agents = initialAgents;
+      let rows = await withAnswers(
         await inTurns(workspaces, READS_AT_ONCE, (ws) =>
           rowOf(ws, agentOf(agents, ws.id), inbox, seats, late),
         ),
         probesLate,
       );
+      // The first bounded read keeps this page responsive. Once its rows and app probes are ready,
+      // fill only open workspaces it missed, stopping before this view's deadline.
+      const missing = workspaces.filter((ws) => agentOf(agents, ws.id) === null);
+      const refreshed =
+        fieldsTimedOut || agents.length === 0
+          ? undefined
+          : await cmux.agentsFor?.(
+              missing.map((ws) => ws.id),
+              agents,
+              Date.now() + (deps.viewDeadlineMs ?? VIEW_DEADLINE_MS),
+            );
+      if (refreshed !== undefined) {
+        agents = refreshed;
+        const found = missing.filter((ws) => agentOf(agents, ws.id) !== null);
+        const replacements = await withAnswers(
+          await inTurns(found, READS_AT_ONCE, (ws) =>
+            rowOf(ws, agentOf(agents, ws.id), inbox, seats, late),
+          ),
+          probesLate,
+        );
+        const byId = new Map(replacements.map((row) => [row.id, row]));
+        rows = rows.map((row) => byId.get(row.id) ?? row);
+      }
       for (const id of seen.keys()) if (!rows.some((r) => r.id === id)) seen.delete(id);
       withSpend(rows, agents, at);
       if (deps.tellApps !== false) await tellAppsInTurn(rows, at);

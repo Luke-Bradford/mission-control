@@ -24,8 +24,8 @@ const START_RETRY_MS = 500;
 const CALL_TIMEOUT_MS = 20_000;
 /** A cmux client with no hub-wide sessions reading of its own shares one call for this long. */
 const AGENTS_CACHE_MS = 1000;
-/** Current sessions the hub uses; cmux's older saved records are outside this bounded read. */
-export const CMUX_SESSIONS_LIMIT = 20;
+/** Current sessions read before missing open workspaces are scoped separately. */
+const CMUX_SESSIONS_LIMIT = 20;
 /**
  * The hub's `cmux sessions` calls start at least this far apart, so never more than 12 a minute.
  * A session change, or a failed call, is read again once the reading is this old.
@@ -165,6 +165,12 @@ export interface Cmux {
   readPane(surface: string, lines: number): Promise<string>;
   /** The Claude records cmux holds (`cmux sessions`), from the one shared reading (`CmuxSessionsCache`). */
   agents(): Promise<CmuxAgent[]>;
+  /** Looks up open workspaces missing from a bounded read without delaying the first page rows. */
+  agentsFor?(
+    workspaces: readonly string[],
+    known: readonly CmuxAgent[],
+    before: number,
+  ): Promise<CmuxAgent[]>;
   /** "busy": a dialog is open or a draft is typed; nothing was sent. */
   send(ws: string, text: string): Promise<"sent" | "busy">;
   sendKey(ws: string, key: string, force?: boolean): Promise<void>;
@@ -474,7 +480,7 @@ export function parseInbox(text: string): CmuxInboxMessage[] {
  */
 export interface CmuxSessionsCache {
   /** The reading, refreshed through `fetch` when it is due; callers wait for a call in flight. */
-  read(fetch: () => Promise<CmuxAgent[]>): Promise<CmuxAgent[]>;
+  read(fetch: () => Promise<CmuxAgent[]>, refresh?: boolean): Promise<CmuxAgent[]>;
   /** cmux reported a session change: the next read refreshes as soon as the limits allow. */
   changed(): void;
 }
@@ -489,10 +495,10 @@ export function createCmuxSessionsCache(
   let inflight: Promise<CmuxAgent[]> | null = null;
   let stale = false;
   return {
-    read(fetch) {
+    read(fetch, refresh = false) {
       if (inflight !== null) return inflight;
       const at = now();
-      if (last !== null) {
+      if (!refresh && last !== null) {
         const age = at - last.at;
         // a stream of changes waits out the gap too: it never spends the minute's calls early
         if (age < gapMs || (!stale && age < refreshMs)) return last.result;
@@ -813,6 +819,30 @@ export function createCmux(
         if (r.code !== 0) throw failed("sessions", r);
         return parseAgents(r.stdout);
       });
+    },
+    agentsFor(workspaceIds, known, before) {
+      const ids = [...new Set(workspaceIds)];
+      if (ids.length === 0) return Promise.resolve([...known]);
+      const scoped = new Set(ids);
+      return sessions.read(async () => {
+        const agents = known.filter((agent) => !scoped.has(agent.workspaceId));
+        for (const workspace of ids) {
+          if (Date.now() >= before) break;
+          const r = await cmux([
+            "sessions",
+            "--agent",
+            "claude",
+            "--json",
+            "--workspace",
+            workspace,
+            "--limit",
+            "1",
+          ]);
+          if (r.code !== 0) throw failed("sessions", r);
+          agents.push(...parseAgents(r.stdout));
+        }
+        return agents;
+      }, true);
     },
     async send(ws, text) {
       const pasted = await cmux(["send", "--paste", "--workspace", ws, "--", text]);
