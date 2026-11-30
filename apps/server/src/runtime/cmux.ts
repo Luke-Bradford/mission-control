@@ -293,7 +293,8 @@ export function parseHookSessions(text: string): CmuxAgent[] | null {
       : null;
   if (rows === null) return null;
   const agents = parseAgents(JSON.stringify({ sessions: rows }));
-  return rows.length > 0 && agents.length === 0 ? null : agents;
+  // Any row that isn't a cmux agent means the file's format moved: fall back to `cmux sessions`.
+  return agents.length === rows.length ? agents : null;
 }
 
 export function parseWorkspaces(text: string): CmuxWorkspace[] {

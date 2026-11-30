@@ -207,6 +207,20 @@ describe("cmux agent sessions", () => {
     ).toBeNull();
   });
 
+  it("rejects hook-session rows when any row is not a valid cmux agent", () => {
+    expect(
+      parseHookSessions(
+        JSON.stringify({
+          version: 1,
+          sessions: [
+            { sessionId: "current", agentLifecycle: "running", workspaceId: "workspace" },
+            { unknown: "row" },
+          ],
+        }),
+      ),
+    ).toBeNull();
+  });
+
   it("reads hook session records without starting cmux sessions", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mc-cmux-hook-sessions-"));
     try {
