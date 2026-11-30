@@ -3,7 +3,12 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it, vi } from "vitest";
-import { checkRelated, relatedBase, relatedProjects } from "../../../scripts/check-related.ts";
+import {
+  checkRelated,
+  RELATED_TEST_TIMEOUT_MS,
+  relatedBase,
+  relatedProjects,
+} from "../../../scripts/check-related.ts";
 
 const passedReport = {
   numFailedTests: 0,
@@ -11,6 +16,10 @@ const passedReport = {
   numTotalTestSuites: 1,
   testResults: [{ assertionResults: [{ status: "passed" }] }],
 };
+
+it("allows the affected-test check enough time to report a result", () => {
+  expect(RELATED_TEST_TIMEOUT_MS).toBe(20 * 60 * 1000);
+});
 
 it("rejects missing or unrelated default history and returns a verified immutable base", () => {
   const dir = mkdtempSync(join(tmpdir(), "mc-related-base-"));
