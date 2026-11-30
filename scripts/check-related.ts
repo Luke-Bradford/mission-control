@@ -19,9 +19,9 @@ import { readVitestReportTotals, vitestVerdict } from "../apps/server/src/ci-vit
 
 const RELATED_TEST_TIMEOUT_MS = 10 * 60 * 1000;
 const PROJECTS = [
-  ["apps/server/", "server"],
-  ["packages/core/", "core"],
-  ["apps/web/", "web"],
+  ["apps/server/", ["server", "server-process"]],
+  ["packages/core/", ["core"]],
+  ["apps/web/", ["web"]],
 ] as const;
 
 /** Keep a whole-suite related run inside the changed workspace projects. */
@@ -33,11 +33,10 @@ export function relatedProjects(cwd: string, base: string): string[] {
   });
   const paths = changed.split("\n").filter(Boolean);
   for (const path of paths) {
-    const project = PROJECTS.find(([prefix]) => path.startsWith(prefix))?.[1];
-    if (project === undefined) return [];
+    if (PROJECTS.find(([prefix]) => path.startsWith(prefix)) === undefined) return [];
   }
-  return PROJECTS.filter(([prefix]) => paths.some((path) => path.startsWith(prefix))).map(
-    ([, project]) => project,
+  return PROJECTS.filter(([prefix]) => paths.some((path) => path.startsWith(prefix))).flatMap(
+    ([, projects]) => projects,
   );
 }
 
@@ -54,7 +53,10 @@ export function relatedBase(cwd: string): string {
   return base;
 }
 
-export async function checkRelated(cwd: string): Promise<number> {
+export async function checkRelated(
+  cwd: string,
+  { timeoutMs = RELATED_TEST_TIMEOUT_MS }: { timeoutMs?: number } = {},
+): Promise<number> {
   let base: string;
   try {
     base = relatedBase(cwd);
@@ -82,7 +84,7 @@ export async function checkRelated(cwd: string): Promise<number> {
     const result = spawnSync("pnpm", args, {
       cwd,
       stdio: ["inherit", fd, fd],
-      timeout: RELATED_TEST_TIMEOUT_MS,
+      timeout: timeoutMs,
     });
     const output = result.status === 0 ? "" : readFileSync(join(dir, "output"), "utf8");
     const totals = readVitestReportTotals(report);
@@ -103,9 +105,7 @@ export async function checkRelated(cwd: string): Promise<number> {
     await pipeline(createReadStream(join(dir, "output")), process.stdout, { end: false });
     if (result.error) console.error(`Affected tests could not start: ${result.error.message}`);
     if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT")
-      console.error(
-        `Affected tests exceeded the ${RELATED_TEST_TIMEOUT_MS / 60_000}-minute limit.`,
-      );
+      console.error("Affected tests exceeded the time limit.");
     if (result.signal) console.error(`Affected tests ended on signal ${result.signal}.`);
     if (!totals) console.error("Affected tests wrote no JSON report, so their result is unknown.");
     return result.status || 1;

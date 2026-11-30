@@ -1,9 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { expect, it } from "vitest";
-import { relatedBase, relatedProjects } from "../../../scripts/check-related.ts";
+import { expect, it, vi } from "vitest";
+import { checkRelated, relatedBase, relatedProjects } from "../../../scripts/check-related.ts";
 
 const passedReport = {
   numFailedTests: 0,
@@ -86,7 +86,12 @@ it("limits a project-only change to its affected Vitest projects", () => {
     git("add", ".");
     git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "core");
 
-    expect(relatedProjects(dir, relatedBase(dir))).toEqual(["server", "core", "web"]);
+    expect(relatedProjects(dir, relatedBase(dir))).toEqual([
+      "server",
+      "server-process",
+      "core",
+      "web",
+    ]);
     mkdirSync(join(dir, "scripts"), { recursive: true });
     writeFileSync(join(dir, "scripts", "check.ts"), "export {};\n");
     git("add", ".");
@@ -94,6 +99,89 @@ it("limits a project-only change to its affected Vitest projects", () => {
 
     expect(relatedProjects(dir, relatedBase(dir))).toEqual([]);
   } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("runs a changed server-process test in its project", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mc-related-server-process-"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" });
+  const path = process.env.PATH;
+  try {
+    git("init", "-q", "-b", "main");
+    git(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "--allow-empty",
+      "-qm",
+      "fixture",
+    );
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    mkdirSync(join(dir, "apps", "server", "test"), { recursive: true });
+    writeFileSync(join(dir, "apps", "server", "test", "supervisor-checks.test.ts"), "export {};\n");
+    git("add", ".");
+    git(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-qm",
+      "process test",
+    );
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, "pnpm"),
+      `#!/usr/bin/env node\nimport { writeFileSync } from "node:fs";\nconst report = process.argv.find((arg) => arg.startsWith("--outputFile.json="))?.slice("--outputFile.json=".length);\nif (report) writeFileSync(report, ${JSON.stringify(JSON.stringify(passedReport))});\nwriteFileSync("args", JSON.stringify(process.argv.slice(2)));\n`,
+    );
+    chmodSync(join(bin, "pnpm"), 0o700);
+    process.env.PATH = `${bin}:${path ?? ""}`;
+
+    expect(await checkRelated(dir)).toBe(0);
+    expect(JSON.parse(readFileSync(join(dir, "args"), "utf8"))).toEqual(
+      expect.arrayContaining(["--project=server", "--project=server-process"]),
+    );
+  } finally {
+    process.env.PATH = path;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("fails and reports when related tests exceed their time cap", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mc-related-timeout-"));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" });
+  const path = process.env.PATH;
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    git("init", "-q", "-b", "main");
+    git(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "--allow-empty",
+      "-qm",
+      "fixture",
+    );
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "pnpm"), "#!/usr/bin/env node\nsetInterval(() => {}, 1000);\n");
+    chmodSync(join(bin, "pnpm"), 0o700);
+    process.env.PATH = `${bin}:${path ?? ""}`;
+
+    expect(await checkRelated(dir, { timeoutMs: 25 })).toBe(1);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("exceeded"));
+  } finally {
+    error.mockRestore();
+    process.env.PATH = path;
     rmSync(dir, { recursive: true, force: true });
   }
 });
