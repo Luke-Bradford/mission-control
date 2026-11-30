@@ -480,7 +480,12 @@ export function parseInbox(text: string): CmuxInboxMessage[] {
  */
 export interface CmuxSessionsCache {
   /** The reading, refreshed through `fetch` when it is due; callers wait for a call in flight. */
-  read(fetch: () => Promise<CmuxAgent[]>, refresh?: boolean): Promise<CmuxAgent[]>;
+  read(fetch: () => Promise<CmuxAgent[]>): Promise<CmuxAgent[]>;
+  /**
+   * Enriches the latest bounded reading once with records for current workspaces. The resulting
+   * batch, including an absent agent, is shared until the next ordinary refresh.
+   */
+  readScoped(fetch: () => Promise<CmuxAgent[]>): Promise<CmuxAgent[]>;
   /** cmux reported a session change: the next read refreshes as soon as the limits allow. */
   changed(): void;
 }
@@ -494,29 +499,44 @@ export function createCmuxSessionsCache(
   let last: { at: number; result: Promise<CmuxAgent[]> } | null = null;
   let inflight: Promise<CmuxAgent[]> | null = null;
   let stale = false;
+  let hasScoped = false;
+  const start = (fetch: () => Promise<CmuxAgent[]>, at: number) => {
+    const call = fetch();
+    inflight = call;
+    const settled = (failed: boolean) => {
+      inflight = null;
+      last = { at, result: call };
+      // a failed call is tried again after the gap, not kept for the whole refresh
+      if (failed) stale = true;
+    };
+    call.then(
+      () => settled(false),
+      () => settled(true),
+    );
+    return call;
+  };
   return {
-    read(fetch, refresh = false) {
+    read(fetch) {
       if (inflight !== null) return inflight;
       const at = now();
-      if (!refresh && last !== null) {
+      if (last !== null) {
         const age = at - last.at;
         // a stream of changes waits out the gap too: it never spends the minute's calls early
         if (age < gapMs || (!stale && age < refreshMs)) return last.result;
       }
       stale = false;
-      const call = fetch();
-      inflight = call;
-      const settled = (failed: boolean) => {
-        inflight = null;
-        last = { at, result: call };
-        // a failed call is tried again after the gap, not kept for the whole refresh
-        if (failed) stale = true;
-      };
-      call.then(
-        () => settled(false),
-        () => settled(true),
-      );
-      return call;
+      hasScoped = false;
+      return start(fetch, at);
+    },
+    readScoped(fetch) {
+      if (inflight !== null) return inflight;
+      if (last === null) {
+        hasScoped = true;
+        return start(fetch, now());
+      }
+      if (hasScoped) return last.result;
+      hasScoped = true;
+      return start(fetch, now());
     },
     changed() {
       stale = true;
@@ -824,7 +844,7 @@ export function createCmux(
       const ids = [...new Set(workspaceIds)];
       if (ids.length === 0) return Promise.resolve([...known]);
       const scoped = new Set(ids);
-      return sessions.read(async () => {
+      return sessions.readScoped(async () => {
         const agents = known.filter((agent) => !scoped.has(agent.workspaceId));
         for (const workspace of ids) {
           if (Date.now() >= before) break;
@@ -842,7 +862,7 @@ export function createCmux(
           agents.push(...parseAgents(r.stdout));
         }
         return agents;
-      }, true);
+      });
     },
     async send(ws, text) {
       const pasted = await cmux(["send", "--paste", "--workspace", ws, "--", text]);
