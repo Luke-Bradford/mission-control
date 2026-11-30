@@ -243,9 +243,7 @@ function snapshotGains(
       const deps = rest[f];
       const old = was[f];
       return (
-        isObject(deps) &&
-        deps[name] === version &&
-        !(isObject(old) && Object.hasOwn(old, name))
+        isObject(deps) && deps[name] === version && !(isObject(old) && Object.hasOwn(old, name))
       );
     });
     if (field === undefined) return false;
