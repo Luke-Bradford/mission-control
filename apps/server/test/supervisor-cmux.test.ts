@@ -780,6 +780,36 @@ describe("a Claude run in cmux", () => {
     expect(store.run(first.runId)?.endedAt).toBeNull();
   });
 
+  // #2413: an interrupt runs no Stop hook, so cmux's record went on saying `running` over an idle
+  // prompt, busy() named the seat for hours and every Update was refused
+  it("a turn ended under a stale running record is not busy, interrupted or across a hub restart", async () => {
+    const rule = "─".repeat(60);
+    const idle = [" ✻ Welcome to Claude Code!", rule, "❯ ", rule, "  ? for shortcuts"].join("\n");
+    fakeCmux({ screen: `✻ Thinking… (3s · esc to interrupt)\n${idle}` });
+    const first = make({ cmuxState: stateFile(), cmuxStaleRunningMs: 300 });
+    first.sup.start();
+    await first.sup.startRun("guido-1", 42);
+    await untilStarted(() => expect(briefs()).toHaveLength(1));
+    lifecycle("running");
+    await untilStarted(() => expect(seatState("guido-1")).toBe("running"));
+    expect(first.sup.busy()).toEqual([{ seatId: "guido-1", state: "running" }]);
+    await first.sup.interrupt("guido-1");
+    await until(() => expect(cmuxState().keys.some((k) => k.key === "escape")).toBe(true));
+    // Claude is back at its prompt; cmux's record still says running
+    patch((s) => {
+      s.screen = idle;
+    });
+    await until(() => expect(first.sup.busy()).toEqual([]));
+    expect(seatState("guido-1")).toBe("idle");
+    // the Update restarts the hub, which attaches to the seat on that same record
+    await first.sup.stopAll();
+    reopenStore();
+    const second = make({ cmuxState: stateFile(), cmuxStaleRunningMs: 300 });
+    second.sup.start();
+    await until(() => expect(second.sup.sessionAlive?.("guido-1")).toBe(true));
+    await until(() => expect(second.sup.busy()).toEqual([]));
+  });
+
   it("a restart attaches to the run's live Claude in its seat's workspace when cmux cannot list sessions, and types no launch", async () => {
     const first = await started();
     lifecycle("running");

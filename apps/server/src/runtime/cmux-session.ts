@@ -86,6 +86,11 @@ const CLAUDE_PROMPT = /\? for shortcuts|^\s*[│|]?\s*❯(?!\s*(?:\d+\.\s+)?(?:Y
 const CLAUDE_BUSY = /esc to interrupt/i;
 /** With no cmux record, a turn the transcript says is open counts as running this long after its last line. */
 const PENDING_QUIET_MS = 10_000;
+/**
+ * An interrupt runs no Stop hook, so cmux's record can say `running` long after the turn ended (#2413).
+ * Claude idle at its prompt, with nothing sent and its transcript quiet this long, has ended its turn.
+ */
+const STALE_RUNNING_MS = 30_000;
 /** How long a failed start waits for its Claude to stop after SIGTERM, then after SIGKILL. */
 const STOP_WAIT_MS = 3000;
 
@@ -614,6 +619,8 @@ export interface CmuxSessionInput {
   exitGraceMs?: number;
   /** How long a start's own Claude has to show (default CMUX_ANSWER_MS). */
   answerWaitMs?: number;
+  /** How long a `running` record over an idle prompt waits to be taken as ended (default STALE_RUNNING_MS). */
+  staleRunningMs?: number;
 }
 
 interface Core {
@@ -714,6 +721,8 @@ function createCmuxDriver(
   /** The transcripts in Claude's project folder that are not this run's. */
   const notOurs = new Set<string>();
   let grewAt = 0;
+  /** When Claude's spinner was last on the screen. */
+  let busySeenAt = 0;
 
   let resolveReady: () => void = () => {};
   const ready = new Promise<void>((r) => {
@@ -916,7 +925,21 @@ function createCmuxDriver(
     }
     polledScreen = screen;
     dialog = dialogOf(screen);
-    return dialog === null ? said : "needsInput";
+    if (dialog !== null) return "needsInput";
+    return said === "running" && staleRecord(screen) ? "idle" : said;
+  }
+
+  /** Claude at its prompt, no spinner, nothing just sent and the transcript quiet: the turn is over. */
+  function staleRecord(screen: string): boolean {
+    const now = Date.now();
+    if (CLAUDE_BUSY.test(screen)) {
+      busySeenAt = now;
+      return false;
+    }
+    if (!CLAUDE_PROMPT.test(screen)) return false;
+    return (
+      now - Math.max(grewAt, sentAt ?? 0, busySeenAt) >= (i.staleRunningMs ?? STALE_RUNNING_MS)
+    );
   }
 
   /**
