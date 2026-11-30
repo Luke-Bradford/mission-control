@@ -257,7 +257,7 @@ switch (cmd) {
     );
     break;
   }
-  case "sessions":
+  case "sessions": {
     if (state.sessionsFailUntil !== undefined && Date.now() < state.sessionsFailUntil)
       fail("could not list sessions");
     const workspace = flag("--workspace");
@@ -278,6 +278,7 @@ switch (cmd) {
       }),
     );
     break;
+  }
   case "send": {
     if (state.busy) fail("a question dialog is open; nothing sent");
     const text = rest.at(-1);

@@ -199,27 +199,34 @@ describe("cmux agent sessions", () => {
         workspace_id: `seat-${n}`,
         transcript_path: null,
       }));
-      const scoped = fakeCmux(dir, {
-        // An older live seat is before enough saved records to fall outside a global 20-row limit.
-        sessions: [
-          current[0]!,
-          ...Array.from({ length: 20 }, (_, n) => ({
-            session_id: `saved-${n}`,
-            lifecycle: "idle",
-            pid: null,
-            workspace_id: `saved-workspace-${n}`,
-            transcript_path: null,
-          })),
-          ...current.slice(1),
-          {
-            session_id: "saved-seat-0",
-            lifecycle: "idle",
-            pid: null,
-            workspace_id: current[0]!.workspace_id,
-            transcript_path: null,
-          },
-        ],
-      }, undefined, { agentWorkspaces: () => current.map((session) => session.workspace_id) });
+      const oldest = current[0];
+      if (oldest === undefined) throw new Error("test needs an oldest seat");
+      const scoped = fakeCmux(
+        dir,
+        {
+          // An older live seat is before enough saved records to fall outside a global 20-row limit.
+          sessions: [
+            oldest,
+            ...Array.from({ length: 20 }, (_, n) => ({
+              session_id: `saved-${n}`,
+              lifecycle: "idle",
+              pid: null,
+              workspace_id: `saved-workspace-${n}`,
+              transcript_path: null,
+            })),
+            ...current.slice(1),
+            {
+              session_id: "saved-seat-0",
+              lifecycle: "idle",
+              pid: null,
+              workspace_id: oldest.workspace_id,
+              transcript_path: null,
+            },
+          ],
+        },
+        undefined,
+        { agentWorkspaces: () => current.map((session) => session.workspace_id) },
+      );
 
       expect((await scoped.cmux.agents()).map((session) => session.sessionId)).toEqual(
         current.map((session) => session.session_id),
