@@ -515,16 +515,17 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
           await chmod(profileDir, 0o700);
           await writeFile(files.profile, deps.sandboxProfile(worktree), { mode: 0o600 });
         }
-        // CI=1: the pane is a terminal, so a bare `vitest` would start watch mode and never end
+        // No CI: a repo may read it as real CI (with its services) and fail checks that pass locally
         await writeFile(
           files.command,
-          `cd ${shellQuote(worktree)} || exit 1\nexport CI=1 ${SEAT_SANDBOX_ENV}=1\n${command}\n`,
+          `cd ${shellQuote(worktree)} || exit 1\nexport ${SEAT_SANDBOX_ENV}=1\n${command}\n`,
         );
-        // bash, whatever the pane's shell: PIPESTATUS keeps the command's own exit code past tee
+        // bash, whatever the pane's shell: PIPESTATUS keeps the command's own exit code past tee.
+        // stdin from /dev/null: the pane is a terminal, and a bare `vitest` watches when stdin is a TTY
         await writeFile(
           files.runner,
           [
-            `bash ${shellQuote(files.command)} 2>&1 | tee ${shellQuote(files.out)}`,
+            `bash ${shellQuote(files.command)} < /dev/null 2>&1 | tee ${shellQuote(files.out)}`,
             `echo "\${PIPESTATUS[0]}" > ${shellQuote(`${files.exit}.tmp`)}`,
             `mv ${shellQuote(`${files.exit}.tmp`)} ${shellQuote(files.exit)}`,
             "",
