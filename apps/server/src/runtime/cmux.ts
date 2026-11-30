@@ -6,7 +6,9 @@
  * case): it is the one place that knows its shape.
  */
 import { execFile, spawn } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
+import { join } from "node:path";
 import { isObj } from "@mc/core";
 import { parseJson, rethrowJson } from "../json.ts";
 import { sleep } from "../util.ts";
@@ -24,8 +26,8 @@ const START_RETRY_MS = 500;
 const CALL_TIMEOUT_MS = 20_000;
 /** A cmux client with no hub-wide sessions reading of its own shares one call for this long. */
 const AGENTS_CACHE_MS = 1000;
-/** Current sessions read before missing open workspaces are scoped separately. */
-const CMUX_SESSIONS_LIMIT = 20;
+/** cmux's Claude hook-session state, readable without starting a cmux client. */
+const CLAUDE_HOOK_SESSIONS_FILE = "claude-hook-sessions.json";
 /**
  * The hub's `cmux sessions` calls start at least this far apart, so never more than 12 a minute.
  * A session change, or a failed call, is read again once the reading is this old.
@@ -165,12 +167,6 @@ export interface Cmux {
   readPane(surface: string, lines: number): Promise<string>;
   /** The Claude records cmux holds (`cmux sessions`), from the one shared reading (`CmuxSessionsCache`). */
   agents(): Promise<CmuxAgent[]>;
-  /** Looks up open workspaces missing from a bounded read without delaying the first page rows. */
-  agentsFor?(
-    workspaces: readonly string[],
-    known: readonly CmuxAgent[],
-    before: number,
-  ): Promise<CmuxAgent[]>;
   /** "busy": a dialog is open or a draft is typed; nothing was sent. */
   send(ws: string, text: string): Promise<"sent" | "busy">;
   sendKey(ws: string, key: string, force?: boolean): Promise<void>;
@@ -278,6 +274,24 @@ export function parseAgents(text: string): CmuxAgent[] {
     });
   }
   return out;
+}
+
+/** The saved Claude hook records cmux keeps in `claude-hook-sessions.json`. */
+export function parseHookSessions(text: string): CmuxAgent[] | null {
+  let value: unknown;
+  try {
+    value = parseJson<unknown>(text, undefined, rethrowJson);
+  } catch {
+    return null;
+  }
+  if (!isObj(value)) return null;
+  const sessions = value.sessions;
+  const rows = Array.isArray(sessions)
+    ? sessions
+    : isObj(sessions)
+      ? Object.values(sessions)
+      : null;
+  return rows === null ? null : parseAgents(JSON.stringify({ sessions: rows }));
 }
 
 export function parseWorkspaces(text: string): CmuxWorkspace[] {
@@ -481,11 +495,6 @@ export function parseInbox(text: string): CmuxInboxMessage[] {
 export interface CmuxSessionsCache {
   /** The reading, refreshed through `fetch` when it is due; callers wait for a call in flight. */
   read(fetch: () => Promise<CmuxAgent[]>): Promise<CmuxAgent[]>;
-  /**
-   * Enriches the latest bounded reading once with records for current workspaces. The resulting
-   * batch, including an absent agent, is shared until the next ordinary refresh.
-   */
-  readScoped(fetch: () => Promise<CmuxAgent[]>): Promise<CmuxAgent[]>;
   /** cmux reported a session change: the next read refreshes as soon as the limits allow. */
   changed(): void;
 }
@@ -499,7 +508,6 @@ export function createCmuxSessionsCache(
   let last: { at: number; result: Promise<CmuxAgent[]> } | null = null;
   let inflight: Promise<CmuxAgent[]> | null = null;
   let stale = false;
-  let hasScoped = false;
   const start = (fetch: () => Promise<CmuxAgent[]>, at: number) => {
     const call = fetch();
     inflight = call;
@@ -525,18 +533,7 @@ export function createCmuxSessionsCache(
         if (age < gapMs || (!stale && age < refreshMs)) return last.result;
       }
       stale = false;
-      hasScoped = false;
       return start(fetch, at);
-    },
-    readScoped(fetch) {
-      if (inflight !== null) return inflight;
-      if (last === null) {
-        hasScoped = true;
-        return start(fetch, now());
-      }
-      if (hasScoped) return last.result;
-      hasScoped = true;
-      return start(fetch, now());
     },
     changed() {
       stale = true;
@@ -547,6 +544,8 @@ export function createCmuxSessionsCache(
 export interface CmuxOptions {
   /** The hub's one `cmux sessions` reading, shared with its other cmux clients (#2375). */
   sessions?: CmuxSessionsCache;
+  /** The saved Claude hook state; tests may provide a fixture instead of the operator's file. */
+  hookSessionsFile?: string;
   /** The command that asks macOS to start cmux (tests give a stand-in). */
   open?: readonly string[];
   /** How long `ensure` waits after it has asked (default 10 s). */
@@ -590,6 +589,15 @@ export function createCmux(
   const sessions =
     options.sessions ??
     createCmuxSessionsCache({ gapMs: AGENTS_CACHE_MS, refreshMs: AGENTS_CACHE_MS });
+  const hookSessionsFile =
+    options.hookSessionsFile ?? join(homedir(), ".cmuxterm", CLAUDE_HOOK_SESSIONS_FILE);
+  const hookAgents = async (): Promise<CmuxAgent[] | null> => {
+    try {
+      return parseHookSessions(await readFile(hookSessionsFile, "utf8"));
+    } catch {
+      return null;
+    }
+  };
 
   const inWindow = async (format: "uuids" | "both", window?: string) => {
     const r = await cmux([
@@ -828,40 +836,16 @@ export function createCmux(
     },
     agents() {
       return sessions.read(async () => {
+        const fromHooks = await hookAgents();
+        if (fromHooks !== null) return fromHooks;
         const r = await cmux([
           "sessions",
           "--agent",
           "claude",
           "--json",
-          "--limit",
-          String(CMUX_SESSIONS_LIMIT),
         ]);
         if (r.code !== 0) throw failed("sessions", r);
         return parseAgents(r.stdout);
-      });
-    },
-    agentsFor(workspaceIds, known, before) {
-      const ids = [...new Set(workspaceIds)];
-      if (ids.length === 0) return Promise.resolve([...known]);
-      const scoped = new Set(ids);
-      return sessions.readScoped(async () => {
-        const agents = known.filter((agent) => !scoped.has(agent.workspaceId));
-        for (const workspace of ids) {
-          if (Date.now() >= before) break;
-          const r = await cmux([
-            "sessions",
-            "--agent",
-            "claude",
-            "--json",
-            "--workspace",
-            workspace,
-            "--limit",
-            "1",
-          ]);
-          if (r.code !== 0) throw failed("sessions", r);
-          agents.push(...parseAgents(r.stdout));
-        }
-        return agents;
       });
     },
     async send(ws, text) {

@@ -560,11 +560,8 @@ export function createSessions(deps: SessionsDeps): SessionsService {
   async function readAll(at: number): Promise<CmuxSessionsView> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let probeTimer: ReturnType<typeof setTimeout> | undefined;
-    const viewDeadline = Date.now() + (deps.viewDeadlineMs ?? VIEW_DEADLINE_MS);
-    let fieldsTimedOut = false;
     const late = new Promise<void>((done) => {
       timer = setTimeout(() => {
-        fieldsTimedOut = true;
         done();
       }, deps.fieldDeadlineMs ?? FIELD_DEADLINE_MS);
     });
@@ -591,29 +588,6 @@ export function createSessions(deps: SessionsDeps): SessionsService {
         ),
         probesLate,
       );
-      // The first bounded read keeps this page responsive. Once its rows and app probes are ready,
-      // fill only open workspaces it missed, stopping before this view's deadline.
-      const missing = workspaces.filter((ws) => agentOf(agents, ws.id) === null);
-      const refreshed =
-        fieldsTimedOut || agents.length === 0
-          ? undefined
-          : await cmux.agentsFor?.(
-              missing.map((ws) => ws.id),
-              agents,
-              viewDeadline,
-            );
-      if (refreshed !== undefined) {
-        agents = refreshed;
-        const found = missing.filter((ws) => agentOf(agents, ws.id) !== null);
-        const replacements = await withAnswers(
-          await inTurns(found, READS_AT_ONCE, (ws) =>
-            rowOf(ws, agentOf(agents, ws.id), inbox, seats, late),
-          ),
-          probesLate,
-        );
-        const byId = new Map(replacements.map((row) => [row.id, row]));
-        rows = rows.map((row) => byId.get(row.id) ?? row);
-      }
       for (const id of seen.keys()) if (!rows.some((r) => r.id === id)) seen.delete(id);
       withSpend(rows, agents, at);
       if (deps.tellApps !== false) await tellAppsInTurn(rows, at);

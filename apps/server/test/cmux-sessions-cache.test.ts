@@ -139,30 +139,6 @@ describe("the hub's shared cmux sessions reading", () => {
     expect(cmux.calls).toBe(2);
   });
 
-  it("caches a scoped batch, including workspaces without an agent", async () => {
-    let now = 0;
-    const cache = createCmuxSessionsCache({ now: () => now });
-    const global = counted();
-    const scoped = counted();
-    const scopedStarts: number[] = [];
-    const read = async () => {
-      const initial = cache.read(global.fetch);
-      global.settle();
-      await initial;
-      const missing = cache.readScoped(() => {
-        scopedStarts.push(now);
-        return scoped.fetch();
-      });
-      scoped.settle();
-      await missing;
-    };
-
-    // A plain shell has no agent, so every page poll asks for the same missing workspace.
-    for (; now < 10_000; now += 1000) await read();
-
-    expect(scopedStarts).toEqual([0, 9000]);
-    expect(overLimit(scopedStarts)).toEqual([]);
-  });
 });
 
 describe("cmux session events", () => {
