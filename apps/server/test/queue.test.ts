@@ -43,6 +43,7 @@ import {
   type QueueDeps,
   refillQueues,
   seatMayTake,
+  skippedReady,
   TAKE_FAILED_KEY_PREFIX,
   TAKE_FAILED_TEXT,
   type TakeDeps,
@@ -962,6 +963,36 @@ describe("takeNext", () => {
     store.replaceBoard(REPO, [card(7, { status: "Backlog", state: "planned" })]);
     await continueTicket(takeDeps(), SERVER, REPO, 7);
     expect(started.map((run) => [run.seatId, run.issue])).toEqual([[SERVER, 7]]);
+  });
+
+  it("says why each Ready card was skipped for a free seat with nothing to take", async () => {
+    store.replaceQueues([{ seatId: WEB, items: [{ repoId: REPO, issue: 3 }] }]);
+    store.raiseNote({
+      key: `${TAKE_FAILED_KEY_PREFIX}${REPO}#4`,
+      kind: "question",
+      runId: null,
+      seatId: SERVER,
+      repoId: REPO,
+      text: "x",
+      at: NOW + 1,
+    });
+    store.replaceBoard(REPO, [
+      card(1, { labels: ["area:web"] }),
+      card(2, { assignees: ["someone"] }),
+      card(3),
+      card(4),
+    ]);
+    expect(await skippedReady(takeDeps(), SERVER)).toEqual([
+      `${REPO}#1 is in area:web, not GUIDO-1's area.`,
+      `${REPO}#2 is assigned to someone; another hub or person has it.`,
+      `${REPO}#3 is queued for INCO-1.`,
+      `${REPO}#4 failed to start before; its note is open.`,
+    ]);
+  });
+
+  it("names no skipped card when the seat could take one", async () => {
+    await queued(card(1));
+    expect(await skippedReady(takeDeps(), SERVER)).toEqual([]);
   });
 
   it("does not continue a ticket GitHub shows closed", async () => {

@@ -721,6 +721,77 @@ export async function continueTicket(
   await takeNext(deps, seatId, true);
 }
 
+/** How many skipped Ready cards a "nothing fits" call to FLIGHT names. */
+export const NOTHING_FITS_SHOWN = 8;
+
+/**
+ * Why the seat could take none of its repo's Ready cards: one line per card that is not in the
+ * seat's own queue, from the board alone (no ticket body is read). Empty when there is no Ready
+ * card, the rules cannot be read, or a card is queued for this seat.
+ */
+export async function skippedReady(
+  deps: Pick<TakeDeps, "config" | "store" | "rules" | "login" | "now">,
+  seatId: string,
+): Promise<string[]> {
+  const { config, store } = deps;
+  const found = writerSeats(config).find((s) => s.seat.id === seatId);
+  if (found === undefined || !isMerge(config, found.session.repoId)) return [];
+  // a seat held for its own reasons (a pause, a machine hold, its quota) is not about the cards
+  const capacityConfig = config.crew?.machineCapacity ?? MACHINE_CAPACITY_DEFAULTS;
+  if (
+    !seatMayTake(store, seatId, maxOpenRunsOf(config)) ||
+    storedMachineCapacity(store, deps.now(), capacityConfig).blocked ||
+    accountHoldsNewWork(config, store, found.seat.accountId, deps.now())
+  )
+    return [];
+  const { repoId } = found.session;
+  const cards = readyCards(store, repoId);
+  if (cards.length === 0) return [];
+  if (store.queue(seatId).some((q) => q.repoId === repoId)) return [];
+  const rules = await deps.rules(repoId);
+  if (rules instanceof RepoRulesError) return [];
+  const holder = new Map<string, string>();
+  for (const { seat } of writerSeats(config)) {
+    for (const q of store.queue(seat.id)) holder.set(refOf(q.repoId, q.issue), seat.id);
+  }
+  const active = store.activeTickets(agentIds(config));
+  const openAt = new Map(store.notes().map((n) => [n.key, n.at]));
+  const waitsOf = waitReader(store, repoId);
+  const away = activeAway(store, deps.now(), config.operator.timezone);
+  const pace = paceStartCheck(store, config, deps.now());
+  return cards.map((card) => {
+    const ref = refOf(repoId, card.issueNumber);
+    const failedAt = openAt.get(`${TAKE_FAILED_KEY_PREFIX}${ref}`);
+    if (failedAt !== undefined && card.updatedAt <= failedAt)
+      return `${ref} failed to start before; its note is open.`;
+    if (planHolds(rules.planSignoff, store.plans.get(repoId, card.issueNumber)))
+      return `${ref} waits for its plan to be signed off.`;
+    if (!matchesConfiguredFocus(config, store, seatId, card))
+      return `${ref} is outside ${seatCallSign(seatId)}'s focus.`;
+    const refused = eligibleToStart({
+      ...(away ? { away: { pickUp: away.may.pickUp, flight: false } } : {}),
+      ...(pace ? { pace } : {}),
+      repoId,
+      issue: card.issueNumber,
+      card,
+      rules,
+      seat: { call: seatCallSign(seatId), area: found.seat.area, loop: seatDef(found.seat).loop },
+      login: deps.login,
+      hasRun: active.has(ref),
+      lane: config.crew?.lane,
+      laneDefault: config.crew?.laneDefault ?? false,
+      body: null,
+      closed: (n) => store.boardItem(repoId, n)?.closed,
+      waits: waitsOf(card),
+    });
+    if (refused !== null) return refused.replace(/^Not started: /, "");
+    const other = holder.get(ref);
+    if (other !== undefined && other !== seatId)
+      return `${ref} is queued for ${seatCallSign(other)}.`;
+    return `${ref} was not dealt: its body could not be read or lacks what the repo needs.`;
+  });
+}
+
 /** Whether either usage window of the account is at its stop (a window that has reset is not). */
 export function accountAtStop(
   config: CcConfig,

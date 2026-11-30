@@ -87,7 +87,13 @@ import { cachedDiskUse } from "./disk/use.ts";
 import { releaseAtAccountStop } from "./engine/account-release.ts";
 import { createEngine, type Engine, reviewerOf } from "./engine/engine.ts";
 import { createPublisher } from "./engine/publish.ts";
-import { continueTicket, refillQueues, takeNext } from "./engine/queue.ts";
+import {
+  continueTicket,
+  NOTHING_FITS_SHOWN,
+  refillQueues,
+  skippedReady,
+  takeNext,
+} from "./engine/queue.ts";
 import { RepoRulesError, readRepoRules } from "./engine/rules.ts";
 import { recordingShotSaves, runSilenceCheck } from "./engine/silence.ts";
 import { seedExternalReviewAsks } from "./external-pr-control.ts";
@@ -1103,6 +1109,23 @@ export async function main(): Promise<void> {
       recordSeatCall(store, repoId, {
         seat: seatId,
         reason: `No Ready ticket after closing #${issue}; promote the next ticket.`,
+        ref: `${repoId}#${issue}`,
+        at: Date.now(),
+      });
+      bus.emit("attention");
+    },
+    wakeFlightNothingFits: async (seatId, repoId, issue) => {
+      if (!engineOn) return;
+      const skipped = await skippedReady(
+        { config, store, rules: engineRules, login: hubLogin, now: Date.now },
+        seatId,
+      );
+      if (skipped.length === 0) return;
+      const shown = skipped.slice(0, NOTHING_FITS_SHOWN);
+      const more = skipped.length - shown.length;
+      recordSeatCall(store, repoId, {
+        seat: seatId,
+        reason: `Free after #${issue}, but no Ready ticket fits: ${shown.join(" ")}${more > 0 ? ` And ${more} more.` : ""}`,
         ref: `${repoId}#${issue}`,
         at: Date.now(),
       });
