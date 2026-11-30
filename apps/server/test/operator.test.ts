@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { CREW_MODES, crewSandboxSettings } from "@mc/core";
 import { describe, expect, it } from "vitest";
 import {
-  controllerTokenForBoot,
   CONTROLLER_TOKEN_FILE,
+  controllerTokenForBoot,
   newOperatorToken,
   OPERATOR_TOKEN_FILE,
   operatorTokenMatches,

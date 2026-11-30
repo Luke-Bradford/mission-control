@@ -131,9 +131,9 @@ import {
   readKnown,
 } from "./mcp/tools.ts";
 import {
+  controllerTokenForBoot,
   newOperatorToken,
   operatorTokenMatches,
-  controllerTokenForBoot,
   writeOperatorToken,
 } from "./operator.ts";
 import { peerIsSeat } from "./peer-process.ts";
