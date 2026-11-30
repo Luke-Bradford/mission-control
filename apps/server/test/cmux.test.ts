@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  CMUX_SESSIONS_LIMIT,
   createCmux,
   parseAgents,
   parseCmuxEvent,
@@ -185,6 +186,36 @@ describe("cmux parsers", () => {
         workspaceIds: ["anchor-uuid", "seat-uuid"],
       },
     ]);
+  });
+});
+
+describe("cmux agent sessions", () => {
+  it("reads a small current set instead of cmux's saved session history", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mc-cmux-sessions-limit-"));
+    try {
+      const { cmux, log } = fakeCmux(dir, {
+        sessions: Array.from({ length: CMUX_SESSIONS_LIMIT + 1 }, (_, n) => ({
+          session_id: `session-${n}`,
+          lifecycle: "idle",
+          pid: null,
+          workspace_id: `workspace-${n}`,
+          transcript_path: null,
+        })),
+      });
+
+      await cmux.agents();
+
+      expect(log().find((args) => commandOf(args) === "sessions")).toEqual([
+        "sessions",
+        "--agent",
+        "claude",
+        "--json",
+        "--limit",
+        String(CMUX_SESSIONS_LIMIT),
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

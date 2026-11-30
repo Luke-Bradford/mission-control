@@ -24,6 +24,8 @@ const START_RETRY_MS = 500;
 const CALL_TIMEOUT_MS = 20_000;
 /** A cmux client with no hub-wide sessions reading of its own shares one call for this long. */
 const AGENTS_CACHE_MS = 1000;
+/** Current sessions the hub can use; a larger history makes cmux scan stale hook records. */
+export const CMUX_SESSIONS_LIMIT = 20;
 /**
  * The hub's `cmux sessions` calls start at least this far apart, so never more than 12 a minute.
  * A session change, or a failed call, is read again once the reading is this old.
@@ -800,7 +802,14 @@ export function createCmux(
     },
     agents() {
       return sessions.read(async () => {
-        const r = await cmux(["sessions", "--agent", "claude", "--json", "--limit", "1000"]);
+        const r = await cmux([
+          "sessions",
+          "--agent",
+          "claude",
+          "--json",
+          "--limit",
+          String(CMUX_SESSIONS_LIMIT),
+        ]);
         if (r.code !== 0) throw failed("sessions", r);
         return parseAgents(r.stdout);
       });
