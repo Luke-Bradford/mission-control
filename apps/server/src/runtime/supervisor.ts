@@ -1002,13 +1002,14 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
   const stopInSeat = (
     workspace: string,
     pid: number | null,
-    why: { runId: string | null; reason: string },
+    why: { runId: string | null; sessionId?: string; reason: string },
   ) =>
     cmux === null
       ? Promise.resolve(pid === null || !pidAlive(pid))
       : stopSeatClaude(cmux, workspace, pid, {
           ...(deps.cmuxExitGraceMs === undefined ? {} : { graceMs: deps.cmuxExitGraceMs }),
           ...(why.runId === null ? {} : { runId: why.runId }),
+          ...(why.sessionId === undefined ? {} : { sessionId: why.sessionId }),
           reason: why.reason,
           log,
         });
@@ -1019,22 +1020,27 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
    * that lands late must not end the run now in the seat, so the start waits instead.
    */
   async function seatShellFree(workspace: string, seatId: string, runId: string): Promise<boolean> {
-    let pids: number[];
+    let live: { pid: number; sessionId: string }[];
     try {
-      pids = ((await cmux?.agents()) ?? [])
+      live = ((await cmux?.agents()) ?? [])
         .filter((a) => a.workspaceId === workspace && a.pid !== null && pidAlive(a.pid))
-        .map((a) => a.pid as number);
+        .map((a) => ({ pid: a.pid as number, sessionId: a.sessionId }));
     } catch (e) {
       // nothing proves the shell free: a Claude no saved pid names may still run there
       log(`cmux would not say what runs in the seat workspace ${workspace}: ${errText(e)}`);
       return false;
     }
-    for (const pid of new Set(pids)) {
-      if (pid === process.pid) continue;
-      // the run whose Claude it is, where the hub saved its pid
-      const ownerRun = store
-        .runsWithSettingPrefix(seatId, CMUX_WORKSPACE_PREFIX)
-        .find((r) => savedWorkspace(r.id)?.pid === pid);
+    const seen = new Set<number>();
+    for (const { pid, sessionId } of live) {
+      if (pid === process.pid || seen.has(pid)) continue;
+      seen.add(pid);
+      // the run whose Claude it is: its saved pid, and its session where saved (a reused pid is not)
+      const ownerRun = store.runsWithSettingPrefix(seatId, CMUX_WORKSPACE_PREFIX).find((r) => {
+        const saved = savedWorkspace(r.id);
+        return (
+          saved?.pid === pid && (saved.sessionId === undefined || saved.sessionId === sessionId)
+        );
+      });
       const owner = ownerRun?.id ?? null;
       if (ownerRun !== undefined && ownerRun.id !== runId && ownerRun.endedAt === null) {
         log(
@@ -1048,6 +1054,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       if (
         !(await stopInSeat(workspace, pid, {
           runId: owner,
+          sessionId,
           reason: `${runId} starts in the seat's workspace`,
         }))
       )
@@ -1063,6 +1070,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       const v = parseJson<unknown>(store.getSetting(cmuxWorkspaceKey(runId)), null) as {
         workspace?: unknown;
         pid?: unknown;
+        sessionId?: unknown;
         source?: { path?: unknown; lines?: unknown };
       } | null;
       if (v === null || typeof v.workspace !== "string") return null;
@@ -1070,6 +1078,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       return {
         workspace: v.workspace,
         pid: typeof v.pid === "number" ? v.pid : null,
+        ...(typeof v.sessionId === "string" ? { sessionId: v.sessionId } : {}),
         ...(typeof src?.path === "string" && typeof src.lines === "number"
           ? { source: { path: src.path, lines: src.lines } }
           : {}),
@@ -1116,6 +1125,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       if (
         !(await stopInSeat(saved.workspace, saved.pid, {
           runId,
+          ...(saved.sessionId === undefined ? {} : { sessionId: saved.sessionId }),
           reason: "its run's workspace is closed",
         }))
       ) {

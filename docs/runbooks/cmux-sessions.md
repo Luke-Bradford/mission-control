@@ -199,6 +199,10 @@ workspace's shell.
   SIGKILL. The workspace stays open with its shell free. Every stop is logged as `stopping <run>'s
   Claude (pid <n>) in <workspace> (<reason>), <typing /exit | by signal only: why>`. A start that
   fails stops the Claude its launcher ran the same way, by signal, with one such line a signal.
+  The hub saves the run's Claude session id with its pid, and updates it after a `/clear`. If
+  `cmux sessions` lists that pid under another session, the number has been reused (by the next
+  run's Claude, say): nothing is typed or signalled, and the hub logs `not stopping <run>'s Claude
+  (pid <n>) ...: pid <n> now runs session <id>, not <id>`.
 - **After a launch** the run's own Claude has a minute to show, counted from the moment the start
   is ready: a `cmux sessions` record with the run's session id, or its transcript written since
   the start. Time with a dialog open on its screen (an MCP approval, say) does not count. The

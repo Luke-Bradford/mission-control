@@ -393,8 +393,8 @@ describe("startCmuxSession", () => {
     );
     expect(h.session.pid).toBe(ALIVE);
     expect(h.saved).toEqual([
-      { workspace: ws.id, pid: null },
-      { workspace: ws.id, pid: ALIVE },
+      { workspace: ws.id, pid: null, sessionId: h.sessionId },
+      { workspace: ws.id, pid: ALIVE, sessionId: h.sessionId },
     ]);
     await h.session.close();
   });
@@ -540,7 +540,7 @@ describe("startCmuxSession", () => {
     await wait(() => (state().sent ?? []).length === 1);
     const made = state().workspaces.find((w) => w.id !== STALE)?.id;
     expect(state().sent[0]?.ws).toBe(made);
-    expect(h.saved[0]).toEqual({ workspace: made, pid: null });
+    expect(h.saved[0]).toEqual({ workspace: made, pid: null, sessionId: h.sessionId });
     expect((state().keys ?? []).every((k) => k.ws !== STALE)).toBe(true);
     await h.session.close();
   });
@@ -721,7 +721,11 @@ describe("startCmuxSession", () => {
     await wait(() => h.events.some((e) => e.kind === "exit"));
     expect(h.events.find((e) => e.kind === "exit")).toMatchObject({ reason: CMUX_ENDED });
     // still saved: the run's end or restart closes it, so no bare shell is left behind
-    expect(h.saved.at(-1)).toEqual({ workspace: h.workspace(), pid: claude });
+    expect(h.saved.at(-1)).toEqual({
+      workspace: h.workspace(),
+      pid: claude,
+      sessionId: h.sessionId,
+    });
     expect(state().workspaces.map((w) => w.id)).toEqual([h.workspace()]);
   });
 
@@ -1761,6 +1765,8 @@ describe("with no cmux record of the session", () => {
       );
       await wait(() => h.events.some((e) => e.kind === "init"));
       expect(h.events.find((e) => e.kind === "init")).toMatchObject({ sessionId: fresh });
+      // the saved pid now runs the cleared session: a later stop checks that pair (#2381)
+      expect(h.saved.filter((s) => s !== null).at(-1)).toMatchObject({ sessionId: fresh });
       await wait(() => readFileSync(h.transcript, "utf8").includes("after clear"));
       const copied = readFileSync(h.transcript, "utf8");
       expect(copied).not.toContain("not ours");
@@ -1944,6 +1950,56 @@ describe("with no cmux record of the session", () => {
       ).toBe(true);
     } finally {
       a.kill("SIGKILL");
+      b.kill("SIGKILL");
+    }
+  });
+
+  it("run A's late stop on its saved pid, now reused by run B's Claude, stops nothing (#2381)", async () => {
+    const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    const b = sleeper();
+    try {
+      // A's Claude is gone; the system gave its pid to B's, the one Claude in the seat's shell
+      patch((s) => {
+        s.workspaces = [{ id: seat, ref: "workspace:1", name: "flight-1", cwd: root }];
+        s.sessions = [
+          {
+            session_id: "b-session",
+            lifecycle: "idle",
+            pid: b.pid as number,
+            workspace_id: seat,
+            transcript_path: join(root, "b.jsonl"),
+          },
+        ];
+      });
+      const logged: string[] = [];
+      const stopped = await stopSeatClaude(fake(), seat, b.pid as number, {
+        graceMs: 100,
+        runId: "run-a",
+        sessionId: "a-session",
+        reason: "its run ended",
+        log: (m) => logged.push(m),
+      });
+      // A's Claude is gone, so the stop is done; B's is untouched
+      expect(stopped).toBe(true);
+      expect((state().sent ?? []).map((m) => m.text)).not.toContain("/exit");
+      expect(gonePid(b.pid as number)).toBe(false);
+      expect(
+        logged.some(
+          (m) =>
+            m.includes("not stopping run-a") &&
+            m.includes(`pid ${b.pid}`) &&
+            m.includes("b-session"),
+        ),
+      ).toBe(true);
+      // the same pid with its own session is stopped as before
+      expect(
+        await stopSeatClaude(fake(), seat, b.pid as number, {
+          graceMs: 100,
+          sessionId: "b-session",
+        }),
+      ).toBe(true);
+      expect(gonePid(b.pid as number)).toBe(true);
+    } finally {
       b.kill("SIGKILL");
     }
   });
