@@ -2071,6 +2071,9 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     env[PNPM_STORE_ENV] = sharedPnpmStoreDir(crew?.worktrees ?? "");
     const testWorkers = String(crew?.testWorkers ?? DEFAULT_TEST_WORKERS);
     env.VITEST_MAX_WORKERS = testWorkers;
+    // Vitest 3 reads pool-specific caps, while Vitest 4 reads VITEST_MAX_WORKERS.
+    env.VITEST_MAX_THREADS = testWorkers;
+    env.VITEST_MAX_FORKS = testWorkers;
     env.PYTEST_XDIST_AUTO_NUM_WORKERS = testWorkers;
     Object.assign(env, crewPythonEnv(tmp, seatId));
     // FLIGHT's full profile pushes as the operator does: their git config and credential helper

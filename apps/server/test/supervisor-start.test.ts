@@ -1237,6 +1237,8 @@ describe("startRun", () => {
       "COVERAGE_FILE",
       "PYTEST_ADDOPTS",
       "VITEST_MAX_WORKERS",
+      "VITEST_MAX_THREADS",
+      "VITEST_MAX_FORKS",
       "PYTEST_XDIST_AUTO_NUM_WORKERS",
     ]);
     expect(env.DISABLE_AUTOUPDATER).toBe("1");
@@ -1247,6 +1249,8 @@ describe("startRun", () => {
     );
     expect(extra).toEqual([]);
     expect(env.VITEST_MAX_WORKERS).toBe("3");
+    expect(env.VITEST_MAX_THREADS).toBe("3");
+    expect(env.VITEST_MAX_FORKS).toBe("3");
     expect(env.PYTEST_XDIST_AUTO_NUM_WORKERS).toBe("3");
     // the mc commit tool sets each commit's author; the seat itself commits nothing
     expect(env.GIT_AUTHOR_NAME).toBeUndefined();

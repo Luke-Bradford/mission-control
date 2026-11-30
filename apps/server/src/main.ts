@@ -1205,7 +1205,6 @@ export async function main(): Promise<void> {
     dir: terminalDir,
     profileDir: terminalProfileDir(dbPath),
     testWorkers: config.crew?.testWorkers,
-    nodeDir: dirname(config.crew?.node ?? process.execPath),
     checks: checkRecorder,
     lock,
     suiteOf: ({ seatId, worktree, command }) => {

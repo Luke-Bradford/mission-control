@@ -82,10 +82,15 @@ describe("seat terminal", () => {
   it.skipIf(!existsSync("/bin/zsh"))(
     "starts the final login shell without provider or hub tokens",
     () => {
-      const { VITEST_MAX_WORKERS: _testWorkers, ...parentEnv } = process.env;
+      const {
+        VITEST_MAX_WORKERS: _testWorkers,
+        VITEST_MAX_THREADS: _maxThreads,
+        VITEST_MAX_FORKS: _maxForks,
+        ...parentEnv
+      } = process.env;
       const output = execFileSync(
         "/bin/zsh",
-        ["-fc", terminalPaneShell(undefined, "env", 3, "/hub-node/bin")],
+        ["-fc", terminalPaneShell(undefined, "env", 3)],
         {
           encoding: "utf8",
           env: {
@@ -99,8 +104,10 @@ describe("seat terminal", () => {
         },
       );
       expect(output).not.toMatch(/^(?:GH_TOKEN|GITHUB_TOKEN|ANTHROPIC_API_KEY|MC_[A-Z0-9_]+)=/m);
-      expect(output).toMatch(/^PATH=\/hub-node\/bin:.+/m);
+      expect(output).toMatch(/^PATH=.+/m);
       expect(output).toMatch(/^VITEST_MAX_WORKERS=3$/m);
+      expect(output).toMatch(/^VITEST_MAX_THREADS=3$/m);
+      expect(output).toMatch(/^VITEST_MAX_FORKS=3$/m);
       expect(output).toMatch(/^PYTEST_XDIST_AUTO_NUM_WORKERS=3$/m);
     },
   );
@@ -114,7 +121,9 @@ describe("seat terminal", () => {
     expect(cmux.newPane).toHaveBeenCalledWith(
       "ws-eb",
       worktree,
-      expect.stringContaining("VITEST_MAX_WORKERS=2 PYTEST_XDIST_AUTO_NUM_WORKERS=2"),
+      expect.stringContaining(
+        "VITEST_MAX_WORKERS=2 VITEST_MAX_THREADS=2 VITEST_MAX_FORKS=2 PYTEST_XDIST_AUTO_NUM_WORKERS=2",
+      ),
     );
   });
 

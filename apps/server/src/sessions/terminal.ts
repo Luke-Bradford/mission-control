@@ -286,8 +286,6 @@ interface SeatTerminalDeps {
   paneShell?: (profileFile?: string, testWorkers?: number) => string;
   /** Test-runner CPU workers in this pane. */
   testWorkers?: number;
-  /** Folder holding the Node binary the hub uses. */
-  nodeDir?: string;
   log?(message: string): void;
 }
 
@@ -300,20 +298,15 @@ export interface SeatTerminal {
 }
 
 /** The pane keeps the operator's toolchain, but never the hub or provider credentials. */
-const terminalLogin = (command: string | undefined, testWorkers: number, nodeDir: string) => {
-  const final = `export PATH=${shellQuote(nodeDir)}:$PATH; ${
-    command === undefined ? `exec "\${SHELL:-/bin/zsh}" -i` : `exec ${command}`
-  }`;
-  return `unset GH_TOKEN GITHUB_TOKEN ANTHROPIC_API_KEY; for name in \${(k)parameters}; do [[ $name == MC_* ]] && unset "$name"; done; export VITEST_MAX_WORKERS=${testWorkers} PYTEST_XDIST_AUTO_NUM_WORKERS=${testWorkers}; exec "\${SHELL:-/bin/zsh}" -l -c ${shellQuote(final)}`;
-};
+const terminalLogin = (command: string | undefined, testWorkers: number) =>
+  `unset GH_TOKEN GITHUB_TOKEN ANTHROPIC_API_KEY; for name in \${(k)parameters}; do [[ $name == MC_* ]] && unset "$name"; done; export VITEST_MAX_WORKERS=${testWorkers} VITEST_MAX_THREADS=${testWorkers} VITEST_MAX_FORKS=${testWorkers} PYTEST_XDIST_AUTO_NUM_WORKERS=${testWorkers}; exec "\${SHELL:-/bin/zsh}" -l${command === undefined ? "" : ` -c ${shellQuote(command)}`}`;
 
 export function terminalPaneCommand(
   profileFile: string,
   command?: string,
   testWorkers = DEFAULT_TEST_WORKERS,
-  nodeDir = dirname(process.execPath),
 ): string {
-  const login = terminalLogin(command, testWorkers, nodeDir);
+  const login = terminalLogin(command, testWorkers);
   const shell = `/bin/zsh -fc ${shellQuote(login)}`;
   return `${shellQuote(SANDBOX_EXEC)} -f ${shellQuote(profileFile)} ${shell}`;
 }
@@ -323,14 +316,13 @@ export function terminalPaneShell(
   profileFile?: string,
   command?: string,
   testWorkers = DEFAULT_TEST_WORKERS,
-  nodeDir = dirname(process.execPath),
 ): string {
   if (profileFile === undefined) {
-    const login = terminalLogin(command, testWorkers, nodeDir);
+    const login = terminalLogin(command, testWorkers);
     return `exec /bin/zsh -fc ${shellQuote(login)}`;
   }
   if (!existsSync(SANDBOX_EXEC)) throw new Error("Seat terminal requires macOS sandbox-exec.");
-  return terminalPaneCommand(profileFile, command, testWorkers, nodeDir);
+  return terminalPaneCommand(profileFile, command, testWorkers);
 }
 
 const tail = (text: string) =>
@@ -392,7 +384,7 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
       workspace,
       worktree,
       deps.paneShell?.(profileFile, deps.testWorkers) ??
-        terminalPaneShell(profileFile, undefined, deps.testWorkers, deps.nodeDir),
+        terminalPaneShell(profileFile, undefined, deps.testWorkers),
     );
     panes.set(seatId, { surface, worktree, workspace });
     return surface;
