@@ -17,6 +17,18 @@ import { pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { readVitestReportTotals, vitestVerdict } from "../apps/server/src/ci-vitest.ts";
 
+const RELATED_TEST_TIMEOUT_MS = 10 * 60 * 1000;
+
+/** A core change can make Vitest select every project; keep that check inside the seat's project. */
+export function relatedProject(cwd: string, base: string): "core" | null {
+  const changed = execFileSync("git", ["diff", "--name-only", `${base}...HEAD`, "--"], {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  return changed.split("\n").some((path) => path.startsWith("packages/core/")) ? "core" : null;
+}
+
 export function relatedBase(cwd: string): string {
   const git = (...args: string[]) =>
     execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -52,9 +64,15 @@ export async function checkRelated(cwd: string): Promise<number> {
     `--outputFile.json=${report}`,
     "--silent=passed-only",
   ];
+  const project = relatedProject(cwd, base);
+  if (project !== null) args.push(`--project=${project}`);
   const fd = openSync(join(dir, "output"), "w+", 0o600);
   try {
-    const result = spawnSync("pnpm", args, { cwd, stdio: ["inherit", fd, fd] });
+    const result = spawnSync("pnpm", args, {
+      cwd,
+      stdio: ["inherit", fd, fd],
+      timeout: RELATED_TEST_TIMEOUT_MS,
+    });
     const output = result.status === 0 ? "" : readFileSync(join(dir, "output"), "utf8");
     const totals = readVitestReportTotals(report);
     const verdict = totals ? vitestVerdict(result.status ?? 1, totals, output) : 1;
@@ -73,6 +91,8 @@ export async function checkRelated(cwd: string): Promise<number> {
     }
     await pipeline(createReadStream(join(dir, "output")), process.stdout, { end: false });
     if (result.error) console.error(`Affected tests could not start: ${result.error.message}`);
+    if (result.error?.code === "ETIMEDOUT")
+      console.error(`Affected tests exceeded the ${RELATED_TEST_TIMEOUT_MS / 60_000}-minute limit.`);
     if (result.signal) console.error(`Affected tests ended on signal ${result.signal}.`);
     if (!totals) console.error("Affected tests wrote no JSON report, so their result is unknown.");
     return result.status || 1;

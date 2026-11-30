@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
-import { relatedBase } from "../../../scripts/check-related.ts";
+import { relatedBase, relatedProject } from "../../../scripts/check-related.ts";
 
 const passedReport = {
   numFailedTests: 0,
@@ -50,6 +50,43 @@ it("rejects missing or unrelated default history and returns a verified immutabl
     git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"));
     git("checkout", "main");
     expect(() => relatedBase(dir)).toThrow();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("limits a core change to the core Vitest project", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mc-related-project-"));
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  try {
+    git("init", "-q", "-b", "main");
+    git(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "--allow-empty",
+      "-qm",
+      "fixture",
+    );
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    mkdirSync(join(dir, "packages", "core", "src"), { recursive: true });
+    writeFileSync(join(dir, "packages", "core", "src", "guard.ts"), "export {};\n");
+    git("add", ".");
+    git(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-qm",
+      "core",
+    );
+
+    expect(relatedProject(dir, relatedBase(dir))).toBe("core");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
