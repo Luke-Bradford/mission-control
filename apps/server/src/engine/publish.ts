@@ -91,8 +91,6 @@ const RERUN_RUN_MISSING = "a re-run Actions run was not in the list gh gave";
 export const CI_LOG_UNREADABLE = "(the CI log could not be read)";
 /** What a ciExcerpt says when the failed runs printed nothing to read. */
 export const EMPTY_LOG = "(the failed run's log was empty)";
-/** The park reason when an earlier PR is open on the run's branch. */
-export const EARLIER_PR_OPEN = "an earlier PR is open on this branch";
 /** Why setReviewStatus did not set the status. */
 export const REVIEW_STATUS_FAILED = "the mc/review status could not be set";
 /** `gh run view --log-failed` may print this much. */
@@ -1013,8 +1011,7 @@ export function createPublisher(deps: McToolsDeps): Publisher {
     | {
         number: number;
         createdAt: number;
-        closes: number[];
-        partOf: number[];
+        isDraft: boolean;
       }[]
     | null
   > {
@@ -1025,7 +1022,7 @@ export function createPublisher(deps: McToolsDeps): Publisher {
         `--repo=${repo}`,
         `--head=${branch}`,
         "--state=open",
-        "--json=number,createdAt,closingIssuesReferences,body",
+        "--json=number,createdAt,isDraft",
       ],
       { cwd: cwd() },
     );
@@ -1040,35 +1037,15 @@ export function createPublisher(deps: McToolsDeps): Publisher {
     const out: {
       number: number;
       createdAt: number;
-      closes: number[];
-      partOf: number[];
+      isDraft: boolean;
     }[] = [];
     for (const p of parsed) {
       const n = (p as { number?: unknown } | null)?.number;
       const at = Date.parse(String((p as { createdAt?: unknown } | null)?.createdAt));
       if (typeof n === "number" && Number.isSafeInteger(n) && !Number.isNaN(at)) {
-        const refs = (p as { closingIssuesReferences?: unknown }).closingIssuesReferences;
-        const closes = Array.isArray(refs)
-          ? refs
-              .filter((x) => {
-                const url = (x as { url?: unknown } | null)?.url;
-                // only an issue of this repository: another repository's #7 is not this ticket
-                return (
-                  typeof url === "string" &&
-                  url.toLowerCase().startsWith(`https://github.com/${repo.toLowerCase()}/issues/`)
-                );
-              })
-              .map((x) => (x as { number?: unknown }).number)
-              .filter((x): x is number => typeof x === "number")
-          : [];
-        const body = (p as { body?: unknown }).body;
-        const partOf =
-          typeof body === "string"
-            ? [...body.matchAll(/(?<![A-Za-z0-9])part of #(\d+)(?!\d|\w)/gi)].map((m) =>
-                Number(m[1]),
-              )
-            : [];
-        out.push({ number: n, createdAt: at, closes, partOf });
+        const isDraft = (p as { isDraft?: unknown }).isDraft;
+        if (typeof isDraft !== "boolean") continue;
+        out.push({ number: n, createdAt: at, isDraft });
       }
     }
     return out;
@@ -1174,43 +1151,19 @@ export function createPublisher(deps: McToolsDeps): Publisher {
       const open = await openOnBranch(repo, run.branch);
       if (open === null) return { ok: false, text: MC_PR_FAILED, transient: true };
       const mine = open.find((p) => p.createdAt >= run.startedAt);
-      if (mine !== undefined) return { ok: true, prNumber: mine.number };
-      // A ticket passes from run to run (restart, reassignment, handover) and the branch stays. A
-      // run adopts the open PR an earlier ended run on the same ticket recorded, however many
-      // runs back, while no other run on the ticket is live. It never adopts a
-      // PR merely because it happens to be open on that branch.
-      const onTicket = deps.store.runsOnTicket(run.repoId, run.ticket ?? "");
-      const othersLive = onTicket.some((other) => other.id !== run.id && other.endedAt === null);
-      const adopted = othersLive
-        ? undefined
-        : open.find((p) =>
-            onTicket.some(
-              (earlier) =>
-                earlier.id !== run.id &&
-                earlier.branch === run.branch &&
-                earlier.startedAt < run.startedAt &&
-                earlier.endedAt !== null &&
-                earlier.endedAt <= run.startedAt &&
-                earlier.loop?.prNumber === p.number,
-            ),
+      const adopted = mine ?? open[0];
+      // A branch has one PR. A manually opened or inherited PR is the run's PR, whatever its
+      // history or body says; opening another would duplicate CI and notifications.
+      if (adopted !== undefined) {
+        if (!adopted.isDraft) {
+          const drafted = await ghDo(
+            ["pr", "ready", String(adopted.number), `--repo=${repo}`, "--undo"],
+            "pr ready --undo",
           );
-      if (adopted !== undefined) return { ok: true, prNumber: adopted.number };
-      // A PR opened outside any run (by the controller, or by a seat with no run) has no run
-      // that recorded it. It is this run's when it is the only one open on the branch, it closes
-      // or says "Part of" this run's ticket, and no other run on the ticket has recorded it.
-      const lone = open.length === 1 ? open[0] : undefined;
-      const issue = issueOf(run);
-      if (
-        lone !== undefined &&
-        issue !== null &&
-        (lone.closes.includes(issue) || lone.partOf.includes(issue)) &&
-        !deps.store
-          .runsOnTicket(run.repoId, run.ticket ?? "")
-          .some((other) => other.id !== run.id && other.loop?.prNumber === lone.number)
-      ) {
-        return { ok: true, prNumber: lone.number };
+          if (!drafted.ok) return drafted;
+        }
+        return { ok: true, prNumber: adopted.number };
       }
-      if (open.length > 0) return { ok: false, text: EARLIER_PR_OPEN, transient: false };
 
       const known = await readKnown(deps, "draft_pr");
       const own = { repo, issue: ticket.issue, known };
