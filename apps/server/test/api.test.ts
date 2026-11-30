@@ -10022,6 +10022,7 @@ describe("operator token", () => {
   let guarded: FastifyInstance;
 
   beforeEach(async () => {
+    withCrew();
     guarded = buildApp({
       config,
       store,
@@ -10032,6 +10033,7 @@ describe("operator token", () => {
       supervisor: stubSupervisor(),
       updater: stubUpdater(),
       operatorToken: "tok-1",
+      controllerToken: "ctl-1",
       consumeBootstrapCapability: () => true,
     });
     await guarded.ready();
@@ -10063,6 +10065,27 @@ describe("operator token", () => {
     );
     expect(crewPause.statusCode).toBe(401);
     expect(store.getSetting("crew.paused")).toBeNull();
+  });
+
+  it("accepts the controller's first seat message after the server starts", async () => {
+    const response = await guardedPost(
+      "/api/seats/guido-1/message",
+      { [CONTROLLER_HEADER]: "ctl-1" },
+      { text: "Check the restart." },
+    );
+
+    expect(response.statusCode, response.body).toBe(200);
+  });
+
+  it("refuses a seat message with an invalid controller token", async () => {
+    const response = await guardedPost(
+      "/api/seats/guido-1/message",
+      { [CONTROLLER_HEADER]: "wrong" },
+      { text: "Check the restart." },
+    );
+
+    expect(response.statusCode).toBe(401);
+    expect(response.json()).toEqual({ error: OPERATOR_TOKEN_REQUIRED });
   });
 
   it("requires the operator token for PR flow", async () => {

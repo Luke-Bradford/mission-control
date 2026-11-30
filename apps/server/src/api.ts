@@ -1311,14 +1311,14 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   const COMMS_ITEM_KEY = /^(?:comms-open|tag:[^:]+|message:[^:]+):(comms:\d+)$/;
   const CONTROLLER_HOLD_REFUSED =
     "the controller does not hold or release merges; tell FLIGHT what is wrong";
-  if (deps.controllerToken !== undefined && deps.operatorToken !== undefined) {
-    const { controllerToken, operatorToken: held } = deps;
+  const controllerToken = deps.controllerToken;
+  const controllerRequest = (req: FastifyRequest): boolean =>
+    controllerToken !== undefined &&
+    operatorTokenMatches(controllerToken, req.headers[CONTROLLER_HEADER]);
+  if (controllerToken !== undefined) {
     app.addHook("onRequest", async (req) => {
-      const given = req.headers[CONTROLLER_HEADER];
-      delete req.headers[CONTROLLER_HEADER];
-      if (!operatorTokenMatches(controllerToken, given)) return;
+      if (!controllerRequest(req)) return;
       controllerRequests.add(req);
-      req.headers[OPERATOR_HEADER] = held;
     });
   }
   /**
@@ -1347,6 +1347,13 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   if (operatorToken !== undefined) {
     app.addHook("onRequest", async (req, reply) => {
       const path = req.routeOptions.url ?? req.url;
+      // Check the controller key here as well as in its attribution hook. This is the authorization
+      // boundary, so a controller request never depends on another hook having run first.
+      const fromController = controllerRequests.has(req) || controllerRequest(req);
+      if (fromController) {
+        controllerRequests.add(req);
+        req.headers[OPERATOR_HEADER] = operatorToken;
+      }
       if (
         req.method !== "GET" &&
         req.method !== "HEAD" &&
@@ -1357,6 +1364,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
           path === "/api/previews/:pr/activity" &&
           req.headers[PREVIEW_ACTIVITY_HEADER] !== undefined
         ) &&
+        !fromController &&
         !operatorTokenMatches(operatorToken, req.headers[OPERATOR_HEADER])
       ) {
         return reply.code(401).send({ error: OPERATOR_TOKEN_REQUIRED });
