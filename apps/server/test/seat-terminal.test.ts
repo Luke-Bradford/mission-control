@@ -28,13 +28,13 @@ import {
   terminalSuite,
 } from "../src/sessions/terminal.ts";
 import { Store } from "../src/store.ts";
-import { blockedHere } from "./sandbox-gaps.ts";
+import { blockedHere, inSeatSandbox } from "./sandbox-gaps.ts";
 
 const SEAT = "guido-eb";
 const RUN = "run-1";
 const OTHER = "guido-ae";
 const OTHER_RUN = "run-2";
-const seatbeltBlocked = await blockedHere("seatbelt");
+const seatbeltBlocked = (await blockedHere("seatbelt")) || inSeatSandbox();
 /** Stands in for the guard's full-suite classification: a command naming `suite` is one. */
 const suiteOf = ({ command }: { command: string }) =>
   /suite/.test(command) ? "pnpm -s test" : null;
@@ -525,14 +525,20 @@ describe("seat terminal", () => {
     expect(cmux.closePane).not.toHaveBeenCalled();
   });
 
-  it("runs each command with CI=1, so a bare vitest runs once instead of watching", async () => {
+  it("runs each command with CI and seat-sandbox markers", async () => {
     // The pane is a terminal: without CI, vitest starts watch mode and never returns.
     vi.stubEnv("CI", "");
     try {
       const t = terminal(paneCmux());
       await expect(
-        t.run({ seatId: SEAT, runId: RUN, worktree, command: 'echo "CI=$CI"', timeoutMs: 10_000 }),
-      ).resolves.toMatchObject({ output: "CI=1\n", exitCode: 0 });
+        t.run({
+          seatId: SEAT,
+          runId: RUN,
+          worktree,
+          command: `echo "CI=$CI ${SEAT_SANDBOX_ENV}=$${SEAT_SANDBOX_ENV}"`,
+          timeoutMs: 10_000,
+        }),
+      ).resolves.toMatchObject({ output: `CI=1 ${SEAT_SANDBOX_ENV}=1\n`, exitCode: 0 });
     } finally {
       vi.unstubAllEnvs();
     }

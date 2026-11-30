@@ -507,7 +507,7 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
         // CI=1: the pane is a terminal, so a bare `vitest` would start watch mode and never end
         await writeFile(
           files.command,
-          `cd ${shellQuote(worktree)} || exit 1\nexport CI=1\n${command}\n`,
+          `cd ${shellQuote(worktree)} || exit 1\nexport CI=1 ${SEAT_SANDBOX_ENV}=1\n${command}\n`,
         );
         // bash, whatever the pane's shell: PIPESTATUS keeps the command's own exit code past tee
         await writeFile(

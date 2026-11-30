@@ -77,7 +77,8 @@ const otherVersionText = (name: string, got: string, allowed: string): string =>
 
 /**
  * Compares one group of direct dependencies. `ok` says whether an added entry's value fits the
- * named version. Each new named package goes into `added`.
+ * named version; `kept` whether a changed existing entry is still acceptable. Each new named
+ * package goes into `added`.
  */
 function compareDeps(
   before: Record<string, unknown>,
@@ -87,10 +88,13 @@ function compareDeps(
   ok: (value: unknown, version: string) => string | null,
   problems: string[],
   added: string[],
+  kept: (was: unknown, now: unknown) => boolean = () => false,
 ): void {
   for (const [name, value] of Object.entries(after)) {
     if (Object.hasOwn(before, name)) {
-      if (!same(before[name], value)) problems.push(`changes ${name} in ${where}`);
+      if (!same(before[name], value) && !kept(before[name], value)) {
+        problems.push(`changes ${name} in ${where}`);
+      }
       continue;
     }
     const pkg = allowed.find((p) => p.name === name);
@@ -149,10 +153,129 @@ export function manifestChange(
 }
 
 /**
+ * A pnpm version or snapshot key split into its base and its top-level peer groups:
+ * `0.45.2(a@1)(b@2(c@3))` gives `0.45.2` and `a@1`, `b@2(c@3)`. Null when the brackets do not
+ * balance or anything sits between groups.
+ */
+function splitPeers(id: string): { base: string; peers: string[] } | null {
+  const at = id.indexOf("(");
+  if (at === -1) return { base: id, peers: [] };
+  const peers: string[] = [];
+  let depth = 0;
+  let start = at;
+  for (let i = at; i < id.length; i++) {
+    const c = id[i];
+    if (c === "(") {
+      if (depth === 0) {
+        if (i !== start) return null;
+        start = i + 1;
+      }
+      depth++;
+    } else if (c === ")") {
+      depth--;
+      if (depth < 0) return null;
+      if (depth === 0) {
+        peers.push(id.slice(start, i));
+        start = i + 1;
+      }
+    }
+  }
+  return depth === 0 && start === id.length ? { base: id.slice(0, at), peers } : null;
+}
+
+/** A peer group `name@version`, a scoped name included. */
+function peerParts(peer: string): { name: string; version: string } | null {
+  const open = peer.indexOf("(");
+  const at = peer.lastIndexOf("@", open === -1 ? peer.length : open);
+  return at > 0 ? { name: peer.slice(0, at), version: peer.slice(at + 1) } : null;
+}
+
+/**
+ * The peers `now` gains over `was` when installing a named package re-keys an existing entry:
+ * the same base, every old peer kept as it was, and each new peer a named package at its named
+ * version. Null for any other change.
+ */
+function peersGained(
+  was: string,
+  now: string,
+  allowed: readonly AllowedPackage[],
+): { name: string; version: string }[] | null {
+  const a = splitPeers(was);
+  const b = splitPeers(now);
+  if (a === null || b === null || a.base !== b.base) return null;
+  const rest = [...b.peers];
+  for (const peer of a.peers) {
+    const i = rest.indexOf(peer);
+    if (i === -1) return null;
+    rest.splice(i, 1);
+  }
+  if (rest.length === 0) return null;
+  const gained: { name: string; version: string }[] = [];
+  for (const peer of rest) {
+    const p = peerParts(peer);
+    const pkg = p === null ? undefined : allowed.find((x) => x.name === p.name);
+    if (p === null || pkg === undefined) return null;
+    if (p.version !== pkg.version && !p.version.startsWith(`${pkg.version}(`)) return null;
+    gained.push(p);
+  }
+  return gained;
+}
+
+/** The snapshot fields a resolved peer is listed in. */
+const PEER_FIELDS = ["dependencies", "optionalDependencies"] as const;
+
+/**
+ * Whether snapshot `now` is snapshot `was` with each gained peer added, at the version its key
+ * names, to its dependencies or optionalDependencies, and nothing else changed.
+ */
+function snapshotGains(
+  was: unknown,
+  now: unknown,
+  gained: readonly { name: string; version: string }[],
+): boolean {
+  if (!isObject(was) || !isObject(now)) return false;
+  const rest: Record<string, unknown> = { ...now };
+  for (const field of PEER_FIELDS) {
+    if (isObject(now[field])) rest[field] = { ...now[field] };
+  }
+  for (const { name, version } of gained) {
+    const field = PEER_FIELDS.find((f) => {
+      const deps = rest[f];
+      const old = was[f];
+      return (
+        isObject(deps) && deps[name] === version && !(isObject(old) && Object.hasOwn(old, name))
+      );
+    });
+    if (field === undefined) return false;
+    const deps = rest[field] as Record<string, unknown>;
+    delete deps[name];
+    if (Object.keys(deps).length === 0 && !Object.hasOwn(was, field)) delete rest[field];
+  }
+  return same(was, rest);
+}
+
+/** Whether snapshot `id`, gone from `now`, is there under a new key that only gains named peers. */
+function rekeyed(
+  id: string,
+  record: unknown,
+  was: Record<string, unknown>,
+  now: Record<string, unknown>,
+  allowed: readonly AllowedPackage[],
+): boolean {
+  return Object.entries(now).some(([newId, newRecord]) => {
+    if (Object.hasOwn(was, newId)) return false;
+    const gained = peersGained(id, newId, allowed);
+    return gained !== null && snapshotGains(record, newRecord, gained);
+  });
+}
+
+/**
  * What goes beyond the named packages in a parsed pnpm lockfile: each importer may only gain
  * direct entries for them, resolved at the named version (a peer suffix allowed). `packages` and
  * `snapshots` may only gain records (their dependencies, shown in the PR's lockfile diff): a
- * record already there keeps its resolution, integrity and the rest exactly.
+ * record already there keeps its resolution, integrity and the rest exactly. One exception: a
+ * named package that is an optional peer of an installed one re-keys it, so an existing importer
+ * entry or snapshot may gain the named packages in its peer suffix, and nothing else.
  */
 export function lockfileProblems(
   before: unknown,
@@ -175,8 +298,11 @@ export function lockfileProblems(
       continue;
     }
     for (const [id, record] of Object.entries(was)) {
-      if (!Object.hasOwn(now, id)) problems.push(`removes ${key} ${id}`);
-      else if (!same(record, now[id])) problems.push(`changes ${key} ${id}`);
+      if (!Object.hasOwn(now, id)) {
+        if (key !== "snapshots" || !rekeyed(id, record, was, now, allowed)) {
+          problems.push(`removes ${key} ${id}`);
+        }
+      } else if (!same(record, now[id])) problems.push(`changes ${key} ${id}`);
     }
     if (key === "packages") {
       for (const [id, record] of Object.entries(now)) {
@@ -218,6 +344,16 @@ export function lockfileProblems(
     }
     return null;
   };
+  const kept = (was: unknown, now: unknown): boolean => {
+    if (!isObject(was) || !isObject(now)) return false;
+    const version = new Set(["version"]);
+    return (
+      typeof was.version === "string" &&
+      typeof now.version === "string" &&
+      same(withoutKeys(was, version), withoutKeys(now, version)) &&
+      peersGained(was.version, now.version, allowed) !== null
+    );
+  };
   const fields = new Set<string>(DEP_FIELDS);
   const added: string[] = [];
   for (const [id, imp] of Object.entries(after.importers)) {
@@ -236,7 +372,7 @@ export function lockfileProblems(
         problems.push(`has an importer ${id} ${field} that is not an object`);
         continue;
       }
-      compareDeps(bf, af, `importer ${id} ${field}`, allowed, resolved, problems, added);
+      compareDeps(bf, af, `importer ${id} ${field}`, allowed, resolved, problems, added, kept);
     }
   }
   for (const id of Object.keys(b.importers)) {
