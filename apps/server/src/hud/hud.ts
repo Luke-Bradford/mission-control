@@ -330,7 +330,15 @@ function loopViews(
         stop: null,
         lastOutputAt: lastOutput,
       };
-      return { agent, runs, latest, view, seatRow, unreportedIdle: waitingOn !== null, waitingForLoop };
+      return {
+        agent,
+        runs,
+        latest,
+        view,
+        seatRow,
+        unreportedIdle: waitingOn !== null,
+        waitingForLoop,
+      };
     }
     const loop = agent.loop;
     const st = status.get(collectorName(loop.kind, loop.id));
@@ -361,7 +369,15 @@ function loopViews(
       stop,
       lastOutputAt: lastOutput,
     };
-    return { agent, runs, latest, view, seatRow: null, unreportedIdle: false, waitingForLoop: false };
+    return {
+      agent,
+      runs,
+      latest,
+      view,
+      seatRow: null,
+      unreportedIdle: false,
+      waitingForLoop: false,
+    };
   });
 }
 
