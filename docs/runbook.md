@@ -3215,7 +3215,7 @@ keep their permission checks.
   `hub` (column `sender_kind`; a Comms read returns it as `senderKind`). The hub sets it from how
   the request was made, never from the text. `operator` is a person using the app (sender
   `CAPCOM`). The controller sends with its own token (`<data dir>/controller-token`, header
-  `x-mc-controller`, new each boot), as `CONTROLLER`; it passes where the operator token does, except
+  `x-mc-controller`, retained across restarts), as `CONTROLLER`; it passes where the operator token does, except
   merge holds and brief choices, which refuse it, and a `CONTROLLER` line wakes FLIGHT as `CAPCOM` does. FLIGHT's `mc operator`
   sends are FLIGHT's. The hub's own messages are `hub`, sent as `MC`, never `CAPCOM`. Rows stored
   before this have no kind (`senderKind` is null) and keep their old sender.
