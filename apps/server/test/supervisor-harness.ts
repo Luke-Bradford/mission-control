@@ -600,7 +600,12 @@ async function noKeepers(): Promise<void> {
   for (const name of readdirSync(crewFolder)) {
     if (!/^k-[0-9a-f]{12}$/.test(name)) continue;
     await endKeeper(join(crewFolder, name), 500);
-    rmSync(join(crewFolder, name), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    rmSync(join(crewFolder, name), {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 100,
+    });
   }
 }
 
