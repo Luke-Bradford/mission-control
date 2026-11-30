@@ -368,12 +368,7 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
   const pollMs = deps.pollMs ?? 500;
   const profileDir = deps.profileDir ?? `${deps.dir}-profiles`;
   const panes = new Map<string, { surface: string; worktree: string; workspace: string }>();
-  const save = () =>
-    deps.state?.set(
-      JSON.stringify(
-        [...panes].map(([seat, pane]) => ({ seat, ...pane })),
-      ),
-    );
+  const save = () => deps.state?.set(JSON.stringify([...panes].map(([seat, pane]) => ({ seat, ...pane }))));
   try {
     const saved = JSON.parse(deps.state?.get() ?? "[]") as unknown;
     if (Array.isArray(saved))
