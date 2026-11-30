@@ -53,6 +53,7 @@ import {
   trustMenu,
   withKeeperFallback,
 } from "../src/runtime/cmux-session.ts";
+import { processInfo } from "../src/runtime/keeper.ts";
 import type { CrewSession } from "../src/runtime/session.ts";
 import { patchCmuxState } from "./fake-cmux-lock.ts";
 
@@ -392,7 +393,7 @@ describe("startCmuxSession", () => {
       "exec 'claude' '--session-id'",
     );
     expect(h.session.pid).toBe(ALIVE);
-    expect(h.saved).toEqual([
+    expect(h.saved).toMatchObject([
       { workspace: ws.id, pid: null, sessionId: h.sessionId },
       { workspace: ws.id, pid: ALIVE, sessionId: h.sessionId },
     ]);
@@ -721,7 +722,7 @@ describe("startCmuxSession", () => {
     await wait(() => h.events.some((e) => e.kind === "exit"));
     expect(h.events.find((e) => e.kind === "exit")).toMatchObject({ reason: CMUX_ENDED });
     // still saved: the run's end or restart closes it, so no bare shell is left behind
-    expect(h.saved.at(-1)).toEqual({
+    expect(h.saved.at(-1)).toMatchObject({
       workspace: h.workspace(),
       pid: claude,
       sessionId: h.sessionId,
@@ -1998,6 +1999,44 @@ describe("with no cmux record of the session", () => {
           sessionId: "b-session",
         }),
       ).toBe(true);
+      expect(gonePid(b.pid as number)).toBe(true);
+    } finally {
+      b.kill("SIGKILL");
+    }
+  });
+
+  it("with cmux unable to list, run A's stop on a pid now B's stops nothing unless its start time proves it A's (#2381)", async () => {
+    const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    const b = sleeper();
+    try {
+      await wait(() => processInfo(b.pid as number) !== null);
+      patch((s) => {
+        s.workspaces = [{ id: seat, ref: "workspace:1", name: "flight-1", cwd: root }];
+        s.sessionsFailUntil = Date.now() + 60_000;
+      });
+      const logged: string[] = [];
+      const stop = (extra: { pidStart?: number }) =>
+        stopSeatClaude(fake(), seat, b.pid as number, {
+          graceMs: 100,
+          runId: "run-a",
+          sessionId: "a-session",
+          reason: "its run ended",
+          log: (m) => logged.push(m),
+          ...extra,
+        });
+      // nothing proves the pid A's: it stops nothing and says so, so the close or start retries
+      expect(await stop({})).toBe(false);
+      expect(gonePid(b.pid as number)).toBe(false);
+      expect(
+        logged.some((m) => m.includes("not stopping run-a") && m.includes("would not list")),
+      ).toBe(true);
+      // A's Claude started at another time: the pid is reused, A's is gone, B's stays
+      expect(await stop({ pidStart: 0 })).toBe(true);
+      expect(gonePid(b.pid as number)).toBe(false);
+      expect((state().sent ?? []).map((m) => m.text)).not.toContain("/exit");
+      // the start time A saved is this process's: it is A's, and it is stopped by signal
+      const started = processInfo(b.pid as number)?.startedAt as number;
+      expect(await stop({ pidStart: started })).toBe(true);
       expect(gonePid(b.pid as number)).toBe(true);
     } finally {
       b.kill("SIGKILL");

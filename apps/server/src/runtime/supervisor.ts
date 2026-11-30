@@ -1002,7 +1002,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
   const stopInSeat = (
     workspace: string,
     pid: number | null,
-    why: { runId: string | null; sessionId?: string; reason: string },
+    why: { runId: string | null; sessionId?: string; pidStart?: number; reason: string },
   ) =>
     cmux === null
       ? Promise.resolve(pid === null || !pidAlive(pid))
@@ -1010,6 +1010,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
           ...(deps.cmuxExitGraceMs === undefined ? {} : { graceMs: deps.cmuxExitGraceMs }),
           ...(why.runId === null ? {} : { runId: why.runId }),
           ...(why.sessionId === undefined ? {} : { sessionId: why.sessionId }),
+          ...(why.pidStart === undefined ? {} : { pidStart: why.pidStart }),
           reason: why.reason,
           log,
         });
@@ -1071,6 +1072,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         workspace?: unknown;
         pid?: unknown;
         sessionId?: unknown;
+        pidStart?: unknown;
         source?: { path?: unknown; lines?: unknown };
       } | null;
       if (v === null || typeof v.workspace !== "string") return null;
@@ -1078,6 +1080,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       return {
         workspace: v.workspace,
         pid: typeof v.pid === "number" ? v.pid : null,
+        ...(typeof v.pidStart === "number" ? { pidStart: v.pidStart } : {}),
         ...(typeof v.sessionId === "string" ? { sessionId: v.sessionId } : {}),
         ...(typeof src?.path === "string" && typeof src.lines === "number"
           ? { source: { path: src.path, lines: src.lines } }
@@ -1126,6 +1129,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         !(await stopInSeat(saved.workspace, saved.pid, {
           runId,
           ...(saved.sessionId === undefined ? {} : { sessionId: saved.sessionId }),
+          ...(saved.pidStart === undefined ? {} : { pidStart: saved.pidStart }),
           reason: "its run's workspace is closed",
         }))
       ) {
@@ -4067,6 +4071,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       workspace: saved.workspace,
       ...(durable ? { seatWorkspace: saved.workspace } : {}),
       pid: saved.pid,
+      ...(saved.pidStart === undefined ? {} : { pidStart: saved.pidStart }),
       // the durable cursor outlives the workspace setting, which a fresh resume has not yet given one
       source: savedSource(runId) ?? saved.source ?? null,
     });

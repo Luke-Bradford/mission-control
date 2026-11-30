@@ -202,7 +202,11 @@ workspace's shell.
   The hub saves the run's Claude session id with its pid, and updates it after a `/clear`. If
   `cmux sessions` lists that pid under another session, the number has been reused (by the next
   run's Claude, say): nothing is typed or signalled, and the hub logs `not stopping <run>'s Claude
-  (pid <n>) ...: pid <n> now runs session <id>, not <id>`.
+  (pid <n>) ...: pid <n> now runs session <id>, not <id>`. The hub also saves when that process
+  started (`ps` lstart). A pid cmux does not list under the run's session is stopped only when its
+  start time matches; a different one is a reused pid and is left alone. When neither can be
+  checked (cmux will not list its agents, `ps` will not answer), nothing is stopped: the close or
+  start fails and is retried, logged as `not stopping <run>'s Claude ...`.
 - **After a launch** the run's own Claude has a minute to show, counted from the moment the start
   is ready: a `cmux sessions` record with the run's session id, or its transcript written since
   the start. Time with a dialog open on its screen (an MCP approval, say) does not count. The
