@@ -186,3 +186,55 @@ It opens a shell workspace, lists it as "Yours" with no agent, writes a marker t
 back, checks an app on a free port reads as not answering, and closes it with the cmux command.
 It prints the raw `list-status`, `list-workspaces`, `sessions` and `agent inbox` output. Compare
 that with `apps/server/test/fixtures/fake-cmux.mjs` and fix the fake where they differ.
+
+## A seat's own workspace across runs and hub restarts
+
+Each seat keeps one cmux workspace, and every run is launched by typing its launcher into that
+workspace's shell.
+
+- **Ending a run** stops its Claude by the pid saved for that run. The hub types Escape and `/exit`
+  only when `cmux sessions` lists that pid as the only live Claude in the workspace, then sends
+  SIGTERM and SIGKILL if it has not quit after 5 seconds. If another Claude is listed there (the
+  next run's, say), or cmux does not list this one, nothing is typed: the pid gets SIGTERM, then
+  SIGKILL. The workspace stays open with its shell free. Every stop is logged as `stopping <run>'s
+  Claude (pid <n>) in <workspace> (<reason>), <typing /exit | by signal only: why>`. A start that
+  fails stops the Claude its launcher ran the same way, by signal, with one such line a signal.
+  The hub saves the run's Claude session id with its pid, and updates it after a `/clear`. If
+  `cmux sessions` lists that pid under another session, the number has been reused (by the next
+  run's Claude, say): nothing is typed or signalled, and the hub logs `not stopping <run>'s Claude
+  (pid <n>) ...: pid <n> now runs session <id>, not <id>`. The hub also saves when that process
+  started (`ps` lstart). A pid cmux does not list under the run's session is stopped only when its
+  start time matches; a different one is a reused pid and is left alone. When neither can be
+  checked (no session or start time saved, cmux will not list its agents, `ps` will not answer),
+  nothing is stopped: the close or start fails and is retried, logged as `not stopping <run>'s
+  Claude ...`. A record saved before the session id was kept uses the run's own session id. A
+  record saved before start times were kept takes its process's own start time only when that
+  process started before the running hub did (a Claude this hub launched never has), and saves it
+  back; that is how a run live across the Update to this change can still be stopped. The
+  launcher's pid (a start that fails, or a close before the hub saved a pid) counts as the run's only
+  if its process started before the launcher wrote the pid file. After a hub restart the run keeps
+  the start time it saved; one is never read afresh from a pid that may have been reused.
+- **After a launch** the run's own Claude has a minute to show, counted from the moment the start
+  is ready: a `cmux sessions` record with the run's session id, or its transcript written since
+  the start. Time with a dialog open on its screen (an MCP approval, say) does not count. The
+  minute holds while `cmux sessions` fails too: then only the transcript counts. If neither comes, the hub logs
+  `the run's own Claude did not answer after its start`, tells FLIGHT in Comms and takes the run
+  back once, stopping that Claude by its pid first. A second time is handled as a crash.
+- **Before a launch** the hub stops any Claude still running in the seat's workspace: the run's own
+  saved one, and any live one cmux lists there. If one will not stop, or `cmux sessions` cannot
+  say what runs there, the start is refused ("a Claude still runs in the seat's workspace and
+  would not stop"). A launch is never typed into a running Claude. A live Claude whose run is
+  still open (not ended) is never stopped by another run's start: the start is refused instead,
+  and the hub logs `run <id>, still open, has its Claude (pid <n>) running; <run> does not start
+  and stops nothing`.
+- **After a hub restart** a run whose Claude is still alive in the seat's workspace is taken over,
+  even while `cmux sessions` fails. Nothing is launched and the run keeps its MCP token, so its mc
+  tools keep working.
+- **When a seat's Claude exits**, the hub log says who or what ended it: `<seat>: run <id>'s CLI
+  exited, ended by engine` (or `operator`, or `on its own`, with its code, signal or reason). One
+  that exits on its own also logs `Claude exited in the seat's workspace (<which check found it
+  gone>)` with the last lines of its screen.
+- **A Claude that exits just after its report and push** (the last report under 10 minutes old,
+  pushed after it) has not failed. An engine ticket run stays open on its seat, idle with no
+  process, and the engine sets it aside as usual: its PR stays owned and goes on to CI, review and
+  ready. Any other run ends `ok`, and the seat goes idle.

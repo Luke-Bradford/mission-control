@@ -3016,13 +3016,21 @@ export class Store {
     lists: new Map(),
   };
 
-  /** Branches from durable merged-PR history, retained after the live PR cache drops them. */
+  /**
+   * Branches from durable merged-PR history, retained after the live PR cache drops them, and the
+   * branches of runs whose merge step the engine has done: the poll that records the merge can come
+   * after the next slice starts.
+   */
   mergedPullRequestBranches(repoId: RepoId): string[] {
     return (
       this.statement(
-        `SELECT DISTINCT json_extract(record, '$.branch') AS branch FROM pr_history
-         WHERE repo_id = ? AND json_extract(record, '$.branch') IS NOT NULL`,
-      ).all(repoId) as { branch: string }[]
+        `SELECT json_extract(record, '$.branch') AS branch FROM pr_history
+         WHERE repo_id = ? AND json_extract(record, '$.branch') IS NOT NULL
+         UNION
+         SELECT branch FROM runs INDEXED BY runs_merging_started
+         WHERE json_extract(loop, '$.merging') > '' AND repo_id = ? AND branch IS NOT NULL
+           AND EXISTS (SELECT 1 FROM json_each(loop, '$.merging.done') WHERE value = 'merge')`,
+      ).all(repoId, repoId) as { branch: string }[]
     ).map((row) => row.branch);
   }
 
@@ -5912,6 +5920,18 @@ export class Store {
          ON CONFLICT(run_id, sha) DO NOTHING`,
       )
       .run(c.runId, c.repoId, c.branch, c.sha, c.at, c.followed === true ? 1 : 0);
+  }
+
+  /** Moves a run, and the commits it made on its old branch, to a renamed branch. */
+  moveRunBranch(runId: string, from: string, to: string): void {
+    this.transaction(() => {
+      this.db
+        .prepare("UPDATE runs SET branch = ? WHERE id = ? AND branch = ?")
+        .run(to, runId, from);
+      this.db
+        .prepare("UPDATE run_commits SET branch = ? WHERE run_id = ? AND branch = ?")
+        .run(to, runId, from);
+    });
   }
 
   commitLines(sha: string): { additions: number | null; deletions: number | null } | null {

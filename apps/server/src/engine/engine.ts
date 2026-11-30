@@ -1,4 +1,5 @@
 import { checkBriefDispatch, withoutBriefDispatch } from "../brief/dispatch-context.ts";
+import { parseTicket } from "../run/view.ts";
 /**
  * The engine drives each looped run from report to merged. It holds no state a restart would
  * lose for reconciliation: every pass rebuilds a snapshot from stored facts, asks `reconcile`
@@ -113,6 +114,7 @@ import {
   minorNotPostedText,
   modeOfSeat,
   NEW_LOOP,
+  PLAN_SIZES,
   parkedEventText,
   parkHold,
   pendingSeatWork,
@@ -483,13 +485,17 @@ export type SyncMainResult =
 /** onChain key for superviseReviews (never a run id). */
 const REVIEWS_CHAIN = "\0reviews";
 
+/** A large review waits briefly for a Claude RETRO seat before another reviewer takes it. */
+export const CLAUDE_REVIEWER_WAIT_MS = 15 * 60_000;
+
 /**
  * The review seat for a seat's runs: the first review-loop seat (config order) of its crew session
  * that is not retiring; null when there is none (the operator reviews). With a `role` (the run's
  * profile names one), the first such seat of that role is preferred. With `avail`, the first of those
  * whose account is not at its stop and has no review starting or running is preferred. When every
  * available reviewer is busy, the first non-stopped seat keeps the queued review; when every account
- * is at its stop, the first stands, so its reviews wait rather than vanish. With `avail.avoid`, seats
+ * is at its stop, the first stands, so its reviews wait rather than vanish. Size M and larger reviews
+ * wait briefly for a Claude reviewer before another free reviewer takes them. With `avail.avoid`, seats
  * in it are passed over while any other seat qualifies (a review that went over its token budget on a
  * seat is retried on another).
  */
@@ -503,6 +509,10 @@ export function reviewerOf(
     avoid?: ReadonlySet<string>;
     /** Seats on this account are never chosen (a second review runs on another account). */
     exceptAccount?: string;
+    /** The ticket Size, if this is a crew review. */
+    ticketSize?: string | null;
+    /** When this review first waited for a Claude reviewer. */
+    claudeWaitSince?: number;
   },
 ): CrewSeatConfig | null {
   const session = (config.crew?.sessions ?? []).find((s) => s.seats.some((x) => x.id === seatId));
@@ -521,6 +531,20 @@ export function reviewerOf(
   );
   const others = notStopped.filter((x) => !avail.avoid?.has(x.id));
   const from = others.length > 0 ? others : notStopped;
+  const claude = from.filter(
+    (x) => config.accounts.find((account) => account.id === x.accountId)?.vendor === "claude",
+  );
+  const freeClaude = claude.find((x) => !busy.has(x.id));
+  const largeReview =
+    avail.ticketSize !== undefined &&
+    avail.ticketSize !== null &&
+    PLAN_SIZES.includes(avail.ticketSize);
+  const waitsForClaude =
+    largeReview &&
+    (avail.claudeWaitSince === undefined ||
+      avail.now - avail.claudeWaitSince < CLAUDE_REVIEWER_WAIT_MS);
+  if (freeClaude !== undefined && waitsForClaude) return freeClaude;
+  if (claude.length > 0 && waitsForClaude) return claude[0] ?? null;
   return from.find((x) => !busy.has(x.id)) ?? from[0] ?? pool[0] ?? null;
 }
 
@@ -608,10 +632,26 @@ export function createEngine(deps: EngineDeps): Engine {
     // while FLIGHT's second review of the head is the one wanted, it runs on another account
     const sha = store.runPush(run.id)?.sha;
     const second = sha === undefined ? undefined : run.loop?.flightSecondReview?.[sha];
+    const ticket = run.ticket === null ? null : parseTicket(run.ticket);
+    const ticketSize =
+      ticket?.repoId === run.repoId ? store.boardItem(run.repoId, ticket.number)?.size : undefined;
+    const claudeWaitSince =
+      sha === undefined
+        ? undefined
+        : store
+            .reviewsOfRun(run.id)
+            .filter((review) => review.sha === sha && review.epoch === run.loop?.epoch)
+            .reduce<number | undefined>(
+              (earliest, review) =>
+                earliest === undefined ? review.createdAt : Math.min(earliest, review.createdAt),
+              undefined,
+            );
     return reviewerOf(config, run.agentId, reviewRoleOf(run), {
       store,
       now: now(),
       avoid: budgetFailedSeats(store, run),
+      ticketSize,
+      claudeWaitSince,
       ...(second !== undefined && second.epoch === run.loop?.epoch
         ? { exceptAccount: second.firstAccountId }
         : {}),
@@ -2758,6 +2798,30 @@ export function createEngine(deps: EngineDeps): Engine {
     if (run.endedAt === null) {
       await recoverCiRelay(run, input, at);
       await recoverFixRelay(run, input, at, mergeAllowed);
+    }
+    const repo = config.repos.find((candidate) => candidate.id === run.repoId);
+    if (
+      run.endedAt === null &&
+      repo?.review !== undefined &&
+      input.phase === "review" &&
+      pushed !== null &&
+      pr?.state === "open" &&
+      pr.headSha === pushed.sha
+    ) {
+      const verdict = repoBotVerdict(repo.review, pr);
+      const blocking = verdict === "changes" ? 1 : 0;
+      const recorded = store
+        .reviewsOfRun(run.id)
+        .filter(
+          (review) =>
+            review.seatId === REPO_BOT_SEAT &&
+            review.epoch === input.epoch &&
+            review.sha === pushed.sha &&
+            review.state === "reported",
+        )
+        .at(-1);
+      if (verdict !== "pending" && recorded !== undefined && recorded.blocking !== blocking)
+        store.setReviewState(recorded.id, ["reported"], "superseded", { at });
     }
     const snap = snapshot(run, input, at, mergeAllowed);
     // a commit on top of the seat's push (a main merge, a doc edit): the PR head follows the push

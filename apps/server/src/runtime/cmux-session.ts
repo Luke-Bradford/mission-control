@@ -29,7 +29,7 @@ import { CMUX_CLEAR_MARK } from "../run/streamjson.ts";
 import { toolResultBytes } from "../telemetry/prompt-cost.ts";
 import { sleep, str } from "../util.ts";
 import type { Cmux, CmuxAgent } from "./cmux.ts";
-import { pidAlive } from "./keeper.ts";
+import { pidAlive, processInfo } from "./keeper.ts";
 import { type CrewSession, SessionControlError } from "./session.ts";
 
 /** The hub's record of a run's workspace: `{"workspace": uuid, "pid": n | null}`. */
@@ -42,6 +42,7 @@ export const cmuxKeeperKey = (runId: string) => `cmux.keeper:${runId}`;
 
 export const CMUX_START_FAILED = "cmux did not start Claude";
 export const CMUX_ENDED = "the Claude process in cmux ended";
+export const CMUX_RESTORED_WITHOUT_SETTINGS = "cmux restored the agent without the hub's settings";
 /** What the seat is told when a message is too long to type: it reads the file. */
 export const cmuxMessageText = (path: string) =>
   `Mission Control sent you a message. Read ${path} and act on it.`;
@@ -62,11 +63,16 @@ const MENU_FOOTER = /Enter to confirm|Esc to cancel/;
 /** What Claude prints when it quits at the trust prompt: the start has failed, and no key may follow. */
 const TRUST_REFUSED = /folder isn't trusted/i;
 export const CMUX_TRUST_QUIT = "Claude quit at its folder-trust prompt";
+/** A started Claude that never showed as the run's own: no cmux record of its session, no transcript (#2381). */
+export const CMUX_NOT_ANSWERING = "the run's own Claude did not answer after its start";
+/** How long a started run's own Claude has to show (its cmux record, or its transcript written). */
+export const CMUX_ANSWER_MS = 60_000;
 export const CMUX_QUIT_EARLY = "Claude quit before it started";
 export const CMUX_TRUST_STUCK =
   "Claude waited at its folder-trust prompt and the hub could not answer it";
 /** The file in the run's folder the launcher writes Claude's pid to. */
 export const CMUX_PID_FILE = "claude.pid";
+/** The launcher's record of Claude's exit status, before it returns to the seat shell. */
 /** The launcher script, and FLIGHT's secret environment it sources and removes, in the run's folder. */
 export const CMUX_LAUNCHER_FILE = "launch.zsh";
 export const CMUX_ENV_FILE = "env";
@@ -82,6 +88,130 @@ const CLAUDE_BUSY = /esc to interrupt/i;
 const PENDING_QUIET_MS = 10_000;
 /** How long a failed start waits for its Claude to stop after SIGTERM, then after SIGKILL. */
 const STOP_WAIT_MS = 3000;
+
+/** How long a Claude in a seat's own workspace has to quit after `/exit` before it is signalled. */
+export const CMUX_EXIT_GRACE_MS = 5000;
+
+/**
+ * Stops a Claude in a seat's own workspace, so the shell is free for the next run. Keys go into the
+ * workspace (Escape and `/exit`) only when cmux lists this pid there and no other live Claude: a key
+ * typed while another run's Claude is in the shell reaches that one (#2381). Otherwise, or once the
+ * grace is up, the pid itself gets SIGTERM, then SIGKILL. True once it is gone, so the shell has its
+ * prompt back. The hub's own pid is never signalled. Every stop is logged with its run, pid and reason.
+ * With `sessionId`, a pid cmux lists under another session is a reused one: the run's Claude is gone
+ * and another's has its number, so nothing is typed or signalled and it answers true. A pid not
+ * listed under `sessionId` must have the start time `pidStart`; when neither proves it the run's
+ * (none given, cmux will not list, ps will not say) it stops nothing and answers false.
+ */
+export async function stopSeatClaude(
+  cmux: Cmux,
+  workspace: string,
+  pid: number | null,
+  opts: {
+    graceMs?: number;
+    log?: (m: string) => void;
+    runId?: string;
+    sessionId?: string;
+    /** When the run's Claude process started (CmuxSaved.pidStart). */
+    pidStart?: number;
+    reason?: string;
+  } = {},
+): Promise<boolean> {
+  const log = opts.log ?? (() => {});
+  if (pid === null || pid === process.pid || !pidAlive(pid)) return true;
+  const whose = `${opts.runId ?? "no known run"}'s Claude (pid ${pid}) in ${workspace}`;
+  let agents: CmuxAgent[] | null = null;
+  let unlisted = "";
+  try {
+    agents = await cmux.agents();
+  } catch (e) {
+    unlisted = e instanceof Error ? e.message : String(e);
+  }
+  const reused =
+    opts.sessionId === undefined
+      ? undefined
+      : agents?.find((a) => a.pid === pid && a.sessionId !== opts.sessionId);
+  if (reused !== undefined) {
+    log(
+      `not stopping ${whose} (${opts.reason ?? "no reason given"}): pid ${pid} now runs session ${reused.sessionId}, not ${opts.sessionId}; its Claude is gone`,
+    );
+    return true;
+  }
+  // a run's Claude is proved its own by cmux's record of its session, or else by its start time;
+  // with neither (none saved, cmux down, ps unread) nothing is typed or signalled: the close or start retries
+  const listed =
+    opts.sessionId !== undefined &&
+    agents?.some((a) => a.pid === pid && a.sessionId === opts.sessionId) === true;
+  if (!listed) {
+    const why = opts.reason ?? "no reason given";
+    if (opts.pidStart === undefined) {
+      const cmuxSays =
+        opts.sessionId === undefined
+          ? "no session is saved"
+          : `cmux ${agents === null ? `would not list its agents (${unlisted})` : "does not list it"}`;
+      log(
+        `not stopping ${whose} (${why}): ${cmuxSays} and no start time is saved, so the pid may be another's`,
+      );
+      return false;
+    }
+    const started = processInfo(pid)?.startedAt;
+    if (started === undefined) {
+      if (!pidAlive(pid)) return true;
+      log(`not stopping ${whose} (${why}): ps would not say when pid ${pid} started`);
+      return false;
+    }
+    if (started !== opts.pidStart) {
+      log(
+        `not stopping ${whose} (${why}): pid ${pid} is a process started at ${new Date(started).toISOString()}, not the run's; its Claude is gone`,
+      );
+      return true;
+    }
+  }
+  const waitGone = async (ms: number) => {
+    for (const t0 = Date.now(); Date.now() - t0 < ms; await sleep(50)) {
+      if (!pidAlive(pid)) return true;
+    }
+    return !pidAlive(pid);
+  };
+  let how: string;
+  let typed = false;
+  if (agents === null) {
+    how = `by signal only: cmux would not list its agents (${unlisted})`;
+  } else {
+    const here = agents.filter(
+      (a) => a.workspaceId === workspace && a.pid !== null && pidAlive(a.pid),
+    );
+    const others = [...new Set(here.map((a) => a.pid).filter((p) => p !== pid))];
+    typed = others.length === 0 && here.some((a) => a.pid === pid);
+    how = typed
+      ? "typing /exit"
+      : others.length > 0
+        ? `by signal only: another Claude (pid ${others.join(", ")}) is in the workspace`
+        : "by signal only: cmux does not list it in the workspace";
+  }
+  log(`stopping ${whose} (${opts.reason ?? "no reason given"}), ${how}`);
+  if (typed) {
+    try {
+      await cmux.sendKey(workspace, "escape", true);
+      await cmux.send(workspace, "/exit");
+    } catch (e) {
+      log(`could not type /exit into ${workspace}: ${e instanceof Error ? e.message : e}`);
+    }
+  }
+  let stopped = typed ? await waitGone(opts.graceMs ?? CMUX_EXIT_GRACE_MS) : false;
+  for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+    if (stopped) break;
+    log(`sending ${signal} to ${whose}`);
+    try {
+      process.kill(pid, signal);
+    } catch {
+      // gone already, or not ours
+    }
+    stopped = await waitGone(STOP_WAIT_MS);
+  }
+  // Claude ran in the foreground of the seat's shell: with it gone, the shell has its prompt back
+  return stopped;
+}
 
 /**
  * Claude's own transcript for a session: `<config>/projects/<folder>/<id>.jsonl`. The folder name is
@@ -438,6 +568,10 @@ export function envFileText(env: Record<string, string>): string {
 export interface CmuxSaved {
   workspace: string;
   pid: number | null;
+  /** When that pid's process started (`ps` lstart, ms): a reused pid has another start. */
+  pidStart?: number;
+  /** The Claude session that pid runs, kept current through a /clear: a reused pid is not the run's. */
+  sessionId?: string;
   source?: { path: string; lines: number };
 }
 
@@ -457,6 +591,8 @@ export interface CmuxSessionInput {
   /** The run's transcript the hub reads: Claude's own lines are copied here. */
   transcriptPath: string;
   cliSessionId: string;
+  /** The run this session is, named when its Claude is stopped. */
+  runId?: string;
   /** Where long messages are written, for the seat to read. */
   messageDir: string;
   /** Claude's config folder, where it writes its own transcript; default from `env` (see claudeConfigDir). */
@@ -474,6 +610,10 @@ export interface CmuxSessionInput {
   pollMs?: number;
   /** Default 60000. */
   startWaitMs?: number;
+  /** How long Claude in the seat's own workspace has to quit at `/exit` (default CMUX_EXIT_GRACE_MS). */
+  exitGraceMs?: number;
+  /** How long a start's own Claude has to show (default CMUX_ANSWER_MS). */
+  answerWaitMs?: number;
 }
 
 interface Core {
@@ -495,6 +635,7 @@ function createCmuxDriver(
         kind: "attach";
         workspace: string;
         pid: number;
+        pidStart?: number;
         source: { path: string; lines: number } | null;
       },
 ): Core {
@@ -506,6 +647,11 @@ function createCmuxDriver(
   let closing = false;
   let workspace = mode.kind === "attach" ? mode.workspace : "";
   let pid: number | null = mode.kind === "attach" ? mode.pid : null;
+  /**
+   * When the run's Claude process started (ps, whole seconds): a pid the system reuses has another.
+   * An attach takes only the one the run saved: read now, it could be a reused pid's.
+   */
+  let pidStart: number | null = mode.kind === "attach" ? (mode.pidStart ?? null) : null;
   let sessionId = i.cliSessionId;
   let lifecycle: CmuxAgent["lifecycle"] | null = null;
   /** The transcript being read, how far, and how many of its lines the hub has taken in all. */
@@ -545,6 +691,13 @@ function createCmuxDriver(
   /** The screen as last read while starting, for the reason a start that ran out of time gives. */
   let lastScreen = "";
   let readyYet = mode.kind === "attach";
+  /** The run's own Claude has shown: its session in cmux's record, or its transcript written. An attach's has. */
+  let answered = mode.kind === "attach";
+  /**
+   * Where the answer minute counts from: the moment the start is ready, so the start's own wait is
+   * not taken from it, moved on while a dialog (an MCP approval, say) holds the Claude.
+   */
+  let answerFrom = 0;
   // an attach has its own record to wait for: the first poll says `attached`
   /** Lines waiting for the prompt; `typed` hears true once cmux took one, false if it never will. */
   const queue: { text: string; typed?: (ok: boolean) => void }[] = [];
@@ -617,7 +770,13 @@ function createCmuxDriver(
     if (source === null || (source === savedPath && sourceLines === savedLines)) return;
     savedPath = source;
     savedLines = sourceLines;
-    i.save?.({ workspace, pid, source: { path: source, lines: sourceLines } });
+    i.save?.({
+      workspace,
+      pid,
+      ...(pidStart === null ? {} : { pidStart }),
+      sessionId,
+      source: { path: source, lines: sourceLines },
+    });
   }
 
   /**
@@ -637,8 +796,24 @@ function createCmuxDriver(
     i.save?.(null);
   }
 
-  /** The Claude process is gone: a per-run workspace is closed (if cmux still has it) and forgotten, then the exit. */
-  async function gone(reason: string): Promise<void> {
+  /**
+   * The Claude process is gone: a per-run workspace is closed (if cmux still has it) and forgotten,
+   * then the exit. `found` says which check found it gone; it is logged on every exit (#2371).
+   */
+  async function gone(reason: string, found: string): Promise<void> {
+    // the seat's shell stays: what Claude printed last says why it quit
+    let tail: string[] = [];
+    if (i.seatWorkspace !== undefined && workspace !== "") {
+      const said = await i.cmux.readScreen(workspace, 8).catch(() => "");
+      tail = said
+        .trim()
+        .split("\n")
+        .map((l) => l.trim())
+        .filter((l) => l !== "");
+    }
+    log(
+      `${i.name}: Claude exited${i.seatWorkspace === undefined ? "" : " in the seat's workspace"} (${found})${tail.length > 0 ? `; its screen: ${tail.join(" | ")}` : ""}`,
+    );
     await closeWorkspace();
     end({ reason });
   }
@@ -871,6 +1046,15 @@ function createCmuxDriver(
   function cleared(id: string): void {
     sessionId = id;
     contextTokens = null;
+    // the saved pid now runs this session: a stop checks the pair
+    if (workspace !== "")
+      i.save?.({
+        workspace,
+        pid,
+        ...(pidStart === null ? {} : { pidStart }),
+        sessionId,
+        ...(source === null ? {} : { source: { path: source, lines: sourceLines } }),
+      });
     appendTranscript(
       JSON.stringify({ type: "system", subtype: "init", session_id: id, [CMUX_CLEAR_MARK]: true }),
     );
@@ -922,7 +1106,10 @@ function createCmuxDriver(
       } catch (e) {
         log(`${i.name}: cmux sessions failed: ${e instanceof Error ? e.message : e}`);
         // the process needs no cmux to be found gone
-        if (readyYet && pid !== null && !pidAlive(pid)) await gone(CMUX_ENDED);
+        if (readyYet && pid !== null && !pidAlive(pid))
+          await gone(CMUX_ENDED, `its process ${pid} is gone; cmux sessions failed`);
+        // with no list, only its transcript says the Claude is the run's: the deadline still holds
+        else if (readyYet) await unanswered(false);
         return;
       }
       if (finished || detached) return;
@@ -941,12 +1128,19 @@ function createCmuxDriver(
         // cmux restored the agent without the hub's settings: closed, and resumed with the hub's command
         log(`${i.name}: cmux restored Claude under a new process; closing it`);
         await closeWorkspace(true);
-        return end({ retake: true, reason: "cmux restored the agent without the hub's settings" });
+        return end({ retake: true, reason: CMUX_RESTORED_WITHOUT_SETTINGS });
       }
-      if (pid !== null && !pidAlive(pid)) return await gone(CMUX_ENDED);
+      if (pid !== null && !pidAlive(pid))
+        return await gone(CMUX_ENDED, `its process ${pid} is gone`);
+      if (await unanswered(seen?.sessionId === sessionId)) return;
       // cmux keeps no record of some sessions: Claude's pid and its open workspace stand for it
       if (seen === undefined && (pid === null || !(await workspaceOpen())))
-        return await gone(CMUX_ENDED);
+        return await gone(
+          CMUX_ENDED,
+          pid === null
+            ? "cmux lists no session for it and the hub knows no process"
+            : "cmux lists no session for it and its workspace is closed",
+        );
       if (finished || detached) return;
       grew = false;
       let path = seen?.transcriptPath ?? claudeTranscript(configDir, sessionId);
@@ -1000,6 +1194,33 @@ function createCmuxDriver(
     }
   }
 
+  /**
+   * True once a start's Claude has had its minute since it was ready without showing as the run's
+   * own (its session in cmux's record, `listed`, or its transcript written): the run ends to be
+   * taken back, and its restart stops this pid first (it stays saved), so no key is typed into a
+   * Claude not the run's. A dialog open on the screen waits on someone: that time does not count.
+   */
+  async function unanswered(listed: boolean): Promise<boolean> {
+    if (answered || finished) return false;
+    if (listed || transcriptStarted()) {
+      answered = true;
+      return false;
+    }
+    try {
+      const screen = await i.cmux.readScreen(workspace);
+      if (dialogOf(screen) !== null) answerFrom = Date.now();
+    } catch {
+      // unread: the minute counts on
+    }
+    if (finished || detached) return false;
+    if (Date.now() - answerFrom < (i.answerWaitMs ?? CMUX_ANSWER_MS)) return false;
+    log(
+      `${i.name}: ${CMUX_NOT_ANSWERING} (run ${i.runId ?? "unknown"}, pid ${pid ?? "unknown"}); taking it back`,
+    );
+    end({ retake: true, reason: CMUX_NOT_ANSWERING });
+    return true;
+  }
+
   function schedule(): void {
     if (finished || detached) return;
     timer = setTimeout(() => void poll(), pollMs);
@@ -1044,9 +1265,11 @@ function createCmuxDriver(
     const rec = agents.find((a) => a.sessionId === sessionId && a.workspaceId === workspace);
     if (rec !== undefined) {
       pid = rec.pid;
+      pidStart = pid === null ? null : (processInfo(pid)?.startedAt ?? null);
       readyYet = true;
+      answerFrom = Date.now();
       lifecycle = rec.lifecycle;
-      i.save?.({ workspace, pid });
+      i.save?.({ workspace, pid, ...(pidStart === null ? {} : { pidStart }), sessionId });
       resolveReady();
       startPump();
       return;
@@ -1079,9 +1302,11 @@ function createCmuxDriver(
     // No record yet, and maybe none to come: Claude at its prompt, or writing its transcript, is up.
     if (menu === null && (CLAUDE_PROMPT.test(screen) || transcriptStarted())) {
       pid = launched;
+      pidStart = launchedClaude()?.startedAt ?? null;
       readyYet = true;
+      answerFrom = Date.now();
       log(`${i.name}: Claude is up (pid ${launched}); cmux has no record of it yet`);
-      i.save?.({ workspace, pid });
+      i.save?.({ workspace, pid, ...(pidStart === null ? {} : { pidStart }), sessionId });
       resolveReady();
       startPump();
       return;
@@ -1114,7 +1339,7 @@ function createCmuxDriver(
     if (workspace !== "" && i.seatWorkspace === undefined) {
       await i.cmux.close(workspace).catch((e) => log(`${i.name}: close failed: ${e}`));
     }
-    const stopped = await stopLaunched();
+    const stopped = await stopLaunched(`its start failed: ${reason}`);
     removeLaunchFiles();
     if (finished) return;
     i.save?.(null);
@@ -1131,11 +1356,25 @@ function createCmuxDriver(
     for (const f of [CMUX_ENV_FILE, CMUX_LAUNCHER_FILE]) rmSync(join(i.dir, f), { force: true });
   }
 
-  /** Stops the launcher's Claude if it runs: SIGTERM, then SIGKILL. True once none runs. */
-  async function stopLaunched(): Promise<boolean> {
-    const p = launcherPid();
-    if (p === null || !pidAlive(p)) return true;
+  /**
+   * Stops the launcher's Claude if it runs: SIGTERM, then SIGKILL, each logged with the run, pid and
+   * `reason`. True once none runs.
+   */
+  async function stopLaunched(reason: string): Promise<boolean> {
+    const launched = launchedClaude();
+    if (launched === null) return true;
+    const p = launched.pid;
+    if (p === process.pid || !pidAlive(p)) return true;
+    if (launched.startedAt === null) {
+      log(
+        `${i.name}: not stopping ${i.runId ?? "no known run"}'s Claude (pid ${p}) in ${workspace || "no workspace yet"} (${reason}): ps does not show it started before the launcher wrote its pid, so it may be another's`,
+      );
+      return false;
+    }
     for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+      log(
+        `${i.name}: stopping ${i.runId ?? "no known run"}'s Claude (pid ${p}) in ${workspace || "no workspace yet"} (${reason}), sending ${signal}`,
+      );
       try {
         process.kill(p, signal);
       } catch {
@@ -1146,6 +1385,24 @@ function createCmuxDriver(
       }
     }
     return !pidAlive(p);
+  }
+
+  /**
+   * The launcher's pid and when its process started, proved this start's: the launcher writes its pid
+   * and then execs Claude, so Claude started before the file was written and a reused pid after it.
+   * `startedAt` is null when ps cannot say or the process is not the launcher's. Null with no pid file.
+   */
+  function launchedClaude(): { pid: number; startedAt: number | null } | null {
+    const p = launcherPid();
+    if (p === null) return null;
+    let written: number;
+    try {
+      written = statSync(join(i.dir, CMUX_PID_FILE)).mtimeMs;
+    } catch {
+      return null;
+    }
+    const started = processInfo(p)?.startedAt;
+    return { pid: p, startedAt: started !== undefined && started <= written ? started : null };
   }
 
   /** The pid the launcher wrote (Claude's, after its exec); null before it has run. */
@@ -1236,8 +1493,24 @@ function createCmuxDriver(
         await pumpingPromise;
         // closed before Claude was up: its launcher may be mid-start, so it is stopped, then its files go.
         // In the seat's own workspace Claude is always stopped: the workspace stays for the next run.
-        if (!readyYet || i.seatWorkspace !== undefined) {
-          await stopLaunched();
+        if (i.seatWorkspace !== undefined) {
+          // the pid the hub knows (an attach's), else the launcher's: a resume removed its pid file.
+          // Either is stopped only when its session or its start time proves it the run's.
+          const launched = pid === null ? launchedClaude() : null;
+          const start = pid === null ? (launched?.startedAt ?? null) : pidStart;
+          const stopped = await stopSeatClaude(i.cmux, workspace, pid ?? launched?.pid ?? null, {
+            ...(i.exitGraceMs === undefined ? {} : { graceMs: i.exitGraceMs }),
+            ...(i.runId === undefined ? {} : { runId: i.runId }),
+            sessionId,
+            ...(start === null ? {} : { pidStart: start }),
+            reason: "its session closed",
+            log: (m) => log(`${i.name}: ${m}`),
+          });
+          if (!stopped)
+            log(`${i.name}: its Claude would not stop; the seat's workspace still runs it`);
+          removeLaunchFiles();
+        } else if (!readyYet) {
+          await stopLaunched("its session closed before Claude was up");
           removeLaunchFiles();
         }
         end({});
@@ -1326,7 +1599,7 @@ export function startCmuxSession(i: CmuxSessionInput): CrewSession {
           cwd: i.cwd,
           command: quote(script),
         }));
-      i.save?.({ workspace, pid: null });
+      i.save?.({ workspace, pid: null, sessionId: i.cliSessionId });
       if (i.seatWorkspace !== undefined)
         await i.cmux.send(workspace, `cd ${quote(i.cwd)} && ${quote(script)}`);
       core.begin(workspace);
@@ -1343,6 +1616,8 @@ export function attachCmuxSession(
   i: CmuxSessionInput & {
     workspace: string;
     pid: number;
+    /** When that pid's process started, as the run saved it: a pid reused while the hub was down has another. */
+    pidStart?: number;
     source: { path: string; lines: number } | null;
   },
 ): CrewSession {
@@ -1350,6 +1625,7 @@ export function attachCmuxSession(
     kind: "attach",
     workspace: i.workspace,
     pid: i.pid,
+    ...(i.pidStart === undefined ? {} : { pidStart: i.pidStart }),
     source: i.source,
   });
   setImmediate(() => core.attach());

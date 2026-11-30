@@ -3569,14 +3569,17 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     return { text: `Remembered ${note.topic}.` };
   }
 
-  /** Accepts or rejects a seat's proposed lesson about FLIGHT's repo; accepted ones go in every start brief. */
+  /** Accepts or rejects a seat's proposed lesson; accepted ones go in every start brief for its repo. */
   async function decideLesson(ctx: McToolContext, args: unknown): Promise<Result> {
     const c = flightCall(deps, ctx, DecideLessonArgs, args);
     if (!c.ok) return c.result;
-    const repo = store.run(ctx.runId)?.repoId;
-    if (!repo) return fail(MC_FLIGHT_ONLY);
     const { id, accept, basis } = c.args;
-    if (!store.seatMemory.decideLesson(repo, id, accept, ctx.seatId, now()))
+    const repo = store.seatMemory.lesson(id)?.repoId;
+    if (
+      !repo ||
+      !config.crew?.sessions.some((session) => session.repoId === repo) ||
+      !store.seatMemory.decideLesson(repo, id, accept, ctx.seatId, now())
+    )
       return fail(lessonMissingText(id));
     bus.emit("flight");
     const decision = lessonDecidedText(id, accept);
@@ -5225,7 +5228,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     {
       name: MC_TOOL_NAMES.decideLesson,
       description:
-        "Accept or reject a lesson a seat proposed about this repo (its id is in the seat's Comms line). An accepted lesson goes in every later start brief for the repo; accept only what holds for the repo, not one ticket. basis required.",
+        "Accept or reject a lesson a seat proposed for a repo FLIGHT runs seats on (its id is in the seat's Comms line). An accepted lesson goes in every later start brief for that repo; accept only what holds for the repo, not one ticket. basis required.",
       inputSchema: z.toJSONSchema(DecideLessonArgs),
       modes: [],
       grantable: ["read-only"],

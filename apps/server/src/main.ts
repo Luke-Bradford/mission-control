@@ -165,7 +165,7 @@ import { clearLeftovers, closeFinishedPreviews, LEFTOVERS_EVERY_MS } from "./rep
 import { EVIDENCE_FOLDERS, keepOutOfSpotlight } from "./repo/no-index.ts";
 import { branchOwned, createExternalReviews, readExternalSubject } from "./review/external.ts";
 import { rotatingLog } from "./run/rotating-log.ts";
-import { CMUX_COMMAND, createCmux } from "./runtime/cmux.ts";
+import { CMUX_COMMAND, createCmux, createCmuxSessionsCache } from "./runtime/cmux.ts";
 import { cmuxSeatWorkspaceKey } from "./runtime/cmux-seat-workspaces.ts";
 import { startCodexDiscovery } from "./runtime/codex-discovery.ts";
 import { watchPreviewParent } from "./runtime/preview-parent.ts";
@@ -744,9 +744,12 @@ export async function main(): Promise<void> {
             config.crew?.sessions.find((s) => s.repoId === repoId)?.checkout ?? null,
           log: (line) => log(line),
         });
+  // one `cmux sessions` reading for the whole hub: every seat's driver and the Sessions page share it
+  const cmuxSessions = createCmuxSessionsCache();
   supervisor = createSupervisor({
     // every Claude seat runs as a cmux workspace the operator can see, type into and clear
     cmuxCommand: [CMUX_COMMAND],
+    cmuxOptions: { sessions: cmuxSessions },
     hubUrl: `http://${HOST}:${port}`,
     auditPack: (seatId) =>
       buildAuditPack({ config, store, busy: supervisor.busy(), now: Date.now(), seatId }),
@@ -1166,7 +1169,7 @@ export async function main(): Promise<void> {
 
   // Every cmux workspace on this Mac (the Sessions page, and FLIGHT's cmux_sessions and cmux_send).
   // A preview hub reads them but never tells a session its app stopped.
-  const cmux = createCmux([CMUX_COMMAND], (m) => log(m));
+  const cmux = createCmux([CMUX_COMMAND], (m) => log(m), { sessions: cmuxSessions });
   crewApps = createCrewApps({
     cmux,
     repos: () =>
@@ -1201,6 +1204,7 @@ export async function main(): Promise<void> {
     workspace: (seatId) => store.getSetting(cmuxSeatWorkspaceKey(seatId)),
     dir: terminalDir,
     profileDir: terminalProfileDir(dbPath),
+    testWorkers: config.crew?.testWorkers,
     checks: checkRecorder,
     lock,
     suiteOf: ({ seatId, worktree, command }) => {
@@ -1285,7 +1289,9 @@ export async function main(): Promise<void> {
   const cmuxEvents = startCmuxEvents({
     cmux,
     cursorFile: join(dirname(dbPath), "cmux-events.cursor"),
-    onChange: () => {
+    onChange: (event) => {
+      cmuxSessions.changed();
+      if (event.kind === "session") return;
       if (sessionSidebar !== null)
         applyCmuxSessionEvent({ sessions, bus, sidebar: sessionSidebar });
     },

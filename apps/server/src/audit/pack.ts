@@ -11,6 +11,7 @@ import { flightState } from "../flight/state.ts";
 import type { SeatBusy } from "../runtime/supervisor.ts";
 import { wasteCounts, wasteReport } from "../spend/waste.ts";
 import type { Store } from "../store.ts";
+import { ciWeek } from "./ci.ts";
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -168,6 +169,12 @@ export function buildAuditPack(i: {
       failed: review.failed,
     },
     flightRepeatedDecisions7d: top(repeatedDecisions),
+    // every configured repo, not only this session's: a repo without an AUDIT seat is seen here
+    ci7d: ciWeek(
+      store,
+      i.config.repos.map((r) => r.id),
+      since,
+    ),
     previous: previousOf(repoId === "" ? null : store.latestAuditReport(repoId), now),
   });
 }

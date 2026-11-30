@@ -18,6 +18,14 @@ export function repoBotVerdict(
   const check = checkState(pr.checks ?? [], review.check);
   if (check === "failing") return "changes";
   if (check !== "passing") return "pending";
+  const completed = (pr.checks ?? []).some(
+    (candidate) =>
+      candidate.name === review.check &&
+      candidate.state === "passing" &&
+      candidate.conclusion.toLowerCase() !== "skipped" &&
+      candidate.conclusion.toLowerCase() !== "neutral",
+  );
+  if (!completed) return "pending";
   if (review.verdict === "check") return "approved";
   const bot = pr.repoBotReview;
   if (bot?.actor !== review.actor || bot.sha !== pr.headSha) return "pending";

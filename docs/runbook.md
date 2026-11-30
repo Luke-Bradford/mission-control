@@ -1985,6 +1985,10 @@ free reviewer of the session, not the same seat, and only a single reviewer retr
 `crew.max_open_runs_per_seat` (default `2`) is how many set-aside runs that are not done a seat may
 hold before it takes no new ticket; it applies live, and starts by hand are not capped.
 
+`crew.test_workers` (default `3`) caps each seat's Vitest threads and forks, including terminal
+panes. It also sets pytest-xdist's automatic worker count. Lower it when the host has less CPU
+headroom; use a positive integer.
+
 **Stopped runs.** A run that cannot go on (a closed PR, nothing committed, a refused push, a push that never shows, a conflict it already tried, CI failing too often, CI pending or missing too long, a spent budget, a seat gone silent) stops: the run ends, the reason is on its card, its timeline and a Needs-you note, and its seat takes the next ticket. Nothing resumes it: start the ticket again and the new run reuses the ticket's branch and unfinished worktree. Only the parks that wait on a person or FLIGHT (review rounds, a CI ruling, the controller check, UAT, a merge hold) stay parked and resume by their own route. Runs in CI or review still leave their seat (are set aside) so the seat is free. A run's park and set-aside are one state, `hold` (the park's kind and reason, and the worktree the run kept off its seat); the API still sends the old `parked` and `aside` fields beside it, filled from `hold`, until the web app reads `hold`. When the database opens, a run stored with the old fields is rewritten into `hold` once. An account at its usage stop ends the run the same way, with the account named; no ticket wait is kept.
 
 ### Loop liveness

@@ -125,6 +125,7 @@ import { writeCrewPause } from "../src/config/crew-pause.ts";
 import type { CcConfig, CrewSeatConfig } from "../src/config.ts";
 import { asideWakeDue, wakeDueAsideRun } from "../src/engine/aside.ts";
 import {
+  CLAUDE_REVIEWER_WAIT_MS,
   createEngine,
   designFailedIn,
   type Engine,
@@ -4950,6 +4951,89 @@ describe("the engine runs reviews", () => {
     expect(h.steps).toContain("merge");
   });
 
+  it("waits for a skipped repository bot check, then sends its failure for rework", async () => {
+    const repo = config.repos[0];
+    if (repo === undefined) throw new Error("missing test repository");
+    repo.review = { kind: "repo-bot", check: "review", verdict: "check" };
+    report();
+    await h.engine.reconcileRun(RUN);
+    setPr({
+      ci: "passing",
+      checks: [
+        {
+          name: "review",
+          state: "passing",
+          kind: "check",
+          conclusion: "SKIPPED",
+          attempt: 1,
+          url: null,
+        },
+      ],
+    });
+    await h.engine.reconcileRun(RUN);
+    expect(reviewRows()).toEqual([]);
+    setPr({
+      ci: "passing",
+      checks: [
+        {
+          name: "review",
+          state: "failing",
+          kind: "check",
+          conclusion: "FAILURE",
+          attempt: 2,
+          url: null,
+        },
+      ],
+    });
+    await h.engine.reconcileRun(RUN);
+    await h.engine.reconcileRun(RUN);
+    expect(reviewRows()).toMatchObject([{ seatId: "repo-bot", state: "reported", blocking: 1 }]);
+    expect(h.sent[0]?.text).toContain("review bot did not approve this head");
+  });
+
+  it("supersedes a repository bot approval when its rerun fails on the same head", async () => {
+    const repo = config.repos[0];
+    if (repo === undefined) throw new Error("missing test repository");
+    repo.review = { kind: "repo-bot", check: "review", verdict: "check" };
+    report();
+    await h.engine.reconcileRun(RUN);
+    setPr({
+      ci: "passing",
+      checks: [
+        {
+          name: "review",
+          state: "passing",
+          kind: "check",
+          conclusion: "SUCCESS",
+          attempt: 1,
+          url: null,
+        },
+      ],
+    });
+    await h.engine.reconcileRun(RUN);
+    expect(reviewRows()).toMatchObject([{ seatId: "repo-bot", state: "reported", blocking: 0 }]);
+    setPr({
+      ci: "passing",
+      checks: [
+        {
+          name: "review",
+          state: "failing",
+          kind: "check",
+          conclusion: "FAILURE",
+          attempt: 2,
+          url: null,
+        },
+      ],
+    });
+    await h.engine.reconcileRun(RUN);
+    await h.engine.reconcileRun(RUN);
+    expect(reviewRows()).toMatchObject([
+      { seatId: "repo-bot", state: "superseded", blocking: 0 },
+      { seatId: "repo-bot", state: "reported", blocking: 1 },
+    ]);
+    expect(h.sent[0]?.text).toContain("review bot did not approve this head");
+  });
+
   it("sends a repository bot change request to the author as a finding", async () => {
     const repo = config.repos[0];
     if (repo === undefined) throw new Error("missing test repository");
@@ -5143,6 +5227,128 @@ describe("the engine runs reviews", () => {
     expect(reviewerOf(config, "guido-1", "RETRO")?.id).toBe(RETRO);
     expect(reviewerOf(config, "guido-1", "NOBODY")?.id).toBe(RETRO);
     expect(reviewerOf(config, "guido-1")?.id).toBe(RETRO);
+  });
+
+  it("sends a Size M review to a free Claude reviewer before a free Codex reviewer", async () => {
+    const codexReviewer = (): void => {
+      config.accounts.push({ id: "codex-main", vendor: "codex", alertAt: 80, stopAt: 95 });
+      seats().splice(
+        seats().findIndex((s) => s.id === RETRO),
+        0,
+        { ...retroSeat(), id: "retro-cx", accountId: "codex-main" },
+      );
+    };
+    codexReviewer();
+    store.replaceBoard(REPO, [item({ size: "M" })]);
+
+    await toReview();
+
+    expect(first()).toMatchObject({ seatId: RETRO });
+  });
+
+  it("waits for a Claude reviewer on a Size M review when it becomes free within the limit", async () => {
+    config.accounts.push({ id: "codex-main", vendor: "codex", alertAt: 80, stopAt: 95 });
+    seats().splice(
+      seats().findIndex((s) => s.id === RETRO),
+      0,
+      { ...retroSeat(), id: "retro-cx", accountId: "codex-main" },
+    );
+    store.replaceBoard(REPO, [item({ size: "M" })]);
+    const busyReview = need(
+      store.requestReview({
+        authorRunId: "other-run",
+        repoId: REPO,
+        seatId: RETRO,
+        prNumber: 99,
+        sha: SHA_B,
+        epoch: 1,
+        attempt: 1,
+        round: 1,
+        at: clock,
+      }),
+    );
+    expect(
+      store.setReviewState(busyReview, ["queued"], "running", { at: clock, runId: "other" }),
+    ).toBe(true);
+    h.busyList = [{ seatId: RETRO, state: "running" }];
+
+    await toReview();
+    expect(first()).toMatchObject({ seatId: RETRO, state: "queued" });
+
+    expect(store.setReviewState(busyReview, ["running"], "reported", { at: clock })).toBe(true);
+    h.busyList = [];
+    await h.engine.tick();
+
+    await vi.waitFor(() => expect(h.starts).toEqual([{ seat: RETRO, id: first().id }]));
+  });
+
+  it("falls back after the Claude wait limit even when the Claude reviewer becomes free", async () => {
+    config.accounts.push({ id: "codex-main", vendor: "codex", alertAt: 80, stopAt: 95 });
+    seats().splice(
+      seats().findIndex((s) => s.id === RETRO),
+      0,
+      { ...retroSeat(), id: "retro-cx", accountId: "codex-main" },
+    );
+    store.replaceBoard(REPO, [item({ size: "M" })]);
+    const busyReview = need(
+      store.requestReview({
+        authorRunId: "other-run",
+        repoId: REPO,
+        seatId: RETRO,
+        prNumber: 99,
+        sha: SHA_B,
+        epoch: 1,
+        attempt: 1,
+        round: 1,
+        at: clock,
+      }),
+    );
+    expect(
+      store.setReviewState(busyReview, ["queued"], "running", { at: clock, runId: "other" }),
+    ).toBe(true);
+    h.busyList = [{ seatId: RETRO, state: "running" }];
+
+    await toReview();
+    clock += CLAUDE_REVIEWER_WAIT_MS;
+    expect(store.setReviewState(busyReview, ["running"], "reported", { at: clock })).toBe(true);
+    h.busyList = [];
+    await h.engine.tick();
+    await h.engine.tick();
+
+    expect(reviewRows()).toMatchObject([
+      { seatId: RETRO, state: "superseded" },
+      { seatId: "retro-cx" },
+    ]);
+  });
+
+  it("sends a Size S review to whichever reviewer is free", async () => {
+    config.accounts.push({ id: "codex-main", vendor: "codex", alertAt: 80, stopAt: 95 });
+    seats().splice(
+      seats().findIndex((s) => s.id === RETRO),
+      0,
+      { ...retroSeat(), id: "retro-cx", accountId: "codex-main" },
+    );
+    store.replaceBoard(REPO, [item({ size: "S" })]);
+    const busyReview = need(
+      store.requestReview({
+        authorRunId: "other-run",
+        repoId: REPO,
+        seatId: RETRO,
+        prNumber: 99,
+        sha: SHA_B,
+        epoch: 1,
+        attempt: 1,
+        round: 1,
+        at: clock,
+      }),
+    );
+    expect(
+      store.setReviewState(busyReview, ["queued"], "running", { at: clock, runId: "other" }),
+    ).toBe(true);
+
+    await toReview();
+
+    expect(first()).toMatchObject({ seatId: "retro-cx" });
   });
 
   describe("a review seat whose account is at its stop", () => {
@@ -8814,6 +9020,30 @@ describe("the engine runs reviews", () => {
       expect("parked" in loopOf()).toBe(false);
       await vi.waitFor(() => expect(h.taken).toContain(SEAT));
       expect(store.offSeatRuns().map((r) => r.id)).toContain(RUN);
+    });
+
+    // #2371: the supervisor leaves a post-push Claude exit open on its seat and emits idle.
+    it("a post-push Claude exit is set aside, keeps its PR owned, and reaches ready", async () => {
+      h.asideOn = true;
+      seatIdle(RUN);
+      store.setSeatSession({ ...need(store.seatSession(SEAT)), worktree: WT });
+      // This is the supervisor/engine boundary: an exit after report and push stays active and idle.
+      report();
+      emit({ kind: "idle", seatId: SEAT, runId: RUN, resumed: false });
+      await h.engine.reconcileRun(RUN);
+      setPr({ ci: "passing" });
+      await h.engine.reconcileRun(RUN);
+      await vi.waitFor(() => expect(h.asides).toEqual([RUN]));
+      expect(store.run(RUN)?.endedAt).toBeNull();
+      expect(h.ended).toEqual([]);
+      expect(store.seatSession(SEAT)?.runId).toBeNull();
+      expect(loopOf().hold?.worktree).toBe(WT);
+      expect(first().state).toBe("running");
+      expect(store.run(RUN)?.endedAt).toBeNull();
+      expect(h.ended).toEqual([]);
+      reported(first().id, []);
+      await h.engine.reconcileRun(RUN);
+      expect(h.steps).toContain("ready");
     });
 
     it("the operator's resume and FLIGHT's settle lift a held run that is off its seat", async () => {

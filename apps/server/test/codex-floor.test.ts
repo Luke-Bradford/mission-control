@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  CHECK_BASH_TIMEOUT_MS,
   type CrewSandboxInput,
   codexLineCommands,
   PNPM_STORE_ENV,
@@ -195,6 +196,18 @@ describe("codexSeatConfig", () => {
       const roots = config.slice(config.indexOf('.filesystem.":workspace_roots"]'));
       expect(roots).toContain(`"${CODEX_PROJECT_DIR}"="read"`);
       expect(config).not.toContain(`"${CODEX_PROJECT_DIR}"="write"`);
+    },
+  );
+
+  it.each([false, true])(
+    "lets the mc server's tools run past terminal_run's longest timeout (full access %s)",
+    (fullAccess) => {
+      const config = codexSeatConfig(sandboxInput, "writer", url, tmp, fullAccess);
+      // Codex otherwise drops a tools/call after its own default (300 s seen on 0.154.0)
+      const block = config.slice(config.indexOf("[mcp_servers.mc]")).split("\n[")[0];
+      const match = /^tool_timeout_sec = (\d+)$/m.exec(block);
+      expect(match).not.toBeNull();
+      expect(Number(match?.[1])).toBeGreaterThanOrEqual(CHECK_BASH_TIMEOUT_MS / 1000 + 60);
     },
   );
 

@@ -339,6 +339,9 @@ function make(
     cmuxState?: string;
     /** How long a cmux start may take to show Claude (default 5 s). */
     cmuxStartWaitMs?: number;
+    cmuxAnswerWaitMs?: number;
+    /** When the hub process started, for a test of a hub restarted after its Claudes. */
+    hubStartedAt?: number;
     /** How long a cmux dialog stays open before FLIGHT is called (default 50 ms here). */
     cmuxDialogReportMs?: number;
     /** How long `message` waits for a cmux prompt to take its line. */
@@ -358,6 +361,8 @@ function make(
     evidence?: import("../src/pr-evidence/capture.ts").ReviewEvidenceDeps;
     rolesDir?: string;
     node?: string;
+    /** Per-seat cap for test-runner workers. */
+    testWorkers?: number;
     nodeNote?: string;
     scratchRetro?: boolean;
     retroLightModel?: string;
@@ -397,6 +402,7 @@ function make(
   if (over.guidoArea !== undefined && guido) guido.area = over.guidoArea;
   if (over.worktrees !== undefined && cfg.crew) cfg.crew.worktrees = over.worktrees;
   if (over.node !== undefined && cfg.crew) cfg.crew.node = over.node;
+  if (over.testWorkers !== undefined && cfg.crew) cfg.crew.testWorkers = over.testWorkers;
   if (over.nodeNote !== undefined && cfg.crew) cfg.crew.nodeNote = over.nodeNote;
   if (over.scratchRetro) {
     const retro = cfg.crew?.sessions[0]?.seats.find((s) => s.id === "retro");
@@ -437,6 +443,11 @@ function make(
           cmuxPollMs: 20,
           cmuxDialogReportMs: over.cmuxDialogReportMs ?? 50,
           cmuxStartWaitMs: over.cmuxStartWaitMs ?? 5000,
+          ...(over.cmuxAnswerWaitMs === undefined
+            ? {}
+            : { cmuxAnswerWaitMs: over.cmuxAnswerWaitMs }),
+          ...(over.hubStartedAt === undefined ? {} : { hubStartedAt: over.hubStartedAt }),
+          cmuxExitGraceMs: 200,
           ...(over.messageTypedWaitMs === undefined
             ? {}
             : { messageTypedWaitMs: over.messageTypedWaitMs }),
