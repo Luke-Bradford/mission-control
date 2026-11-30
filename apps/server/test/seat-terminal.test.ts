@@ -525,6 +525,19 @@ describe("seat terminal", () => {
     expect(cmux.closePane).not.toHaveBeenCalled();
   });
 
+  it("runs each command with CI=1, so a bare vitest runs once instead of watching", async () => {
+    // The pane is a terminal: without CI, vitest starts watch mode and never returns.
+    vi.stubEnv("CI", "");
+    try {
+      const t = terminal(paneCmux());
+      await expect(
+        t.run({ seatId: SEAT, runId: RUN, worktree, command: 'echo "CI=$CI"', timeoutMs: 10_000 }),
+      ).resolves.toMatchObject({ output: "CI=1\n", exitCode: 0 });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("builds a profile-file pane command without an exec program", () => {
     expect(terminalPaneCommand("/tmp/terminal.sb", "bash /tmp/runner.sh")).toMatch(
       /^'\/usr\/bin\/sandbox-exec' -f '\/tmp\/terminal\.sb' \/bin\/zsh -fc /,

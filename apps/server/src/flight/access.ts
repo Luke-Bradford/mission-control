@@ -16,9 +16,11 @@ import {
 } from "@mc/core";
 import { z } from "zod";
 import { parseJson, rethrowJson } from "../json.ts";
+import type { GhResult } from "../mcp/gh.ts";
 import type { McToolContext, McToolResult } from "../mcp/server.ts";
 import { readKnown } from "../mcp/tools.ts";
-import { isKept, SAFE_BRANCH } from "../repo/branch-tidy.ts";
+import { ownsBranch } from "../queue/ownership.ts";
+import { CREW_BRANCH, deleteBranchAt, isKept, SAFE_BRANCH } from "../repo/branch-tidy.ts";
 import { crewDir } from "../store/crew-paths.ts";
 import type { PowerHelpers } from "./powers.ts";
 import { cut } from "./tools.ts";
@@ -96,7 +98,7 @@ export function createAccessTools(h: PowerHelpers) {
   });
   const ghWrite = h.superTool(
     MC_TOOL_NAMES.ghWrite,
-    "Write to GitHub on your own repo only: comment (target issue|pr, number, text), label (addLabels, removeLabels), edit (title, body), close, reopen, ready (a draft PR), or delete_branch (branch; never main, archive/*, a branch with an open PR or a live run). Text is scanned for secrets and @mentions. Merging is merge_pr; board fields are set_fields.",
+    "Write to GitHub on your own repo only: comment (target issue|pr, number, text), label (addLabels, removeLabels), edit (title, body), close (closing a crew PR this hub's run made deletes its branch, with delete_branch's checks), reopen, ready (a draft PR), or delete_branch (branch; never main, archive/*, a branch with an open PR or a live run). Text is scanned for secrets and @mentions. Merging is merge_pr; board fields are set_fields.",
     GhWriteArgs,
     "github",
     async (a: z.output<typeof GhWriteArgs>, repo, ctx: McToolContext): Promise<McToolResult> => {
@@ -130,20 +132,25 @@ export function createAccessTools(h: PowerHelpers) {
       const refused = (r: { stderr: string }): McToolResult =>
         fail(`GitHub refused: ${cut(r.stderr.trim().split("\n")[0] ?? "", 200)}`);
 
-      if (a.action === "delete_branch") {
-        const branch = a.branch;
-        if (branch === undefined) return fail("Give the branch to delete.");
+      /**
+       * Deletes `branch` on origin, or says why not: plain name, not kept, no live run, no open PR.
+       * With `at`, only while the branch still points at `at.sha` (`repoId` is the repo's node id).
+       */
+      const deleteBranch = async (
+        branch: string,
+        at?: { repoId: string; sha: string },
+      ): Promise<{ refusal: string } | { r: GhResult }> => {
         if (
           !SAFE_BRANCH.test(branch) ||
           branch.split("/").some((p) => p === "" || p.startsWith("."))
         )
-          return fail("Refused: that branch name is not plain.");
+          return { refusal: "that branch name is not plain" };
         if (isKept(branch, "main", repo.keepBranches ?? []))
-          return fail(`Refused: ${branch} is protected.`);
+          return { refusal: `${branch} is protected` };
         const live = store
           .runsActiveSince(Number.MAX_SAFE_INTEGER)
           .some((r) => r.endedAt === null && r.repoId === repo.id && r.branch === branch);
-        if (live) return fail(`Refused: a live run is on ${branch}.`);
+        if (live) return { refusal: `a live run is on ${branch}` };
         const open = await run([
           "pr",
           "list",
@@ -159,11 +166,83 @@ export function createAccessTools(h: PowerHelpers) {
           openPrs = null;
         }
         if (open.code !== 0 || !Array.isArray(openPrs))
-          return fail("Refused: could not check for an open PR on that branch.");
-        if (openPrs.length > 0) return fail(`Refused: ${branch} has an open PR.`);
+          return { refusal: "could not check for an open PR on that branch" };
+        if (openPrs.length > 0) return { refusal: `${branch} has an open PR` };
+        if (at !== undefined) {
+          const gone = await deleteBranchAt(
+            deps.gh,
+            crewDir(deps.dbPath),
+            at.repoId,
+            branch,
+            at.sha,
+          );
+          return {
+            r: gone
+              ? { code: 0, stdout: "", stderr: "" }
+              : {
+                  code: 1,
+                  stdout: "",
+                  stderr: `it is no longer at the closed PR's head ${at.sha}`,
+                },
+          };
+        }
         const path = `repos/${repo.github}/git/refs/heads/${branch.split("/").map(encodeURIComponent).join("/")}`;
-        const r = await run(["api", "--method", "DELETE", path]);
-        if (r.code !== 0) return refused(r);
+        return { r: await run(["api", "--method", "DELETE", path]) };
+      };
+
+      /** After FLIGHT closes PR `n` unmerged: its branch goes too when a crew run here made it. */
+      const closedPrBranch = async (n: number): Promise<string> => {
+        const view = await run([
+          "pr",
+          "view",
+          String(n),
+          `--repo=${repo.github}`,
+          "--json=headRefName,headRefOid,headRepository,state,isCrossRepository",
+        ]);
+        type View = {
+          headRefName?: unknown;
+          headRefOid?: unknown;
+          headRepository?: { id?: unknown } | null;
+          state?: unknown;
+          isCrossRepository?: unknown;
+        };
+        let pr: View | null;
+        try {
+          pr = view.code === 0 ? parseJson<View | null>(view.stdout, null, rethrowJson) : null;
+        } catch {
+          pr = null;
+        }
+        const branch = pr?.headRefName;
+        const sha = pr?.headRefOid;
+        const repoId = pr?.headRepository?.id;
+        if (
+          typeof branch !== "string" ||
+          typeof sha !== "string" ||
+          typeof repoId !== "string" ||
+          pr?.state !== "CLOSED" ||
+          pr.isCrossRepository !== false
+        )
+          return "";
+        // only a crew branch this hub's own run made: an operator's or another hub's stays
+        if (!CREW_BRANCH.test(branch) || !ownsBranch(store, repo.id, branch)) return "";
+        // a commit pushed after the PR's head was never part of it: the branch then stays
+        const out = await deleteBranch(branch, { repoId, sha });
+        if ("refusal" in out) return ` Kept its branch: ${out.refusal}.`;
+        if (out.r.code !== 0)
+          return ` Could not delete its branch ${branch}: ${cut(out.r.stderr.trim().split("\n")[0] ?? "", 200)}.`;
+        store.addHubEvent(
+          `Deleted branch ${branch} in ${repo.github}: its PR closed unmerged`,
+          now(),
+        );
+        return ` Deleted its branch ${branch}.`;
+      };
+
+      if (a.action === "delete_branch") {
+        const branch = a.branch;
+        if (branch === undefined) return fail("Give the branch to delete.");
+        const out = await deleteBranch(branch);
+        if ("refusal" in out) return fail(`Refused: ${out.refusal}.`);
+        if (out.r.code !== 0) return refused(out.r);
         return done(`Deleted branch ${branch}.`, branch);
       }
 
@@ -237,9 +316,9 @@ export function createAccessTools(h: PowerHelpers) {
         case "close":
         case "reopen": {
           const r = await run(verb(a.action));
-          return r.code === 0
-            ? done(`${a.action === "close" ? "Closed" : "Reopened"} ${ref}.`, ref)
-            : refused(r);
+          if (r.code !== 0) return refused(r);
+          const branch = a.action === "close" && target === "pr" ? await closedPrBranch(n) : "";
+          return done(`${a.action === "close" ? "Closed" : "Reopened"} ${ref}.${branch}`, ref);
         }
         case "ready": {
           const r = await run(verb("ready"));
