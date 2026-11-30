@@ -157,6 +157,7 @@ it("fails and reports when related tests exceed their time cap", async () => {
   const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "pipe" });
   const path = process.env.PATH;
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  let childPid = 0;
   try {
     git("init", "-q", "-b", "main");
     git(
@@ -173,13 +174,29 @@ it("fails and reports when related tests exceed their time cap", async () => {
     git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
     const bin = join(dir, "bin");
     mkdirSync(bin);
-    writeFileSync(join(bin, "pnpm"), "#!/usr/bin/env node\nsetInterval(() => {}, 1000);\n");
+    writeFileSync(
+      join(bin, "pnpm"),
+      `#!/usr/bin/env node
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+writeFileSync("child-pid", String(child.pid));
+setInterval(() => {}, 1000);
+`,
+    );
     chmodSync(join(bin, "pnpm"), 0o700);
     process.env.PATH = `${bin}:${path ?? ""}`;
 
-    expect(await checkRelated(dir, { timeoutMs: 25 })).toBe(1);
+    expect(await checkRelated(dir, { timeoutMs: 500 })).toBe(1);
+    childPid = Number.parseInt(readFileSync(join(dir, "child-pid"), "utf8"), 10);
+    expect(() => process.kill(childPid, 0)).toThrow();
     expect(error).toHaveBeenCalledWith(expect.stringContaining("exceeded"));
   } finally {
+    if (childPid > 0) {
+      try {
+        process.kill(childPid, "SIGKILL");
+      } catch {}
+    }
     error.mockRestore();
     process.env.PATH = path;
     rmSync(dir, { recursive: true, force: true });

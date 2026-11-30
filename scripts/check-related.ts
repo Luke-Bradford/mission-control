@@ -24,6 +24,29 @@ const PROJECTS = [
   ["apps/web/", ["web"]],
 ] as const;
 
+function stopProcessGroup(pid: number | undefined): void {
+  if (pid === undefined || process.platform === "win32") return;
+  const group = -pid;
+  try {
+    process.kill(group, "SIGTERM");
+  } catch {
+    return;
+  }
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  const deadline = Date.now() + 1_000;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(group, 0);
+    } catch {
+      return;
+    }
+    Atomics.wait(pause, 0, 0, 25);
+  }
+  try {
+    process.kill(group, "SIGKILL");
+  } catch {}
+}
+
 /** Keep a whole-suite related run inside the changed workspace projects. */
 export function relatedProjects(cwd: string, base: string): string[] {
   const changed = execFileSync("git", ["diff", "--name-only", `${base}...HEAD`, "--"], {
@@ -83,9 +106,12 @@ export async function checkRelated(
   try {
     const result = spawnSync("pnpm", args, {
       cwd,
+      detached: true,
       stdio: ["inherit", fd, fd],
       timeout: timeoutMs,
     });
+    const timedOut = (result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT";
+    if (timedOut) stopProcessGroup(result.pid);
     const output = result.status === 0 ? "" : readFileSync(join(dir, "output"), "utf8");
     const totals = readVitestReportTotals(report);
     const verdict = totals ? vitestVerdict(result.status ?? 1, totals, output) : 1;
@@ -104,8 +130,7 @@ export async function checkRelated(
     }
     await pipeline(createReadStream(join(dir, "output")), process.stdout, { end: false });
     if (result.error) console.error(`Affected tests could not start: ${result.error.message}`);
-    if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT")
-      console.error("Affected tests exceeded the time limit.");
+    if (timedOut) console.error("Affected tests exceeded the time limit.");
     if (result.signal) console.error(`Affected tests ended on signal ${result.signal}.`);
     if (!totals) console.error("Affected tests wrote no JSON report, so their result is unknown.");
     return result.status || 1;
