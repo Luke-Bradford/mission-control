@@ -187,6 +187,7 @@ import { createBranchPrs } from "./sessions/pr.ts";
 import { createSessions, probeLocal, SESSIONS_APP_WATCH_MS } from "./sessions/sessions.ts";
 import { createSessionSidebar } from "./sessions/sidebar.ts";
 import {
+  CREW_TERMINAL_STATE_SETTING,
   createSeatTerminal,
   type SeatTerminal,
   terminalCommandPolicy,
@@ -1248,6 +1249,10 @@ export async function main(): Promise<void> {
         denyRead: config.crew?.denyRead ?? [],
         denyLocalPorts: [port],
       }),
+    state: {
+      get: () => store.getSetting(CREW_TERMINAL_STATE_SETTING),
+      set: (value) => store.setSetting(CREW_TERMINAL_STATE_SETTING, value),
+    },
     log: (m) => log(m),
   });
   const seatIds = () => config.crew?.sessions.flatMap((s) => s.seats.map((seat) => seat.id)) ?? [];
@@ -1584,11 +1589,22 @@ export async function main(): Promise<void> {
   app.addHook("onClose", async () => sessionChecks.stop());
   if (process.env.MC_NO_LOOP_WRITES !== "1") {
     void crewApps.tick().catch((error) => log(String(error)));
+    void seatTerminal
+      .tick(
+        store
+          .liveSeatRuns()
+          .flatMap(({ seatId, worktree }) => (worktree ? [{ id: seatId, worktree }] : [])),
+      )
+      .catch((error) => log(`Seat terminal tick failed: ${String(error)}`));
     trackTimer(
       setInterval(() => {
         void crewApps?.tick().catch((error) => log(`Crew app tick failed: ${String(error)}`));
         void seatTerminal
-          ?.tick(store.liveSeatRuns().map(({ seatId }) => seatId))
+          ?.tick(
+            store
+              .liveSeatRuns()
+              .flatMap(({ seatId, worktree }) => (worktree ? [{ id: seatId, worktree }] : [])),
+          )
           .catch((error) => log(`Seat terminal tick failed: ${String(error)}`));
       }, 60_000),
     ).unref();

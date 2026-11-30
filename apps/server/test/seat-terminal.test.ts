@@ -607,6 +607,126 @@ describe("seat terminal", () => {
     expect(cmux.typed.map((entry) => entry.surface)).toEqual(["surface:1", "surface:2"]);
   });
 
+  it("closes a previous run's saved terminal pane after a hub restart", async () => {
+    const nextWorktree = join(dir, "next-worktree");
+    mkdirSync(nextWorktree);
+    const cmux = paneCmux();
+    let saved: string | null = null;
+    const state = { get: () => saved, set: (value: string) => (saved = value) };
+    const beforeRestart = terminal(cmux, { state });
+    await beforeRestart.run({
+      seatId: SEAT,
+      runId: RUN,
+      worktree,
+      command: "true",
+      timeoutMs: 5_000,
+    });
+
+    const afterRestart = terminal(cmux, { state });
+    await afterRestart.run({
+      seatId: SEAT,
+      runId: "run-next",
+      worktree: nextWorktree,
+      command: "true",
+      timeoutMs: 5_000,
+    });
+
+    expect(cmux.closePane).toHaveBeenCalledWith("ws-eb", "surface:1");
+    expect(cmux.newPane).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries closing a saved stale pane after cmux recovers", async () => {
+    const cmux = paneCmux();
+    let saved: string | null = null;
+    const state = { get: () => saved, set: (value: string) => (saved = value) };
+    const beforeRestart = terminal(cmux, { state });
+    await beforeRestart.run({
+      seatId: SEAT,
+      runId: RUN,
+      worktree,
+      command: "true",
+      timeoutMs: 5_000,
+    });
+    cmux.closePane.mockRejectedValueOnce(new Error("cmux is unavailable"));
+
+    const afterRestart = terminal(cmux, { state });
+    await afterRestart.tick([]);
+    await terminal(cmux, { state }).tick([]);
+
+    expect(cmux.closePane).toHaveBeenCalledTimes(2);
+    expect(cmux.closePane).toHaveBeenLastCalledWith("ws-eb", "surface:1");
+  });
+
+  it("retries closing a pane before replacing it for the next terminal run", async () => {
+    const nextWorktree = join(dir, "next-worktree");
+    mkdirSync(nextWorktree);
+    const cmux = paneCmux();
+    const t = terminal(cmux);
+    await t.run({ seatId: SEAT, runId: RUN, worktree, command: "true", timeoutMs: 5_000 });
+    cmux.closePane.mockRejectedValueOnce(new Error("cmux is unavailable"));
+
+    await expect(
+      t.run({
+        seatId: SEAT,
+        runId: "run-next",
+        worktree: nextWorktree,
+        command: "true",
+        timeoutMs: 5_000,
+      }),
+    ).resolves.toMatchObject({ exitCode: 0 });
+
+    expect(cmux.closePane).toHaveBeenCalledTimes(2);
+    expect(cmux.newPane).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a replacement pane when an earlier stale close finishes later", async () => {
+    const nextWorktree = join(dir, "next-worktree");
+    mkdirSync(nextWorktree);
+    const cmux = paneCmux();
+    let saved: string | null = null;
+    const state = { get: () => saved, set: (value: string) => (saved = value) };
+    const beforeRestart = terminal(cmux, { state });
+    await beforeRestart.run({
+      seatId: SEAT,
+      runId: RUN,
+      worktree,
+      command: "true",
+      timeoutMs: 5_000,
+    });
+    let started!: () => void;
+    let finish!: () => void;
+    const closing = new Promise<void>((resolve) => (finish = resolve));
+    const closeStarted = new Promise<void>((resolve) => (started = resolve));
+    cmux.closePane.mockImplementationOnce(async () => {
+      started();
+      await closing;
+    });
+
+    const afterRestart = terminal(cmux, { state });
+    const tick = afterRestart.tick([{ id: SEAT, worktree: nextWorktree }]);
+    await closeStarted;
+    await afterRestart.run({
+      seatId: SEAT,
+      runId: "run-next",
+      worktree: nextWorktree,
+      command: "true",
+      timeoutMs: 5_000,
+    });
+    finish();
+    await tick;
+
+    const afterSecondRestart = terminal(cmux, { state });
+    await afterSecondRestart.run({
+      seatId: SEAT,
+      runId: "run-later",
+      worktree: nextWorktree,
+      command: "true",
+      timeoutMs: 5_000,
+    });
+
+    expect(cmux.newPane).toHaveBeenCalledTimes(2);
+  });
+
   it("returns at its timeout with the pane still running, and refuses another command until it ends", async () => {
     const cmux = paneCmux();
     const t = terminal(cmux);
@@ -643,7 +763,7 @@ describe("seat terminal", () => {
     const cmux = paneCmux();
     const t = terminal(cmux);
     await t.run({ seatId: SEAT, runId: RUN, worktree, command: "true", timeoutMs: 5_000 });
-    await t.tick([SEAT]);
+    await t.tick([{ id: SEAT, worktree }]);
     expect(cmux.closePane).not.toHaveBeenCalled();
     await t.tick([]);
     expect(cmux.closePane).toHaveBeenCalledWith("ws-eb", "surface:1");
