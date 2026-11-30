@@ -197,9 +197,11 @@ workspace's shell.
   SIGTERM and SIGKILL if it has not quit after 5 seconds. If another Claude is listed there (the
   next run's, say), or cmux does not list this one, nothing is typed: the pid gets SIGTERM, then
   SIGKILL. The workspace stays open with its shell free. Every stop is logged as `stopping <run>'s
-  Claude (pid <n>) in <workspace> (<reason>), <typing /exit | by signal only: why>`.
+  Claude (pid <n>) in <workspace> (<reason>), <typing /exit | by signal only: why>`. A start that
+  fails stops the Claude its launcher ran the same way, by signal, with one such line a signal.
 - **After a launch** the run's own Claude has a minute to show: a `cmux sessions` record with the
-  run's session id, or its transcript written since the start. If neither comes, the hub logs
+  run's session id, or its transcript written since the start. The minute holds while `cmux
+  sessions` fails too: then only the transcript counts. If neither comes, the hub logs
   `the run's own Claude did not answer after its start`, tells FLIGHT in Comms and takes the run
   back once, stopping that Claude by its pid first. A second time is handled as a crash.
 - **Before a launch** the hub stops any Claude still running in the seat's workspace: the run's own

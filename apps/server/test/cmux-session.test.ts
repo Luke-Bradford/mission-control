@@ -1560,6 +1560,24 @@ describe("with no cmux record of the session", () => {
     expect(h.saved.at(-1)).not.toBeNull();
   });
 
+  it("the answer deadline holds while cmux cannot list its sessions (#2381)", async () => {
+    const h = await bare({ answerWaitMs: 400 });
+    patch((s) => {
+      s.screen = PROMPT_SCREEN;
+    });
+    writeFileSync(join(root, "run", CMUX_PID_FILE), `${launched()}\n`);
+    await h.session.ready;
+    patch((s) => {
+      s.sessionsFailUntil = Date.now() + 60_000;
+    });
+    await wait(() => h.events.some((e) => e.kind === "exit"));
+    expect(h.events.find((e) => e.kind === "exit")).toMatchObject({
+      reason: CMUX_NOT_ANSWERING,
+      retake: true,
+    });
+    expect(h.saved.at(-1)).not.toBeNull();
+  });
+
   it("a started Claude that writes the run's transcript has answered", async () => {
     const h = await bare({ answerWaitMs: 400 });
     patch((s) => {
@@ -1903,7 +1921,8 @@ describe("with no cmux record of the session", () => {
   });
 
   it("a start that runs out of time stops the Claude it launched and is marked a failed start", async () => {
-    const h = await bare({ startWaitMs: 300 });
+    const logged: string[] = [];
+    const h = await bare({ startWaitMs: 300, runId: "run-a", log: (m) => logged.push(m) });
     const c = sleeper();
     // up, but never at a prompt the hub knows, and never writing its transcript
     writeFileSync(join(root, "run", CMUX_PID_FILE), `${c.pid}\n`);
@@ -1915,6 +1934,16 @@ describe("with no cmux record of the session", () => {
     expect(gonePid(c.pid as number)).toBe(true);
     expect(state().closed).toHaveLength(1);
     expect(h.saved.at(-1)).toBeNull();
+    // the stop names its run, pid and reason (#2381)
+    expect(
+      logged.some(
+        (m) =>
+          m.includes("stopping run-a's Claude") &&
+          m.includes(`pid ${c.pid}`) &&
+          m.includes(`its start failed: ${CMUX_START_FAILED}`) &&
+          m.includes("SIGTERM"),
+      ),
+    ).toBe(true);
   });
 
   it("a Claude that quits before it is up is a failed start", async () => {

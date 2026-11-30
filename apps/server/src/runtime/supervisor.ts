@@ -542,6 +542,8 @@ export interface SupervisorDeps {
   cmuxStartWaitMs?: number;
   /** How long Claude in a seat's own workspace has to quit at `/exit` before it is signalled (default 5 s). */
   cmuxExitGraceMs?: number;
+  /** How long a started run's own Claude has to show in cmux or its transcript (default 60 s). */
+  cmuxAnswerWaitMs?: number;
   /** How long `message` waits for a cmux prompt to take its line (default MESSAGE_TYPED_WAIT_MS). */
   messageTypedWaitMs?: number;
   /** How long a cmux dialog stays open before FLIGHT is called about it (default 20 s). */
@@ -2907,6 +2909,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
             log,
             ...(deps.cmuxPollMs === undefined ? {} : { pollMs: deps.cmuxPollMs }),
             ...(deps.cmuxStartWaitMs === undefined ? {} : { startWaitMs: deps.cmuxStartWaitMs }),
+            ...(deps.cmuxAnswerWaitMs === undefined ? {} : { answerWaitMs: deps.cmuxAnswerWaitMs }),
             ...exitGrace,
           });
           const seatWorkspace = store.getSetting(cmuxSeatWorkspaceKey(info.seat.id));

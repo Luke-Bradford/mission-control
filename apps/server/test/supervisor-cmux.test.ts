@@ -16,7 +16,12 @@ import { CMUX_NEEDS_INPUT_TEXT, FLIGHT_SIGNALS_SETTING, NEW_LOOP, type Run } fro
 import { describe, expect, it, vi } from "vitest";
 import { agentViews } from "../src/hud/hud.ts";
 import { cmuxSeatWorkspaceKey } from "../src/runtime/cmux-seat-workspaces.ts";
-import { cmuxKeeperKey, cmuxSourceKey, cmuxWorkspaceKey } from "../src/runtime/cmux-session.ts";
+import {
+  CMUX_PID_FILE,
+  cmuxKeeperKey,
+  cmuxSourceKey,
+  cmuxWorkspaceKey,
+} from "../src/runtime/cmux-session.ts";
 import { REPORTED_EXIT_WINDOW_MS, SEAT_WORKSPACE_BUSY } from "../src/runtime/supervisor.ts";
 import { crewKeeperDir, crewTokenPath } from "../src/store/crew-paths.ts";
 import { patchCmuxState } from "./fake-cmux-lock.ts";
@@ -433,6 +438,33 @@ describe("a Claude run in cmux", () => {
     expect(store.run(runId)?.endedAt).toBeNull();
     expect(briefs()).toEqual([]);
   });
+
+  it("a started Claude that never shows as the run's own is stopped by its pid, the run starts again, and FLIGHT hears (#2381)", async () => {
+    const claude = spawn("sleep", ["60"], { stdio: "ignore" });
+    try {
+      // a Claude at its prompt in the seat's shell, but no cmux record of the run's session and no transcript
+      fakeCmux({ autoClaude: false, screen: "❯ \n  ? for shortcuts" });
+      const made = make({ cmuxState: stateFile(), extraSeat: flight, cmuxAnswerWaitMs: 1000 });
+      made.sup.start();
+      const starting = made.sup.startRun("guido-1", 42);
+      // the launcher's pid file, as the launcher writes it: the start waits on it
+      await untilStarted(() => expect(launches()).toHaveLength(1));
+      const run = store.seatSession("guido-1")?.runId as string;
+      writeFileSync(join(crewKeeperDir(dbPath, run), CMUX_PID_FILE), `${claude.pid}\n`);
+      const { runId } = await starting;
+      expect(runId).toBe(run);
+      await untilStarted(() => expect(gone(claude.pid as number)).toBe(true));
+      await untilStarted(() => expect(launches().length).toBeGreaterThanOrEqual(2));
+      expect(made.log).toHaveBeenCalledWith(
+        expect.stringContaining(`stopping ${runId}'s Claude (pid ${claude.pid})`),
+      );
+      const notes = store.comms(0).filter((c) => c.to === flight.id && c.text.includes(runId));
+      expect(notes).toHaveLength(1);
+      expect(notes[0]?.text).toContain("did not answer");
+    } finally {
+      claude.kill("SIGKILL");
+    }
+  }, 30_000);
 
   it("a seat workspace cmux cannot find goes on under a keeper", async () => {
     // cmux answers its ping, but the workspaces it is asked for never show in its list

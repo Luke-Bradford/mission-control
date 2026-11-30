@@ -1019,6 +1019,8 @@ function createCmuxDriver(
         // the process needs no cmux to be found gone
         if (readyYet && pid !== null && !pidAlive(pid))
           await gone(CMUX_ENDED, `its process ${pid} is gone; cmux sessions failed`);
+        // with no list, only its transcript says the Claude is the run's: the deadline still holds
+        else if (readyYet) unanswered(false);
         return;
       }
       if (finished || detached) return;
@@ -1041,15 +1043,7 @@ function createCmuxDriver(
       }
       if (pid !== null && !pidAlive(pid))
         return await gone(CMUX_ENDED, `its process ${pid} is gone`);
-      if (!answered && (seen?.sessionId === sessionId || transcriptStarted())) answered = true;
-      if (!answered && Date.now() - startedAt >= (i.answerWaitMs ?? CMUX_ANSWER_MS)) {
-        // a prompt is up but nothing says it is this run's: the run is taken back, and its restart
-        // stops this pid first (it stays saved), so no key is typed into a Claude that is not the run's
-        log(
-          `${i.name}: ${CMUX_NOT_ANSWERING} (run ${i.runId ?? "unknown"}, pid ${pid ?? "unknown"}); taking it back`,
-        );
-        return end({ retake: true, reason: CMUX_NOT_ANSWERING });
-      }
+      if (unanswered(seen?.sessionId === sessionId)) return;
       // cmux keeps no record of some sessions: Claude's pid and its open workspace stand for it
       if (seen === undefined && (pid === null || !(await workspaceOpen())))
         return await gone(
@@ -1109,6 +1103,25 @@ function createCmuxDriver(
       polling = false;
       schedule();
     }
+  }
+
+  /**
+   * True once a start's Claude has had its minute without showing as the run's own (its session in
+   * cmux's record, `listed`, or its transcript written): the run ends to be taken back, and its
+   * restart stops this pid first (it stays saved), so no key is typed into a Claude not the run's.
+   */
+  function unanswered(listed: boolean): boolean {
+    if (answered || finished) return false;
+    if (listed || transcriptStarted()) {
+      answered = true;
+      return false;
+    }
+    if (Date.now() - startedAt < (i.answerWaitMs ?? CMUX_ANSWER_MS)) return false;
+    log(
+      `${i.name}: ${CMUX_NOT_ANSWERING} (run ${i.runId ?? "unknown"}, pid ${pid ?? "unknown"}); taking it back`,
+    );
+    end({ retake: true, reason: CMUX_NOT_ANSWERING });
+    return true;
   }
 
   function schedule(): void {
@@ -1225,7 +1238,7 @@ function createCmuxDriver(
     if (workspace !== "" && i.seatWorkspace === undefined) {
       await i.cmux.close(workspace).catch((e) => log(`${i.name}: close failed: ${e}`));
     }
-    const stopped = await stopLaunched();
+    const stopped = await stopLaunched(`its start failed: ${reason}`);
     removeLaunchFiles();
     if (finished) return;
     i.save?.(null);
@@ -1242,11 +1255,17 @@ function createCmuxDriver(
     for (const f of [CMUX_ENV_FILE, CMUX_LAUNCHER_FILE]) rmSync(join(i.dir, f), { force: true });
   }
 
-  /** Stops the launcher's Claude if it runs: SIGTERM, then SIGKILL. True once none runs. */
-  async function stopLaunched(): Promise<boolean> {
+  /**
+   * Stops the launcher's Claude if it runs: SIGTERM, then SIGKILL, each logged with the run, pid and
+   * `reason`. True once none runs.
+   */
+  async function stopLaunched(reason: string): Promise<boolean> {
     const p = launcherPid();
-    if (p === null || !pidAlive(p)) return true;
+    if (p === null || p === process.pid || !pidAlive(p)) return true;
     for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+      log(
+        `${i.name}: stopping ${i.runId ?? "no known run"}'s Claude (pid ${p}) in ${workspace || "no workspace yet"} (${reason}), sending ${signal}`,
+      );
       try {
         process.kill(p, signal);
       } catch {
@@ -1359,7 +1378,7 @@ function createCmuxDriver(
             log(`${i.name}: its Claude would not stop; the seat's workspace still runs it`);
           removeLaunchFiles();
         } else if (!readyYet) {
-          await stopLaunched();
+          await stopLaunched("its session closed before Claude was up");
           removeLaunchFiles();
         }
         end({});
