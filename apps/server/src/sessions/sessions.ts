@@ -561,7 +561,9 @@ export function createSessions(deps: SessionsDeps): SessionsService {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let probeTimer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<void>((done) => {
-      timer = setTimeout(done, deps.fieldDeadlineMs ?? FIELD_DEADLINE_MS);
+      timer = setTimeout(() => {
+        done();
+      }, deps.fieldDeadlineMs ?? FIELD_DEADLINE_MS);
     });
     const probesLate = new Promise<void>((done) => {
       probeTimer = setTimeout(done, deps.probeDeadlineMs ?? PROBE_DEADLINE_MS);
@@ -570,7 +572,7 @@ export function createSessions(deps: SessionsDeps): SessionsService {
       const up = await cmux.ping();
       if (up === "denied") return { ok: false, at, error: CMUX_REFUSED_TEXT };
       if (up === "down") return { ok: false, at, error: CMUX_NOT_RUNNING_TEXT };
-      const [workspaces, agents, inbox] = await Promise.all([
+      const [workspaces, initialAgents, inbox] = await Promise.all([
         cmux.workspaces(),
         cmux.agents(),
         Promise.race([
@@ -579,6 +581,7 @@ export function createSessions(deps: SessionsDeps): SessionsService {
         ]),
       ]);
       const seats = deps.seatIds();
+      const agents = initialAgents;
       const rows = await withAnswers(
         await inTurns(workspaces, READS_AT_ONCE, (ws) =>
           rowOf(ws, agentOf(agents, ws.id), inbox, seats, late),

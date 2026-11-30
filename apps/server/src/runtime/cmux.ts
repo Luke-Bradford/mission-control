@@ -6,7 +6,9 @@
  * case): it is the one place that knows its shape.
  */
 import { execFile, spawn } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
+import { join } from "node:path";
 import { isObj } from "@mc/core";
 import { parseJson, rethrowJson } from "../json.ts";
 import { sleep } from "../util.ts";
@@ -24,6 +26,8 @@ const START_RETRY_MS = 500;
 const CALL_TIMEOUT_MS = 20_000;
 /** A cmux client with no hub-wide sessions reading of its own shares one call for this long. */
 const AGENTS_CACHE_MS = 1000;
+/** cmux's Claude hook-session state, readable without starting a cmux client. */
+const CLAUDE_HOOK_SESSIONS_FILE = "claude-hook-sessions.json";
 /**
  * The hub's `cmux sessions` calls start at least this far apart, so never more than 12 a minute.
  * A session change, or a failed call, is read again once the reading is this old.
@@ -272,6 +276,27 @@ export function parseAgents(text: string): CmuxAgent[] {
   return out;
 }
 
+/** The saved Claude hook records cmux keeps in `claude-hook-sessions.json`. */
+export function parseHookSessions(text: string): CmuxAgent[] | null {
+  let value: unknown;
+  try {
+    value = parseJson<unknown>(text, undefined, rethrowJson);
+  } catch {
+    return null;
+  }
+  if (!isObj(value) || value.version !== 1) return null;
+  const sessions = value.sessions;
+  const rows = Array.isArray(sessions)
+    ? sessions
+    : isObj(sessions)
+      ? Object.values(sessions)
+      : null;
+  if (rows === null) return null;
+  const agents = parseAgents(JSON.stringify({ sessions: rows }));
+  // Any row that isn't a cmux agent means the file's format moved: fall back to `cmux sessions`.
+  return agents.length === rows.length ? agents : null;
+}
+
 export function parseWorkspaces(text: string): CmuxWorkspace[] {
   const out: CmuxWorkspace[] = [];
   for (const o of rowsOf(text, "workspaces")) {
@@ -486,6 +511,21 @@ export function createCmuxSessionsCache(
   let last: { at: number; result: Promise<CmuxAgent[]> } | null = null;
   let inflight: Promise<CmuxAgent[]> | null = null;
   let stale = false;
+  const start = (fetch: () => Promise<CmuxAgent[]>, at: number) => {
+    const call = fetch();
+    inflight = call;
+    const settled = (failed: boolean) => {
+      inflight = null;
+      last = { at, result: call };
+      // a failed call is tried again after the gap, not kept for the whole refresh
+      if (failed) stale = true;
+    };
+    call.then(
+      () => settled(false),
+      () => settled(true),
+    );
+    return call;
+  };
   return {
     read(fetch) {
       if (inflight !== null) return inflight;
@@ -496,19 +536,7 @@ export function createCmuxSessionsCache(
         if (age < gapMs || (!stale && age < refreshMs)) return last.result;
       }
       stale = false;
-      const call = fetch();
-      inflight = call;
-      const settled = (failed: boolean) => {
-        inflight = null;
-        last = { at, result: call };
-        // a failed call is tried again after the gap, not kept for the whole refresh
-        if (failed) stale = true;
-      };
-      call.then(
-        () => settled(false),
-        () => settled(true),
-      );
-      return call;
+      return start(fetch, at);
     },
     changed() {
       stale = true;
@@ -519,6 +547,8 @@ export function createCmuxSessionsCache(
 export interface CmuxOptions {
   /** The hub's one `cmux sessions` reading, shared with its other cmux clients (#2375). */
   sessions?: CmuxSessionsCache;
+  /** The saved Claude hook state; tests may provide a fixture instead of the operator's file. */
+  hookSessionsFile?: string;
   /** The command that asks macOS to start cmux (tests give a stand-in). */
   open?: readonly string[];
   /** How long `ensure` waits after it has asked (default 10 s). */
@@ -562,6 +592,15 @@ export function createCmux(
   const sessions =
     options.sessions ??
     createCmuxSessionsCache({ gapMs: AGENTS_CACHE_MS, refreshMs: AGENTS_CACHE_MS });
+  const hookSessionsFile =
+    options.hookSessionsFile ?? join(homedir(), ".cmuxterm", CLAUDE_HOOK_SESSIONS_FILE);
+  const hookAgents = async (): Promise<CmuxAgent[] | null> => {
+    try {
+      return parseHookSessions(await readFile(hookSessionsFile, "utf8"));
+    } catch {
+      return null;
+    }
+  };
 
   const inWindow = async (format: "uuids" | "both", window?: string) => {
     const r = await cmux([
@@ -800,6 +839,8 @@ export function createCmux(
     },
     agents() {
       return sessions.read(async () => {
+        const fromHooks = await hookAgents();
+        if (fromHooks !== null) return fromHooks;
         const r = await cmux(["sessions", "--agent", "claude", "--json", "--limit", "1000"]);
         if (r.code !== 0) throw failed("sessions", r);
         return parseAgents(r.stdout);

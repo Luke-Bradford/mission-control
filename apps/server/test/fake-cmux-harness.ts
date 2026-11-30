@@ -62,7 +62,11 @@ export function fakeCmux(
   writeFileSync(file, JSON.stringify(initial));
   const state = (): FakeState => JSON.parse(readFileSync(file, "utf8"));
   return {
-    cmux: createCmux([process.execPath, FAKE, "--state", file], () => {}, { ...options, activate }),
+    cmux: createCmux([process.execPath, FAKE, "--state", file], () => {}, {
+      ...options,
+      activate,
+      hookSessionsFile: options.hookSessionsFile ?? join(dir, "claude-hook-sessions.json"),
+    }),
     state,
     patch: (fn) => patchCmuxState(file, fn),
     log: () =>

@@ -452,7 +452,11 @@ function make(
             ? {}
             : { messageTypedWaitMs: over.messageTypedWaitMs }),
           // never the real cmux app: a stand-in that starts nothing, and a short wait for it
-          cmuxOptions: { open: ["/usr/bin/true"], startWaitMs: 300 },
+          cmuxOptions: {
+            hookSessionsFile: join(dir, "claude-hook-sessions.json"),
+            open: ["/usr/bin/true"],
+            startWaitMs: 300,
+          },
         }),
     codexCommand: over.codexCommand,
     codexAuthPath,
@@ -603,14 +607,19 @@ async function noKeepers(): Promise<void> {
   for (const name of readdirSync(crewFolder)) {
     if (!/^k-[0-9a-f]{12}$/.test(name)) continue;
     await endKeeper(join(crewFolder, name), 500);
-    rmSync(join(crewFolder, name), { recursive: true, force: true });
+    rmSync(join(crewFolder, name), {
+      recursive: true,
+      force: true,
+      maxRetries: 5,
+      retryDelay: 100,
+    });
   }
 }
 
 afterEach(async () => {
   await Promise.all(sups.splice(0).map((s) => s.stopAll()));
   await noKeepers();
-  rmSync(dir, { recursive: true, force: true });
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   expect(authReads.splice(0), "tests must never read the operator's Codex home").toEqual([]);
 });
 

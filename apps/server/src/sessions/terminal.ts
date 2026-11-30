@@ -16,6 +16,7 @@ import {
   type HubToolSpan,
   LOCK_WAIT_MS,
   lockBusyText,
+  SEAT_SANDBOX_ENV,
   seatCallSign,
   splitCommands,
 } from "@mc/core";
@@ -299,7 +300,7 @@ export interface SeatTerminal {
 
 /** The pane keeps the operator's toolchain, but never the hub or provider credentials. */
 const terminalLogin = (command: string | undefined, testWorkers: number) =>
-  `unset GH_TOKEN GITHUB_TOKEN ANTHROPIC_API_KEY; for name in \${(k)parameters}; do [[ $name == MC_* ]] && unset "$name"; done; export VITEST_MAX_WORKERS=${testWorkers} VITEST_MAX_THREADS=${testWorkers} VITEST_MAX_FORKS=${testWorkers} PYTEST_XDIST_AUTO_NUM_WORKERS=${testWorkers}; exec "\${SHELL:-/bin/zsh}" -l${command === undefined ? "" : ` -c ${shellQuote(command)}`}`;
+  `unset GH_TOKEN GITHUB_TOKEN ANTHROPIC_API_KEY; for name in \${(k)parameters}; do [[ $name == MC_* ]] && unset "$name"; done; export ${SEAT_SANDBOX_ENV}=1 VITEST_MAX_WORKERS=${testWorkers} VITEST_MAX_THREADS=${testWorkers} VITEST_MAX_FORKS=${testWorkers} PYTEST_XDIST_AUTO_NUM_WORKERS=${testWorkers}; exec "\${SHELL:-/bin/zsh}" -l${command === undefined ? "" : ` -c ${shellQuote(command)}`}`;
 
 export function terminalPaneCommand(
   profileFile: string,

@@ -89,7 +89,10 @@ const wait = async (cond: () => boolean, ms = 12_000) => {
   }
 };
 const fake = (opts?: Parameters<typeof createCmux>[2]): Cmux =>
-  createCmux([process.execPath, FAKE, "--state", stateFile], () => {}, opts);
+  createCmux([process.execPath, FAKE, "--state", stateFile], () => {}, {
+    hookSessionsFile: join(root, "claude-hook-sessions.json"),
+    ...opts,
+  });
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "mc-cmux-"));
@@ -97,6 +100,45 @@ beforeEach(() => {
   writeFileSync(stateFile, JSON.stringify({ transcriptDir: root, autoClaude: true }));
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+it("keeps fake cmux sessions separate from HOME hook state", async () => {
+  const home = process.env.HOME;
+  try {
+    process.env.HOME = root;
+    mkdirSync(join(root, ".cmuxterm"));
+    writeFileSync(
+      join(root, ".cmuxterm", "claude-hook-sessions.json"),
+      JSON.stringify({
+        sessions: {
+          outside: {
+            sessionId: "outside",
+            agentLifecycle: "running",
+            pid: 1,
+            workspaceId: "outside-workspace",
+          },
+        },
+      }),
+    );
+    patch((s) => {
+      s.sessions = [
+        {
+          session_id: "fake",
+          lifecycle: "idle",
+          pid: 2,
+          workspace_id: "fake-workspace",
+          transcript_path: "/fake.jsonl",
+        },
+      ];
+    });
+
+    await expect(fake().agents()).resolves.toMatchObject([
+      { sessionId: "fake", workspaceId: "fake-workspace" },
+    ]);
+  } finally {
+    if (home === undefined) delete process.env.HOME;
+    else process.env.HOME = home;
+  }
+});
 
 describe("launcherScript", () => {
   it("launcher runs claude by name", () => {

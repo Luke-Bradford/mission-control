@@ -257,13 +257,18 @@ switch (cmd) {
     );
     break;
   }
-  case "sessions":
+  case "sessions": {
     if (state.sessionsFailUntil !== undefined && Date.now() < state.sessionsFailUntil)
       fail("could not list sessions");
+    const workspace = flag("--workspace");
+    const limit = Number(flag("--limit"));
+    const records = (state.sessions ?? [])
+      .filter((session) => workspace === undefined || session.workspace_id === workspace)
+      .slice(0, Number.isSafeInteger(limit) && limit >= 0 ? limit : undefined);
     // the shape real cmux prints (0.65.2): the state is `agent_lifecycle`, with `runtime_status` beside it
     ok(
       JSON.stringify({
-        sessions: (state.sessions ?? []).map(({ lifecycle, ...r }) => ({
+        sessions: records.map(({ lifecycle, ...r }) => ({
           ...r,
           agent: "claude",
           agent_lifecycle: lifecycle,
@@ -273,6 +278,7 @@ switch (cmd) {
       }),
     );
     break;
+  }
   case "send": {
     if (state.busy) fail("a question dialog is open; nothing sent");
     const text = rest.at(-1);
