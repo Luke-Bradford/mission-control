@@ -6,6 +6,7 @@ import {
   createCmux,
   parseAgents,
   parseCmuxEvent,
+  parseHookSessions,
   parseInbox,
   parsePanes,
   parseStatuses,
@@ -189,6 +190,23 @@ describe("cmux parsers", () => {
 });
 
 describe("cmux agent sessions", () => {
+  it("rejects a hook-session file from an unknown format version", () => {
+    expect(
+      parseHookSessions(
+        JSON.stringify({
+          version: 2,
+          sessions: [{ sessionId: "current", agentLifecycle: "running", workspaceId: "workspace" }],
+        }),
+      ),
+    ).toBeNull();
+  });
+
+  it("rejects hook-session rows when none are valid cmux agents", () => {
+    expect(
+      parseHookSessions(JSON.stringify({ version: 1, sessions: [{ unknown: "row" }] })),
+    ).toBeNull();
+  });
+
   it("reads hook session records without starting cmux sessions", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mc-cmux-hook-sessions-"));
     try {
@@ -196,6 +214,7 @@ describe("cmux agent sessions", () => {
       writeFileSync(
         hookSessions,
         JSON.stringify({
+          version: 1,
           sessions: {
             current: {
               sessionId: "current",

@@ -284,14 +284,16 @@ export function parseHookSessions(text: string): CmuxAgent[] | null {
   } catch {
     return null;
   }
-  if (!isObj(value)) return null;
+  if (!isObj(value) || value.version !== 1) return null;
   const sessions = value.sessions;
   const rows = Array.isArray(sessions)
     ? sessions
     : isObj(sessions)
       ? Object.values(sessions)
       : null;
-  return rows === null ? null : parseAgents(JSON.stringify({ sessions: rows }));
+  if (rows === null) return null;
+  const agents = parseAgents(JSON.stringify({ sessions: rows }));
+  return rows.length > 0 && agents.length === 0 ? null : agents;
 }
 
 export function parseWorkspaces(text: string): CmuxWorkspace[] {

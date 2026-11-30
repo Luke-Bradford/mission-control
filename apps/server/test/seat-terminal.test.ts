@@ -14,6 +14,7 @@ import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SEAT_SANDBOX_ENV } from "@mc/core";
 import { createCheckRecorder } from "../src/guard/check-runs.ts";
 import { TestLock } from "../src/guard/lock.ts";
 import {
@@ -33,8 +34,7 @@ const SEAT = "guido-eb";
 const RUN = "run-1";
 const OTHER = "guido-ae";
 const OTHER_RUN = "run-2";
-const seatbeltBlocked =
-  process.env.CMUX_TERMINAL_LIFECYCLE_ID !== undefined || (await blockedHere("seatbelt"));
+const seatbeltBlocked = await blockedHere("seatbelt");
 /** Stands in for the guard's full-suite classification: a command naming `suite` is one. */
 const suiteOf = ({ command }: { command: string }) =>
   /suite/.test(command) ? "pnpm -s test" : null;
@@ -100,12 +100,15 @@ describe("seat terminal", () => {
           MC_CONTROLLER_TOKEN: "controller",
         },
       });
-      expect(output).not.toMatch(/^(?:GH_TOKEN|GITHUB_TOKEN|ANTHROPIC_API_KEY|MC_[A-Z0-9_]+)=/m);
+      expect(output).not.toMatch(
+        /^(?:GH_TOKEN|GITHUB_TOKEN|ANTHROPIC_API_KEY|MC_(?!SEAT_SANDBOX=1$)[A-Z0-9_]+)=/m,
+      );
       expect(output).toMatch(/^PATH=.+/m);
       expect(output).toMatch(/^VITEST_MAX_WORKERS=3$/m);
       expect(output).toMatch(/^VITEST_MAX_THREADS=3$/m);
       expect(output).toMatch(/^VITEST_MAX_FORKS=3$/m);
       expect(output).toMatch(/^PYTEST_XDIST_AUTO_NUM_WORKERS=3$/m);
+      expect(output).toMatch(new RegExp(`^${SEAT_SANDBOX_ENV}=1$`, "m"));
     },
   );
 
