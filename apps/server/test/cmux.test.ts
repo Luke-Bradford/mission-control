@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  CMUX_SESSIONS_LIMIT,
   createCmux,
   parseAgents,
   parseCmuxEvent,
@@ -190,29 +189,54 @@ describe("cmux parsers", () => {
 });
 
 describe("cmux agent sessions", () => {
-  it("reads a small current set instead of cmux's saved session history", async () => {
+  it("reads every hub workspace without stale records displacing an older seat", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mc-cmux-sessions-limit-"));
     try {
-      const { cmux, log } = fakeCmux(dir, {
-        sessions: Array.from({ length: CMUX_SESSIONS_LIMIT + 1 }, (_, n) => ({
-          session_id: `session-${n}`,
-          lifecycle: "idle",
-          pid: null,
-          workspace_id: `workspace-${n}`,
-          transcript_path: null,
-        })),
-      });
+      const current = Array.from({ length: 11 }, (_, n) => ({
+        session_id: `current-${n}`,
+        lifecycle: "idle",
+        pid: n,
+        workspace_id: `seat-${n}`,
+        transcript_path: null,
+      }));
+      const scoped = fakeCmux(dir, {
+        // An older live seat is before enough saved records to fall outside a global 20-row limit.
+        sessions: [
+          current[0]!,
+          ...Array.from({ length: 20 }, (_, n) => ({
+            session_id: `saved-${n}`,
+            lifecycle: "idle",
+            pid: null,
+            workspace_id: `saved-workspace-${n}`,
+            transcript_path: null,
+          })),
+          ...current.slice(1),
+          {
+            session_id: "saved-seat-0",
+            lifecycle: "idle",
+            pid: null,
+            workspace_id: current[0]!.workspace_id,
+            transcript_path: null,
+          },
+        ],
+      }, undefined, { agentWorkspaces: () => current.map((session) => session.workspace_id) });
 
-      await cmux.agents();
+      expect((await scoped.cmux.agents()).map((session) => session.sessionId)).toEqual(
+        current.map((session) => session.session_id),
+      );
 
-      expect(log().find((args) => commandOf(args) === "sessions")).toEqual([
-        "sessions",
-        "--agent",
-        "claude",
-        "--json",
-        "--limit",
-        String(CMUX_SESSIONS_LIMIT),
-      ]);
+      expect(scoped.log().filter((args) => commandOf(args) === "sessions")).toEqual(
+        current.map((session) => [
+          "sessions",
+          "--agent",
+          "claude",
+          "--json",
+          "--workspace",
+          session.workspace_id,
+          "--limit",
+          "1",
+        ]),
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -746,10 +746,17 @@ export async function main(): Promise<void> {
         });
   // one `cmux sessions` reading for the whole hub: every seat's driver and the Sessions page share it
   const cmuxSessions = createCmuxSessionsCache();
+  const cmuxSeatWorkspaces = () =>
+    config.crew?.sessions.flatMap((session) =>
+      session.seats.flatMap((seat) => {
+        const workspace = store.getSetting(cmuxSeatWorkspaceKey(seat.id));
+        return workspace === null ? [] : [workspace];
+      }),
+    ) ?? [];
   supervisor = createSupervisor({
     // every Claude seat runs as a cmux workspace the operator can see, type into and clear
     cmuxCommand: [CMUX_COMMAND],
-    cmuxOptions: { sessions: cmuxSessions },
+    cmuxOptions: { sessions: cmuxSessions, agentWorkspaces: cmuxSeatWorkspaces },
     hubUrl: `http://${HOST}:${port}`,
     auditPack: (seatId) =>
       buildAuditPack({ config, store, busy: supervisor.busy(), now: Date.now(), seatId }),
@@ -1169,7 +1176,10 @@ export async function main(): Promise<void> {
 
   // Every cmux workspace on this Mac (the Sessions page, and FLIGHT's cmux_sessions and cmux_send).
   // A preview hub reads them but never tells a session its app stopped.
-  const cmux = createCmux([CMUX_COMMAND], (m) => log(m), { sessions: cmuxSessions });
+  const cmux = createCmux([CMUX_COMMAND], (m) => log(m), {
+    sessions: cmuxSessions,
+    agentWorkspaces: cmuxSeatWorkspaces,
+  });
   crewApps = createCrewApps({
     cmux,
     repos: () =>
