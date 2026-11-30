@@ -229,19 +229,15 @@ describe("cmux agent sessions", () => {
       const agents = await scoped.cmux.agents();
       expect(performance.now() - started).toBeLessThan(300);
       expect(agents.map((session) => session.sessionId)).toEqual(
-        expect.arrayContaining([...current.map((session) => session.session_id), operator.session_id]),
+        expect.arrayContaining([
+          ...current.map((session) => session.session_id),
+          operator.session_id,
+        ]),
       );
 
-      expect(scoped.log().filter((args) => commandOf(args) === "sessions")).toEqual(
-        [[
-          "sessions",
-          "--agent",
-          "claude",
-          "--json",
-          "--limit",
-          "20",
-        ]],
-      );
+      expect(scoped.log().filter((args) => commandOf(args) === "sessions")).toEqual([
+        ["sessions", "--agent", "claude", "--json", "--limit", "20"],
+      ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
