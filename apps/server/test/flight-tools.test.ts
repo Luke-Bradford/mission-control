@@ -11187,10 +11187,66 @@ describe("FLIGHT's full access (#1214)", () => {
     it("closes a PR on FLIGHT's own repo, as a decision", async () => {
       const r = await call("gh_write", { action: "close", target: "pr", number: 12 });
       expect(r.isError).toBeUndefined();
-      expect(ghCalls).toEqual([["pr", "close", "12", "--repo=o/mc"]]);
+      expect(ghCalls[0]).toEqual(["pr", "close", "12", "--repo=o/mc"]);
+      expect(ghCalls.some((a) => a.includes("DELETE"))).toBe(false);
       expect(decisions()).toEqual([
         expect.objectContaining({ kind: "github", about: "gh_write close PR #12" }),
       ]);
+    });
+
+    describe("closing a crew PR unmerged", () => {
+      /** GitHub with PR 12 closed on `branch`, and the open PRs on that branch. */
+      const github = (branch: string, state = "CLOSED", open = "[]") => {
+        ghImpl = async (a) => {
+          if (a[0] === "pr" && a[1] === "view")
+            return {
+              code: 0,
+              stdout: JSON.stringify({ headRefName: branch, state, isCrossRepository: false }),
+              stderr: "",
+            };
+          if (a[0] === "pr" && a[1] === "list") return { code: 0, stdout: open, stderr: "" };
+          return { code: 0, stdout: "", stderr: "" };
+        };
+      };
+      const ownRun = (branch: string) =>
+        store.upsertRun(
+          run(`r-${branch}`, "guido-1", { branch, endedAt: NOW - 1000, status: "ok" }),
+        );
+      const deletes = () => ghCalls.filter((a) => a.includes("DELETE"));
+
+      it("deletes its branch", async () => {
+        ownRun("feature/12-x");
+        github("feature/12-x");
+        const r = await call("gh_write", { action: "close", target: "pr", number: 12 });
+        expect(r.isError).toBeUndefined();
+        expect(deletes()).toEqual([
+          ["api", "--method", "DELETE", "repos/o/mc/git/refs/heads/feature/12-x"],
+        ]);
+        expect(r.text).toContain("Deleted its branch feature/12-x");
+      });
+
+      it.each([
+        ["a branch no run here made", "feature/12-theirs", false, "CLOSED", "[]", []],
+        ["a branch that is not crew-named", "operator/wip", true, "CLOSED", "[]", []],
+        ["a kept branch", "feature/12-keep", true, "CLOSED", "[]", ["feature/12-keep"]],
+        ["a branch another PR is open on", "feature/12-x", true, "CLOSED", '[{"number":13}]', []],
+        ["a PR GitHub says merged", "feature/12-x", true, "MERGED", "[]", []],
+      ])("keeps %s", async (_what, branch, own, state, open, keep) => {
+        need(cfg.repos[0]).keepBranches = keep;
+        if (own) ownRun(branch);
+        github(branch, state, open);
+        const r = await call("gh_write", { action: "close", target: "pr", number: 12 });
+        expect(r.isError).toBeUndefined();
+        expect(deletes()).toEqual([]);
+      });
+
+      it("keeps a branch a live run is on", async () => {
+        ownRun("feature/12-x");
+        live("guido-1", "r-live", { branch: "feature/12-x" });
+        github("feature/12-x");
+        await call("gh_write", { action: "close", target: "pr", number: 12 });
+        expect(deletes()).toEqual([]);
+      });
     });
 
     it("refuses another repo, by name or by id", async () => {

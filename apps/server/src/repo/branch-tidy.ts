@@ -1,8 +1,10 @@
 /**
  * Branch tidying. GitHub's delete-on-merge removes a branch only when its PR merges, so the hub
  * removes the rest: a branch with no open PR, no live run, no commit for a day and a tip a merged PR
- * carried as its head (`sweep`). It also drops the local branches of the seat clones that are merged
- * or whose remote is gone (`pruneLocal`).
+ * carried as its head, or a crew-named branch whose PR closed unmerged over a day ago at that tip
+ * (`sweep`). It also drops the local branches of the seat clones that are merged, whose remote is
+ * gone, or that a closed crew PR carried once origin's copy is gone (`pruneLocal`). Each closed
+ * PR's commits stay restorable from its PR page.
  *
  * Only a branch one of this hub's own work runs worked on is ever deleted (that includes a run that
  * adopted a branch already on origin, whose tip must still be merged): a second hub on the same repo
@@ -34,6 +36,8 @@ export const KEEP_PREFIX = "archive/";
 const MAX_PAGES = 20;
 /** A branch name the hub will put in an API path: nothing a path or shell could read differently. */
 export const SAFE_BRANCH = /^[A-Za-z0-9._/-]+$/;
+/** A crew branch: `feature/`, `fix/`, `chore/` or `docs/` and a ticket number. Only these go with a closed PR. */
+export const CREW_BRANCH = /^(?:feature|fix|chore|docs)\/\d+(?:-[A-Za-z0-9._-]*)?$/;
 
 export interface RemoteBranch {
   name: string;
@@ -64,9 +68,12 @@ export interface BranchTidyDeps {
 }
 
 export interface BranchTidy {
-  /** Deletes every branch with no open PR, no live run, no commit for 24 hours and a merged tip. */
+  /**
+   * Deletes every branch with no open PR, no live run and no commit for 24 hours whose tip a merged
+   * PR carried, or a closed crew PR that closed over 24 hours ago.
+   */
   sweep(): Promise<string[]>;
-  /** Fetches each seat clone and drops its local branches that are merged or gone. */
+  /** Fetches each seat clone and drops its local branches that are merged, gone, or a closed crew PR's. */
   pruneLocal(): Promise<string[]>;
 }
 
@@ -196,10 +203,9 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
     return r.code === 0 || /HTTP 422|Reference does not exist/i.test(r.stderr);
   }
 
-  /** Deletes, in each repo, the branches `wanted` picks that are not kept, open or live. */
+  /** Deletes, in each repo, the branches `wanted` gives a reason for that are not kept, open or live. */
   async function tidy(
-    wanted: (b: RemoteBranch, repoId: string) => boolean,
-    reason: string,
+    wanted: (b: RemoteBranch, repoId: string) => string | null,
   ): Promise<string[]> {
     const deleted: string[] = [];
     for (const repo of deps.config.repos) {
@@ -219,11 +225,12 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
             !ownsBranch(deps.store, repo.id, b.name) ||
             isKept(b.name, listed.defaultBranch, repo.keepBranches ?? []) ||
             open.has(b.name) ||
-            live.has(b.name) ||
-            !wanted(b, repo.id)
+            live.has(b.name)
           ) {
             continue;
           }
+          const reason = wanted(b, repo.id);
+          if (reason === null) continue;
           if (!(await deleteBranch(repo.github, b.name))) {
             log(`${repo.id}: could not delete ${b.name}`);
             continue;
@@ -238,8 +245,26 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
     return deleted;
   }
 
-  /** Drops the clone's local branches that are merged into origin's default branch or whose remote is gone. */
-  async function pruneClone(checkout: string, live: ReadonlySet<string>): Promise<string[]> {
+  /** `branch@sha` of each closed crew PR's head in the repo, the PR's update time as the close. */
+  function closedTips(repoId: string): Map<string, number> {
+    const out = new Map<string, number>();
+    for (const pr of deps.store.pullRequests(repoId)) {
+      if (pr.state === "closed" && pr.headSha !== null && CREW_BRANCH.test(pr.branch))
+        out.set(`${pr.branch}@${pr.headSha}`, pr.updatedAt);
+    }
+    return out;
+  }
+
+  /**
+   * Drops the clone's local branches that are merged into origin's default branch, whose remote is
+   * gone, or whose tip a closed crew PR carried once origin has no such branch.
+   */
+  async function pruneClone(
+    checkout: string,
+    live: ReadonlySet<string>,
+    closed: ReadonlyMap<string, number>,
+    keep: readonly string[],
+  ): Promise<string[]> {
     const git = deps.git ?? crewGit;
     return deps.inClone(checkout, async () => {
       const common = await realpath(join(checkout, ".git"));
@@ -264,15 +289,31 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
               .split("\n")
               .filter(Boolean),
       );
+      // a crew branch has no upstream: its remote is gone when origin's ref is, after the prune
+      const onOrigin = new Set(
+        (await g(["for-each-ref", "--format=%(refname:short)", "refs/remotes/origin"]))
+          .split("\n")
+          .filter(Boolean)
+          .map((r) => r.replace(/^origin\//, "")),
+      );
       const dropped: string[] = [];
       const rows = (
-        await g(["for-each-ref", "--format=%(refname:short)%09%(upstream:track)", "refs/heads"])
+        await g([
+          "for-each-ref",
+          "--format=%(refname:short)%09%(upstream:track)%09%(objectname)",
+          "refs/heads",
+        ])
       )
         .split("\n")
         .filter(Boolean);
       for (const row of rows) {
-        const [name = "", track = ""] = row.split("\t");
-        const gone = track === "[gone]";
+        const [name = "", track = "", sha = ""] = row.split("\t");
+        const closedHere =
+          !onOrigin.has(name) &&
+          closed.has(`${name}@${sha}`) &&
+          // the default branch is passed over below either way
+          !isKept(name, "", keep);
+        const gone = track === "[gone]" || closedHere;
         if (
           name === "" ||
           busy.has(name) ||
@@ -306,14 +347,18 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
         }
         merged.set(repo.id, tips);
       }
-      return tidy(
-        (b, repoId) =>
-          b.committedAt !== null &&
-          b.committedAt <= cutoff &&
-          b.sha !== null &&
-          merged.get(repoId)?.has(`${b.name}@${b.sha}`) === true,
-        "no open PR, no live run, no commit for 24 hours, its tip merged",
-      );
+      const closed = new Map(deps.config.repos.map((r) => [r.id, closedTips(r.id)]));
+      return tidy((b, repoId) => {
+        if (b.committedAt === null || b.committedAt > cutoff || b.sha === null) return null;
+        const tip = `${b.name}@${b.sha}`;
+        if (merged.get(repoId)?.has(tip) === true)
+          return "no open PR, no live run, no commit for 24 hours, its tip merged";
+        // a PR's update time is at or after its close, so this waits at least the full day
+        const closedAt = closed.get(repoId)?.get(tip);
+        if (closedAt !== undefined && closedAt <= cutoff)
+          return "its PR closed unmerged over 24 hours ago, no open PR, no live run";
+        return null;
+      });
     },
 
     async pruneLocal() {
@@ -321,7 +366,9 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
       for (const session of deps.config.crew?.sessions ?? []) {
         try {
           const live = liveBranches(session.repoId);
-          for (const b of await pruneClone(session.checkout, live)) {
+          const closed = closedTips(session.repoId);
+          const keep = deps.config.repos.find((r) => r.id === session.repoId)?.keepBranches ?? [];
+          for (const b of await pruneClone(session.checkout, live, closed, keep)) {
             dropped.push(`${session.repoId}:${b}`);
           }
         } catch (e) {

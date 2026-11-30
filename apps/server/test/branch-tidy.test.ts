@@ -124,18 +124,69 @@ const mine = (n: number, branch: string) => {
 
 const ref = (b: string) => `repos/o/mc/git/refs/heads/${b}`;
 
-it("a closed PR deletes nothing, even on a branch this hub's own run made", async () => {
-  store.upsertRun(run("done", "feature/1-closed", { endedAt: NOW - 40 * HOUR, status: "ok" }));
-  // its head is the branch tip, so only the PR's state (closed, not merged) can stop the delete
+it("the sweep deletes a crew branch whose PR closed unmerged a day ago, and leaves a branch with no PR alone", async () => {
+  const ended = { endedAt: NOW - 40 * HOUR, status: "ok" } as const;
+  for (const b of [
+    "feature/1-closed",
+    "fix/2-no-pr",
+    "chore/3-closed-recently",
+    "docs/4-pushed-after-close",
+    "mc/5-not-crew-named",
+  ])
+    store.upsertRun(run(`r-${b}`, b, ended));
+  const closed = (n: number, branch: string, over: Partial<PullRequestView> = {}) => ({
+    ...pr(n, branch, "closed"),
+    headSha: `sha-${branch}`,
+    updatedAt: NOW - 25 * HOUR,
+    ...over,
+  });
   store.upsertPullRequests(
     "mc",
-    [{ ...pr(1, "feature/1-closed", "closed"), headSha: "sha-feature/1-closed" }],
+    [
+      closed(1, "feature/1-closed"),
+      closed(3, "chore/3-closed-recently", { updatedAt: NOW - 2 * HOUR }),
+      closed(4, "docs/4-pushed-after-close", { headSha: "older" }),
+      closed(5, "mc/5-not-crew-named"),
+    ],
     NOW,
   );
-  const { gh, deleted } = fakeGh({ "feature/1-closed": 48 }, []);
-  const t = tidyWith(gh);
-  expect("closedPass" in t).toBe(false);
-  expect(await t.sweep()).toEqual([]);
+  const { gh, deleted } = fakeGh(
+    {
+      "feature/1-closed": 48,
+      "fix/2-no-pr": 48,
+      "chore/3-closed-recently": 48,
+      "docs/4-pushed-after-close": 48,
+      "mc/5-not-crew-named": 48,
+    },
+    [],
+  );
+  expect(await tidyWith(gh).sweep()).toEqual(["mc:feature/1-closed"]);
+  expect(deleted).toEqual([ref("feature/1-closed")]);
+  expect(store.hubEvents(0).map((e) => e.text)).toEqual([
+    "Deleted branch feature/1-closed in o/mc: its PR closed unmerged over 24 hours ago, no open PR, no live run",
+  ]);
+});
+
+it("a closed PR's crew branch is kept while it is kept, open or live", async () => {
+  for (const b of ["feature/1-kept", "feature/2-open", "feature/3-live"]) {
+    store.upsertRun(
+      run(`r-${b}`, b, b === "feature/3-live" ? {} : { endedAt: NOW - 40 * HOUR, status: "ok" }),
+    );
+  }
+  store.upsertPullRequests(
+    "mc",
+    ["feature/1-kept", "feature/2-open", "feature/3-live"].map((b, i) => ({
+      ...pr(i + 1, b, "closed"),
+      headSha: `sha-${b}`,
+      updatedAt: NOW - 25 * HOUR,
+    })),
+    NOW,
+  );
+  const { gh, deleted } = fakeGh(
+    { "feature/1-kept": 48, "feature/2-open": 48, "feature/3-live": 48 },
+    ["feature/2-open"],
+  );
+  expect(await tidyWith(gh, ["feature/1-*"]).sweep()).toEqual([]);
   expect(deleted).toEqual([]);
 });
 
@@ -245,6 +296,66 @@ it("drops a seat clone's merged and remote-gone branches, and keeps a live run's
       .filter(Boolean)
       .sort(),
   ).toEqual(["live", "main", "wt"]);
+});
+
+it("drops a seat clone's branch of a closed crew PR once origin's copy is gone, and only at the PR's head", async () => {
+  const sh = (cwd: string, ...a: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], {
+      cwd,
+      encoding: "utf8",
+    }).trim();
+  const origin = join(dir, "origin.git");
+  const clone = join(dir, "clone");
+  sh(dir, "init", "-q", "--bare", "-b", "main", origin);
+  sh(dir, "clone", "-q", origin, clone);
+  sh(clone, "checkout", "-q", "-b", "main");
+  sh(clone, "commit", "-q", "--allow-empty", "-m", "init");
+  sh(clone, "push", "-q", "origin", "main");
+  sh(origin, "symbolic-ref", "HEAD", "refs/heads/main");
+  sh(clone, "remote", "set-head", "origin", "main");
+  // three crew branches with unmerged work and no upstream, as a seat's push leaves them
+  const tips: Record<string, string> = {};
+  for (const b of [
+    "feature/1-closed",
+    "feature/2-on-origin",
+    "feature/3-moved",
+    "feature/4-kept",
+  ]) {
+    sh(clone, "checkout", "-q", "-b", b, "main");
+    sh(clone, "commit", "-q", "--allow-empty", "-m", b);
+    tips[b] = sh(clone, "rev-parse", "HEAD");
+    sh(clone, "push", "-q", "origin", b);
+  }
+  sh(clone, "checkout", "-q", "main");
+  sh(origin, "update-ref", "-d", "refs/heads/feature/1-closed");
+  sh(origin, "update-ref", "-d", "refs/heads/feature/3-moved");
+  sh(origin, "update-ref", "-d", "refs/heads/feature/4-kept");
+  store.upsertPullRequests(
+    "mc",
+    [
+      { ...pr(1, "feature/1-closed", "closed"), headSha: tips["feature/1-closed"] ?? "" },
+      { ...pr(2, "feature/2-on-origin", "closed"), headSha: tips["feature/2-on-origin"] ?? "" },
+      { ...pr(3, "feature/3-moved", "closed"), headSha: "older" },
+      { ...pr(4, "feature/4-kept", "closed"), headSha: tips["feature/4-kept"] ?? "" },
+    ],
+    NOW,
+  );
+
+  const tidy = createBranchTidy({
+    config: {
+      repos: [{ id: "mc", github: "o/mc", keepBranches: ["feature/4-*"] }],
+      crew: { sessions: [{ repoId: "mc", checkout: clone }] },
+    } as unknown as CcConfig,
+    store,
+    gh: async () => ({ code: 1, stdout: "", stderr: "" }),
+    dbPath: join(dir, "db.sqlite"),
+    inClone: (_c, fn) => fn(),
+    now: () => NOW,
+  });
+  expect(await tidy.pruneLocal()).toEqual(["mc:feature/1-closed"]);
+  expect(
+    sh(clone, "for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n").sort(),
+  ).toEqual(["feature/2-on-origin", "feature/3-moved", "feature/4-kept", "main"]);
 });
 
 it("tidies nothing in a repo with an observed loop or no crew session", async () => {
