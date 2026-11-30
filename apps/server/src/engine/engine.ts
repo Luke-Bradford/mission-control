@@ -543,7 +543,7 @@ export function reviewerOf(
     largeReview &&
     (avail.claudeWaitSince === undefined ||
       avail.now - avail.claudeWaitSince < CLAUDE_REVIEWER_WAIT_MS);
-  if (freeClaude !== undefined && largeReview) return freeClaude;
+  if (freeClaude !== undefined && waitsForClaude) return freeClaude;
   if (claude.length > 0 && waitsForClaude) return claude[0] ?? null;
   return from.find((x) => !busy.has(x.id)) ?? from[0] ?? pool[0] ?? null;
 }

@@ -5282,7 +5282,7 @@ describe("the engine runs reviews", () => {
     await vi.waitFor(() => expect(h.starts).toEqual([{ seat: RETRO, id: first().id }]));
   });
 
-  it("falls back to another free reviewer after the Claude wait limit", async () => {
+  it("falls back after the Claude wait limit even when the Claude reviewer becomes free", async () => {
     config.accounts.push({ id: "codex-main", vendor: "codex", alertAt: 80, stopAt: 95 });
     seats().splice(
       seats().findIndex((s) => s.id === RETRO),
@@ -5310,6 +5310,8 @@ describe("the engine runs reviews", () => {
 
     await toReview();
     clock += CLAUDE_REVIEWER_WAIT_MS;
+    expect(store.setReviewState(busyReview, ["running"], "reported", { at: clock })).toBe(true);
+    h.busyList = [];
     await h.engine.tick();
     await h.engine.tick();
 
