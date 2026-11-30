@@ -207,7 +207,10 @@ workspace's shell.
   start time matches; a different one is a reused pid and is left alone. When neither can be
   checked (no session or start time saved, cmux will not list its agents, `ps` will not answer),
   nothing is stopped: the close or start fails and is retried, logged as `not stopping <run>'s
-  Claude ...`. A record saved before the session id was kept uses the run's own session id. The
+  Claude ...`. A record saved before the session id was kept uses the run's own session id. A
+  record saved before start times were kept takes its process's own start time only when that
+  process started before the running hub did (a Claude this hub launched never has), and saves it
+  back; that is how a run live across the Update to this change can still be stopped. The
   launcher's pid (a start that fails, or a close before the hub saved a pid) counts as the run's only
   if its process started before the launcher wrote the pid file. After a hub restart the run keeps
   the start time it saved; one is never read afresh from a pid that may have been reused.

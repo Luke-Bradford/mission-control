@@ -511,6 +511,44 @@ describe("a Claude run in cmux", () => {
     }
   }, 30_000);
 
+  it("a run saved before start times were kept, with no cmux record, is still stopped after an Update (#2381)", async () => {
+    const claude = spawn("sleep", ["60"], { stdio: "ignore" });
+    try {
+      fakeCmux({ claudePid: claude.pid });
+      const first = make({ cmuxState: stateFile() });
+      first.sup.start();
+      const { runId } = await first.sup.startRun("guido-1", 42);
+      await untilStarted(() => expect(briefs()).toHaveLength(1));
+      // the Update: the hub restarts with the record an older hub saved (pid only), and cmux
+      // keeps no record of the session
+      await first.sup.stopAll();
+      reopenStore();
+      const saved = JSON.parse(store.getSetting(cmuxWorkspaceKey(runId)) as string);
+      store.setSetting(
+        cmuxWorkspaceKey(runId),
+        JSON.stringify({ workspace: saved.workspace, pid: saved.pid }),
+      );
+      patch((s) => {
+        s.sessions = [];
+      });
+      // the new hub started after the run's Claude
+      const second = make({ cmuxState: stateFile(), hubStartedAt: Date.now() + 5000 });
+      second.sup.start();
+      await until(() => expect(second.sup.sessionAlive?.("guido-1")).toBe(true));
+      await second.sup.endRun("guido-1");
+      await untilStarted(() => expect(gone(claude.pid as number)).toBe(true));
+      expect(store.run(runId)?.endedAt).not.toBeNull();
+      // the seat's shell is free: the next run starts, not 409
+      patch((s) => {
+        s.claudePid = process.pid;
+      });
+      await second.sup.startRun("guido-1", 42);
+      await untilStarted(() => expect(launches()).toHaveLength(2));
+    } finally {
+      claude.kill("SIGKILL");
+    }
+  }, 30_000);
+
   it("a seat workspace cmux cannot find goes on under a keeper", async () => {
     // cmux answers its ping, but the workspaces it is asked for never show in its list
     fakeCmux({ autoClaude: false, hideWorkspaces: true });

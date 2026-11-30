@@ -544,6 +544,11 @@ export interface SupervisorDeps {
   cmuxExitGraceMs?: number;
   /** How long a started run's own Claude has to show in cmux or its transcript (default 60 s). */
   cmuxAnswerWaitMs?: number;
+  /**
+   * When this hub process started (default: from process.uptime). A Claude started before it was
+   * launched by an earlier hub, so a saved pid with no start time may be trusted with its own.
+   */
+  hubStartedAt?: number;
   /** How long `message` waits for a cmux prompt to take its line (default MESSAGE_TYPED_WAIT_MS). */
   messageTypedWaitMs?: number;
   /** How long a cmux dialog stays open before FLIGHT is called about it (default 20 s). */
@@ -1090,6 +1095,24 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       return null;
     }
   };
+  const hubStartedAt = deps.hubStartedAt ?? Date.now() - process.uptime() * 1000;
+  /**
+   * The start time a run's saved pid is checked by. A record saved before start times were kept
+   * (#2381) takes its process's own only when that process started before this hub: no Claude this
+   * hub launched (the next run's, on a reused pid) did. It is saved back. Otherwise none, and a stop
+   * that cmux cannot match to the run's session stops nothing.
+   */
+  const trustedPidStart = (runId: string, saved: CmuxSaved): number | undefined => {
+    if (saved.pidStart !== undefined || saved.pid === null) return saved.pidStart;
+    const started = processInfo(saved.pid)?.startedAt;
+    // ps gives whole seconds: a second's margin so a process from just after the hub never passes
+    if (started === undefined || started + 1000 > hubStartedAt) return undefined;
+    store.setSetting(cmuxWorkspaceKey(runId), JSON.stringify({ ...saved, pidStart: started }));
+    log(
+      `${runId}: its saved Claude (pid ${saved.pid}) started before this hub, at ${new Date(started).toISOString()}; that start is kept as its own`,
+    );
+    return started;
+  };
   const savedSource = (runId: string): { path: string; lines: number } | null => {
     const v = parseJson<unknown>(store.getSetting(cmuxSourceKey(runId)), null) as {
       path?: unknown;
@@ -1127,11 +1150,12 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       // the seat's workspace stays open, its shell free for the next run: the run's Claude goes.
       // A record saved before the session was kept with the pid falls back on the run's session.
       const sessionId = saved.sessionId ?? store.run(runId)?.sessionId ?? undefined;
+      const pidStart = trustedPidStart(runId, saved);
       if (
         !(await stopInSeat(saved.workspace, saved.pid, {
           runId,
           ...(sessionId === undefined ? {} : { sessionId }),
-          ...(saved.pidStart === undefined ? {} : { pidStart: saved.pidStart }),
+          ...(pidStart === undefined ? {} : { pidStart }),
           reason: "its run's workspace is closed",
         }))
       ) {
@@ -4053,6 +4077,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     } catch {
       // the temp root is made at launch; a resume makes its own
     }
+    const pidStart = trustedPidStart(runId, saved);
     const session = attachCmuxSession({
       cmux,
       name: `${row.seatId} · ${run.ticket ?? ""}`,
@@ -4073,7 +4098,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       workspace: saved.workspace,
       ...(durable ? { seatWorkspace: saved.workspace } : {}),
       pid: saved.pid,
-      ...(saved.pidStart === undefined ? {} : { pidStart: saved.pidStart }),
+      ...(pidStart === undefined ? {} : { pidStart }),
       // the durable cursor outlives the workspace setting, which a fresh resume has not yet given one
       source: savedSource(runId) ?? saved.source ?? null,
     });

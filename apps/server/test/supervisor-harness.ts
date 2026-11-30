@@ -340,6 +340,8 @@ function make(
     /** How long a cmux start may take to show Claude (default 5 s). */
     cmuxStartWaitMs?: number;
     cmuxAnswerWaitMs?: number;
+    /** When the hub process started, for a test of a hub restarted after its Claudes. */
+    hubStartedAt?: number;
     /** How long a cmux dialog stays open before FLIGHT is called (default 50 ms here). */
     cmuxDialogReportMs?: number;
     /** How long `message` waits for a cmux prompt to take its line. */
@@ -441,6 +443,7 @@ function make(
           ...(over.cmuxAnswerWaitMs === undefined
             ? {}
             : { cmuxAnswerWaitMs: over.cmuxAnswerWaitMs }),
+          ...(over.hubStartedAt === undefined ? {} : { hubStartedAt: over.hubStartedAt }),
           cmuxExitGraceMs: 200,
           ...(over.messageTypedWaitMs === undefined
             ? {}
