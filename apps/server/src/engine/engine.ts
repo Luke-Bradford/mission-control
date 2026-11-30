@@ -634,9 +634,7 @@ export function createEngine(deps: EngineDeps): Engine {
     const second = sha === undefined ? undefined : run.loop?.flightSecondReview?.[sha];
     const ticket = run.ticket === null ? null : parseTicket(run.ticket);
     const ticketSize =
-      ticket?.repoId === run.repoId
-        ? store.boardItem(run.repoId, ticket.number)?.size
-        : undefined;
+      ticket?.repoId === run.repoId ? store.boardItem(run.repoId, ticket.number)?.size : undefined;
     const claudeWaitSince =
       sha === undefined
         ? undefined
