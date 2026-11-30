@@ -24,11 +24,13 @@ const START_RETRY_MS = 500;
 const CALL_TIMEOUT_MS = 20_000;
 /** A cmux client with no hub-wide sessions reading of its own shares one call for this long. */
 const AGENTS_CACHE_MS = 1000;
-/** The hub's one `cmux sessions` reading is this old at most, without a session change. */
-const HUB_AGENTS_REFRESH_MS = 5000;
-/** After a session change, or a failed call, the reading is refreshed once it is this old. */
-const AGENTS_EARLIEST_MS = 1000;
-const MINUTE_MS = 60_000;
+/**
+ * The hub's `cmux sessions` calls start at least this far apart, so never more than 12 a minute.
+ * A session change, or a failed call, is read again once the reading is this old.
+ */
+const HUB_AGENTS_GAP_MS = 5000;
+/** With no session change, the hub's reading is refreshed once it is this old: a change shows within 10 s. */
+const HUB_AGENTS_REFRESH_MS = 9000;
 /** The pause between a pasted message and its Enter key. */
 const PASTE_SETTLE_MS = 150;
 /** How long `newWorkspace` looks for the workspace it made, and how often. */
@@ -476,13 +478,11 @@ export interface CmuxSessionsCache {
 }
 
 export function createCmuxSessionsCache(
-  o: { refreshMs?: number; now?: () => number } = {},
+  o: { gapMs?: number; refreshMs?: number; now?: () => number } = {},
 ): CmuxSessionsCache {
+  const gapMs = o.gapMs ?? HUB_AGENTS_GAP_MS;
   const refreshMs = o.refreshMs ?? HUB_AGENTS_REFRESH_MS;
   const now = o.now ?? Date.now;
-  // the steady refresh fills the minute; an early one moves the next refresh along with it
-  const perMinute = Math.ceil(MINUTE_MS / refreshMs);
-  const starts: number[] = [];
   let last: { at: number; result: Promise<CmuxAgent[]> } | null = null;
   let inflight: Promise<CmuxAgent[]> | null = null;
   let stale = false;
@@ -490,20 +490,18 @@ export function createCmuxSessionsCache(
     read(fetch) {
       if (inflight !== null) return inflight;
       const at = now();
-      while (starts.length > 0 && at - (starts[0] as number) >= MINUTE_MS) starts.shift();
       if (last !== null) {
         const age = at - last.at;
-        const due = age >= refreshMs || (stale && age >= AGENTS_EARLIEST_MS);
-        if (!due || starts.length >= perMinute) return last.result;
+        // a stream of changes waits out the gap too: it never spends the minute's calls early
+        if (age < gapMs || (!stale && age < refreshMs)) return last.result;
       }
-      starts.push(at);
       stale = false;
       const call = fetch();
       inflight = call;
       const settled = (failed: boolean) => {
         inflight = null;
         last = { at, result: call };
-        // a failed call is tried again a second on, not kept for the whole refresh
+        // a failed call is tried again after the gap, not kept for the whole refresh
         if (failed) stale = true;
       };
       call.then(
@@ -561,7 +559,9 @@ export function createCmux(
     run(file, [...base, ...args], CALL_TIMEOUT_MS, cwd ?? undefined);
   const failed = (what: string, r: Ran) =>
     new CmuxError(`cmux ${what} failed: ${(r.stderr || r.stdout).trim().slice(0, 300)}`);
-  const sessions = options.sessions ?? createCmuxSessionsCache({ refreshMs: AGENTS_CACHE_MS });
+  const sessions =
+    options.sessions ??
+    createCmuxSessionsCache({ gapMs: AGENTS_CACHE_MS, refreshMs: AGENTS_CACHE_MS });
 
   const inWindow = async (format: "uuids" | "both", window?: string) => {
     const r = await cmux([

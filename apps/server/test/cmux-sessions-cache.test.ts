@@ -24,6 +24,17 @@ function counted() {
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
+/** Start times that break the hub's limits: two less than 5 s apart, or 13 in a 60 s window. */
+function overLimit(starts: number[]): string[] {
+  const out: string[] = [];
+  starts.forEach((t, n) => {
+    const prev = starts[n - 1];
+    if (prev !== undefined && t - prev < 5000) out.push(`${prev} and ${t} under 5 s apart`);
+    if (starts.filter((s) => s > t - 60_000 && s <= t).length > 12) out.push(`13 by ${t}`);
+  });
+  return out;
+}
+
 describe("the hub's shared cmux sessions reading", () => {
   it("starts at most 12 cmux sessions calls in 60 s with 11 seats polling every second", async () => {
     let now = 0;
@@ -36,7 +47,6 @@ describe("the hub's shared cmux sessions reading", () => {
       await Promise.all(reads);
     }
     expect(cmux.calls).toBeLessThanOrEqual(12);
-    expect(cmux.calls).toBeGreaterThanOrEqual(11);
   });
 
   it("makes callers wait for the call in flight rather than start another", async () => {
@@ -44,7 +54,7 @@ describe("the hub's shared cmux sessions reading", () => {
     const cache = createCmuxSessionsCache({ now: () => now });
     const cmux = counted();
     const first = cache.read(cmux.fetch);
-    now = 6000;
+    now = 10_000;
     const second = cache.read(cmux.fetch);
     expect(cmux.calls).toBe(1);
     cmux.settle();
@@ -52,32 +62,66 @@ describe("the hub's shared cmux sessions reading", () => {
     expect(await second).toEqual([]);
   });
 
-  it("refreshes a second after cmux reports a session change, inside the per-minute cap", async () => {
+  it("reads a change within 10 s with no event, and within 5 s of one", async () => {
     let now = 0;
     const cache = createCmuxSessionsCache({ now: () => now });
     const cmux = counted();
+    const starts: number[] = [];
+    const fetch = () => {
+      starts.push(now);
+      return cmux.fetch();
+    };
     const read = async () => {
-      const r = cache.read(cmux.fetch);
+      const r = cache.read(fetch);
       cmux.settle();
       await r;
     };
     await read();
-    now = 500;
+    for (now = 1000; now <= 10_000; now += 1000) await read();
+    expect(starts.at(-1)).toBeLessThanOrEqual(10_000);
+    expect(starts.at(-1)).toBeGreaterThan(0);
+    const before = starts.length;
+    const changedAt = now;
     cache.changed();
-    await read();
-    expect(cmux.calls).toBe(1);
-    now = 1000;
-    await read();
-    expect(cmux.calls).toBe(2);
-    // a stream of changes still keeps to 12 calls a minute
-    for (now = 2000; now < 60_000; now += 1000) {
-      cache.changed();
-      await read();
-    }
-    expect(cmux.calls).toBe(12);
+    for (; now <= changedAt + 5000; now += 1000) await read();
+    expect(starts.length).toBe(before + 1);
+    expect(overLimit(starts)).toEqual([]);
   });
 
-  it("tries a failed call again after a second, not on every ask", async () => {
+  it("keeps to the limits under a stream of session events, and still reads a late change within 10 s", async () => {
+    let now = 0;
+    const cache = createCmuxSessionsCache({ now: () => now });
+    const cmux = counted();
+    const starts: number[] = [];
+    const fetch = () => {
+      starts.push(now);
+      return cmux.fetch();
+    };
+    // 11 seats each send a lifecycle event and poll every second for two minutes
+    for (; now < 120_000; now += 1000) {
+      const reads = Array.from({ length: 11 }, () => {
+        cache.changed();
+        return cache.read(fetch);
+      });
+      cmux.settle();
+      await Promise.all(reads);
+    }
+    expect(overLimit(starts)).toEqual([]);
+    // the budget is spent; a session changes now and is read within 10 s
+    const changedAt = now;
+    cache.changed();
+    for (; now <= changedAt + 10_000; now += 1000) {
+      const r = cache.read(fetch);
+      cmux.settle();
+      await r;
+    }
+    expect(starts.filter((t) => t > changedAt && t <= changedAt + 10_000).length).toBeGreaterThan(
+      0,
+    );
+    expect(overLimit(starts)).toEqual([]);
+  });
+
+  it("tries a failed call again 5 s on, not on every ask", async () => {
     let now = 0;
     const cache = createCmuxSessionsCache({ now: () => now });
     const cmux = counted();
@@ -85,10 +129,10 @@ describe("the hub's shared cmux sessions reading", () => {
     cmux.fail();
     await expect(failed).rejects.toThrow("cmux sessions failed");
     await tick();
-    now = 500;
+    now = 4000;
     await expect(cache.read(cmux.fetch)).rejects.toThrow("cmux sessions failed");
     expect(cmux.calls).toBe(1);
-    now = 1000;
+    now = 5000;
     const again = cache.read(cmux.fetch);
     cmux.settle();
     expect(await again).toEqual([]);
