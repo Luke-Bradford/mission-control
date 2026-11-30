@@ -18,7 +18,7 @@ const passedReport = {
 };
 
 it("allows the affected-test check enough time to report a result", () => {
-  expect(RELATED_TEST_TIMEOUT_MS).toBe(20 * 60 * 1000);
+  expect(RELATED_TEST_TIMEOUT_MS).toBe(40 * 60 * 1000);
 });
 
 it("rejects missing or unrelated default history and returns a verified immutable base", () => {
