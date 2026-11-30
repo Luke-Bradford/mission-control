@@ -5,6 +5,7 @@ import {
   CI_RERUN_FAILED_EVENT_PREFIX,
   FLIGHT_MAIN_SETTING,
   type PullRequestView,
+  type Run,
 } from "@mc/core";
 import { parseJson } from "../json.ts";
 import type { Store } from "../store.ts";
@@ -62,7 +63,10 @@ function kindOf(key: string, text: string): Kind | null {
   return text.includes(NO_RERUN) ? null : "rerun";
 }
 
-/** The first CI result of each PR the given runs published, from each run's whole event history. */
+/**
+ * The first CI result of each PR the given runs published, from the whole event history of every
+ * run on the ticket that carried the PR: a run that adopted it from an earlier run was not first.
+ */
 function firstRunsOf(
   store: Store,
   repo: string,
@@ -70,11 +74,11 @@ function firstRunsOf(
   since: number,
 ): CiFirstRun[] {
   const byPr = new Map<number, { ticket: string | null; passed: boolean; at: number }>();
-  for (const runId of runIds) {
-    const run = store.run(runId);
-    const pr = run?.loop?.prNumber;
-    if (run == null || pr == null) continue;
-    for (const e of store.loopEventsOfRun(runId)) {
+  const read = new Set<string>();
+  const readRun = (run: Run, pr: number) => {
+    if (read.has(run.id)) return;
+    read.add(run.id);
+    for (const e of store.loopEventsOfRun(run.id)) {
       const kind = kindOf(e.key, e.text);
       if (kind !== "pass" && kind !== "failure") continue;
       const seen = byPr.get(pr);
@@ -82,6 +86,17 @@ function firstRunsOf(
         byPr.set(pr, { ticket: run.ticket, passed: kind === "pass", at: e.at });
       break;
     }
+  };
+  for (const runId of runIds) {
+    const run = store.run(runId);
+    const pr = run?.loop?.prNumber;
+    if (run == null || pr == null) continue;
+    const carriers =
+      run.ticket === null
+        ? [run]
+        : store.runsOnTicket(repo, run.ticket).filter((r) => r.loop?.prNumber === pr);
+    for (const r of carriers) readRun(r, pr);
+    readRun(run, pr);
   }
   return [...byPr]
     .filter(([, f]) => f.at >= since)

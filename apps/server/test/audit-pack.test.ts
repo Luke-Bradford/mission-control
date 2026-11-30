@@ -386,4 +386,27 @@ describe("the AUDIT pack's CI week", () => {
       mergedFirstPassRate: 50,
     });
   });
+  it("leaves out a PR whose first CI run, by an earlier run on the ticket, was before the window", () => {
+    const run = (id: string, startedAt: number) =>
+      store.upsertRun(
+        runRow(id, "guido-1", { ticket: "mc#6", startedAt, loop: { prNumber: 30 } as Run["loop"] }),
+      );
+    run("old", NOW - 9 * 24 * HOUR);
+    store.addLoopEvent(
+      "old:1:ci:1",
+      "old",
+      `${CI_FAILED_EVENT_PREFIX}o111111`,
+      NOW - 8 * 24 * HOUR,
+    );
+    // a later run on the ticket adopts PR 30, and its CI passes in the window
+    run("new", NOW - 3 * HOUR);
+    store.addLoopEvent("new:1:ci:1", "new", `${CI_PASSED_EVENT_PREFIX}n222222`, NOW - 2 * HOUR);
+    store.upsertPullRequests("mc", [prView({ repoId: "mc", number: 30, state: "merged" })], NOW);
+
+    const pack = JSON.parse(
+      buildAuditPack({ config: auditConfig(), store, busy: [], now: NOW, seatId: SEAT }),
+    );
+    const mc = (pack.ci7d as { repo: string }[]).find((r) => r.repo === "mc");
+    expect(mc).toMatchObject({ firstRuns: [], mergedFirstPassRate: null });
+  });
 });
