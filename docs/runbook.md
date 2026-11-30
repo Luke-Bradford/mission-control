@@ -2778,20 +2778,33 @@ touched.
   branch's tip must still be merged. A second hub on the same repo has runs this hub cannot see, so a
   branch with no run in this hub's store is left alone; a hub with no runs of its own deletes nothing.
   FLIGHT's `delete_branch` is a separate, explicit action with its own checks.
-- **A closed PR deletes nothing.** The hub does not remove the branch of a PR that closed without
-  merging; the agents decide what to do with it. A closed PR is no signal for any hub write: it
-  moves no card either.
+- **A closed crew PR takes its branch with it.** A crew branch is `feature/`, `fix/`, `chore/` or
+  `docs/` followed by a ticket number. When FLIGHT closes a crew PR unmerged with `gh_write close`,
+  the hub deletes its branch on origin straight away, with `delete_branch`'s checks (not kept, no
+  live run, no open PR on it), and only when one of this hub's own runs made it. The delete is
+  conditional: it goes through only while the branch still points at the closed PR's head, so a
+  commit pushed after the PR's head keeps the branch. A PR closed any
+  other way (by the operator on GitHub) goes in the daily sweep. A closed PR moves no card.
+  Every deleted branch can be restored from its PR page.
 - **Daily sweep.** Once a day (first run 10 minutes after the hub starts) the hub deletes a remote
-  branch with no open PR, no live run, no commit for 24 hours, and a tip that a merged PR carried as
-  its head, so unmerged commits are never swept. A branch that is the base of an open PR stays. Any
-  unended run holds its branch, a run parked on a closed PR included. Each deletion is a hub event on
-  the Activity page.
+  branch with no open PR, no live run and no commit for 24 hours whose tip either a merged PR carried
+  as its head, or a closed crew PR carried as its head and closed over 24 hours ago. The closed PRs
+  come from GitHub itself (`gh pr list --state=closed --head=<branch>`) for each such branch, not
+  the hub's PR list, which drops a closed PR after 30 days; a branch whose closed PRs cannot be read
+  is kept. A closed PR's branch is deleted only while it is still at that head. A branch pushed to
+  after its PR closed or merged is never swept. A
+  branch with no PR is never swept. A branch that is the base of an open PR stays. Any unended run
+  holds its branch, a run parked on a closed PR included. Each deletion is a hub event on the
+  Activity page.
 - **Never touched:** the default branch, `archive/*`, and `repos[].keep_branches`. If any read of
   branches or PRs fails, nothing is deleted for that repo.
 - **Local.** Every 10 minutes the hub fetches each seat clone with `--prune` and drops the local
-  branches that are merged into the default branch or whose remote is gone. A branch checked out in
+  branches that are merged into the default branch or whose remote is gone, and a crew branch whose
+  tip a closed PR carried once origin no longer has it. A branch checked out in
   a worktree, or held by a live run, stays. The operator's own checkout is not touched.
-- The only GitHub write is `DELETE /repos/{repo}/git/refs/heads/{branch}`, over `gh`.
+- The GitHub writes are `DELETE /repos/{repo}/git/refs/heads/{branch}` for a merged tip, and the
+  GraphQL `updateRefs` mutation with the closed PR's head as `beforeOid` for a closed PR's branch,
+  both over `gh`.
 
 ## Branch previews
 
