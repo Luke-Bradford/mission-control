@@ -122,8 +122,8 @@ import {
   storedMachineCapacity,
 } from "../telemetry/machine-capacity.ts";
 import { paceStartCheck, paceView } from "../telemetry/pace.ts";
-import { trustedAuthor } from "./collaborators.ts";
 import { FLIGHT_UPDATE_WAKE_MS, HUB_UPDATE_HELD_KEY } from "../update.ts";
+import { trustedAuthor } from "./collaborators.ts";
 import { controllerDecisions } from "./controller-decisions.ts";
 import {
   flightCostInWindow,

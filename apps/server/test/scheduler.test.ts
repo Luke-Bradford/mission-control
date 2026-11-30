@@ -344,7 +344,14 @@ describe("scheduler", () => {
   it("retries queued starts when an Update hold is released", async () => {
     const hold = new CliHold();
     const tick = vi.fn(async () => undefined);
-    const s = createScheduler({ config, store, bus, now: () => NOW, collectors: stubs(), cliHold: hold });
+    const s = createScheduler({
+      config,
+      store,
+      bus,
+      now: () => NOW,
+      collectors: stubs(),
+      cliHold: hold,
+    });
     s.setEngine({ tick, reconcileRepo: async () => undefined });
     hold.hold("Update is waiting for running turns to end", "hub-update");
     hold.release("hub-update");

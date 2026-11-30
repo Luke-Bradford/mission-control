@@ -57,11 +57,18 @@ describe("FLIGHT's mode setting", () => {
       });
       const before = JSON.parse(
         wakeFacts(
-          flightState({ config: withFlight(), store, busy: [], now: T0 + FLIGHT_UPDATE_WAKE_MS - 1 }),
+          flightState({
+            config: withFlight(),
+            store,
+            busy: [],
+            now: T0 + FLIGHT_UPDATE_WAKE_MS - 1,
+          }),
         ),
       );
       const after = JSON.parse(
-        wakeFacts(flightState({ config: withFlight(), store, busy: [], now: T0 + FLIGHT_UPDATE_WAKE_MS })),
+        wakeFacts(
+          flightState({ config: withFlight(), store, busy: [], now: T0 + FLIGHT_UPDATE_WAKE_MS }),
+        ),
       );
       expect(before.update).toBeUndefined();
       expect(after.update).toEqual(["0 starts held"]);
