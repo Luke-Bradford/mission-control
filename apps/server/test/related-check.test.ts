@@ -86,18 +86,76 @@ it("limits a project-only change to its affected Vitest projects", () => {
     git("add", ".");
     git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "core");
 
-    expect(relatedProjects(dir, relatedBase(dir))).toEqual([
-      "server",
-      "server-process",
-      "core",
-      "web",
-    ]);
+    expect(relatedProjects(dir, relatedBase(dir))).toEqual({
+      everyTest: false,
+      projects: ["server", "server-process", "core", "web"],
+    });
     mkdirSync(join(dir, "scripts"), { recursive: true });
     writeFileSync(join(dir, "scripts", "check.ts"), "export {};\n");
     git("add", ".");
     git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "script");
 
-    expect(relatedProjects(dir, relatedBase(dir))).toEqual([]);
+    expect(relatedProjects(dir, relatedBase(dir))).toEqual({ everyTest: false, projects: [] });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function relatedFixture(): { dir: string; commit: (path: string) => void } {
+  const dir = mkdtempSync(join(tmpdir(), "mc-related-scope-"));
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const id = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"];
+  git("init", "-q", "-b", "main");
+  git(...id, "commit", "--allow-empty", "-qm", "fixture");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  return {
+    dir,
+    commit: (path) => {
+      mkdirSync(join(dir, path, ".."), { recursive: true });
+      writeFileSync(join(dir, path), "{}\n");
+      git("add", ".");
+      git(...id, "commit", "-qm", path);
+    },
+  };
+}
+
+it("runs the server and web projects when only packages/core changed, as both import core", () => {
+  const { dir, commit } = relatedFixture();
+  try {
+    commit("packages/core/src/guard.ts");
+    expect(relatedProjects(dir, relatedBase(dir))).toEqual({
+      everyTest: false,
+      projects: ["server", "server-process", "core", "web"],
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("runs every test in every project when a root file such as package.json or a tsconfig changed", () => {
+  for (const root of ["package.json", "tsconfig.base.json", "vitest.config.ts"]) {
+    const { dir, commit } = relatedFixture();
+    try {
+      commit("apps/server/src/api.ts");
+      commit(root);
+      expect(relatedProjects(dir, relatedBase(dir)), root).toEqual({
+        everyTest: true,
+        projects: [],
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+it("keeps a docs or CLAUDE.md change on the changed-file run", () => {
+  const { dir, commit } = relatedFixture();
+  try {
+    commit("CLAUDE.md");
+    commit("docs/runbook.md");
+    expect(relatedProjects(dir, relatedBase(dir))).toEqual({ everyTest: false, projects: [] });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -146,6 +204,31 @@ it("runs a changed server-process test in its project", async () => {
     expect(JSON.parse(readFileSync(join(dir, "args"), "utf8"))).toEqual(
       expect.arrayContaining(["--project=server", "--project=server-process"]),
     );
+  } finally {
+    process.env.PATH = path;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("drops the changed-file filter and project limit when a root file changed", async () => {
+  const { dir, commit } = relatedFixture();
+  const path = process.env.PATH;
+  try {
+    commit("apps/server/src/api.ts");
+    commit("package.json");
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, "pnpm"),
+      `#!/usr/bin/env node\nimport { writeFileSync } from "node:fs";\nconst report = process.argv.find((arg) => arg.startsWith("--outputFile.json="))?.slice("--outputFile.json=".length);\nif (report) writeFileSync(report, ${JSON.stringify(JSON.stringify(passedReport))});\nwriteFileSync("args", JSON.stringify(process.argv.slice(2)));\n`,
+    );
+    chmodSync(join(bin, "pnpm"), 0o700);
+    process.env.PATH = `${bin}:${path ?? ""}`;
+
+    expect(await checkRelated(dir)).toBe(0);
+    const args: string[] = JSON.parse(readFileSync(join(dir, "args"), "utf8"));
+    expect(args).toContain("test");
+    expect(args.filter((arg) => /^--(changed|project)=/.test(arg))).toEqual([]);
   } finally {
     process.env.PATH = path;
     rmSync(dir, { recursive: true, force: true });

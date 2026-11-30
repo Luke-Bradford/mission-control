@@ -18,9 +18,10 @@ import { stripVTControlCharacters } from "node:util";
 import { readVitestReportTotals, vitestVerdict } from "../apps/server/src/ci-vitest.ts";
 
 const RELATED_TEST_TIMEOUT_MS = 10 * 60 * 1000;
+// The server and web apps both import core, so a core change runs their projects too.
 const PROJECTS = [
   ["apps/server/", ["server", "server-process"]],
-  ["packages/core/", ["core"]],
+  ["packages/core/", ["server", "server-process", "core", "web"]],
   ["apps/web/", ["web"]],
 ] as const;
 
@@ -80,20 +81,28 @@ function runRelated(
   });
 }
 
-/** Keep a whole-suite related run inside the changed workspace projects. */
-export function relatedProjects(cwd: string, base: string): string[] {
+export type RelatedScope = { everyTest: boolean; projects: string[] };
+
+/**
+ * Keep a whole-suite related run inside the changed workspace projects. A changed top-level
+ * file (package.json, a tsconfig, the Vitest config, the lockfile) is outside Vitest's import
+ * graph, so it runs every test in every project; Markdown there is read as data, not built.
+ */
+export function relatedProjects(cwd: string, base: string): RelatedScope {
   const changed = execFileSync("git", ["diff", "--name-only", `${base}...HEAD`, "--"], {
     cwd,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
   const paths = changed.split("\n").filter(Boolean);
+  if (paths.some((path) => !path.includes("/") && !path.endsWith(".md")))
+    return { everyTest: true, projects: [] };
   for (const path of paths) {
-    if (PROJECTS.find(([prefix]) => path.startsWith(prefix)) === undefined) return [];
+    if (PROJECTS.find(([prefix]) => path.startsWith(prefix)) === undefined)
+      return { everyTest: false, projects: [] };
   }
-  return PROJECTS.filter(([prefix]) => paths.some((path) => path.startsWith(prefix))).flatMap(
-    ([, projects]) => projects,
-  );
+  const projects = PROJECTS.filter(([prefix]) => paths.some((path) => path.startsWith(prefix)));
+  return { everyTest: false, projects: [...new Set(projects.flatMap(([, names]) => names))] };
 }
 
 export function relatedBase(cwd: string): string {
@@ -125,16 +134,17 @@ export async function checkRelated(
   // Keep the complete output on disk: large failures must survive without a maxBuffer limit.
   const dir = mkdtempSync(join(tmpdir(), "mc-related-output-"));
   const report = join(dir, "report.json");
+  const scope = relatedProjects(cwd, base);
   const args = [
     "-s",
     "test",
-    `--changed=${base}`,
+    ...(scope.everyTest ? [] : [`--changed=${base}`]),
     "--reporter=dot",
     "--reporter=json",
     `--outputFile.json=${report}`,
     "--silent=passed-only",
   ];
-  args.push(...relatedProjects(cwd, base).map((project) => `--project=${project}`));
+  args.push(...scope.projects.map((project) => `--project=${project}`));
   const fd = openSync(join(dir, "output"), "w+", 0o600);
   try {
     const result = await runRelated(cwd, args, fd, timeoutMs);
