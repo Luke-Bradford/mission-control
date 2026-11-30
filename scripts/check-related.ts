@@ -18,15 +18,27 @@ import { stripVTControlCharacters } from "node:util";
 import { readVitestReportTotals, vitestVerdict } from "../apps/server/src/ci-vitest.ts";
 
 const RELATED_TEST_TIMEOUT_MS = 10 * 60 * 1000;
+const PROJECTS = [
+  ["apps/server/", "server"],
+  ["packages/core/", "core"],
+  ["apps/web/", "web"],
+] as const;
 
-/** A core change can make Vitest select every project; keep that check inside the seat's project. */
-export function relatedProject(cwd: string, base: string): "core" | null {
+/** Keep a whole-suite related run inside the changed workspace projects. */
+export function relatedProjects(cwd: string, base: string): string[] {
   const changed = execFileSync("git", ["diff", "--name-only", `${base}...HEAD`, "--"], {
     cwd,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
-  return changed.split("\n").some((path) => path.startsWith("packages/core/")) ? "core" : null;
+  const paths = changed.split("\n").filter(Boolean);
+  for (const path of paths) {
+    const project = PROJECTS.find(([prefix]) => path.startsWith(prefix))?.[1];
+    if (project === undefined) return [];
+  }
+  return PROJECTS.filter(([prefix]) => paths.some((path) => path.startsWith(prefix))).map(
+    ([, project]) => project,
+  );
 }
 
 export function relatedBase(cwd: string): string {
@@ -64,8 +76,7 @@ export async function checkRelated(cwd: string): Promise<number> {
     `--outputFile.json=${report}`,
     "--silent=passed-only",
   ];
-  const project = relatedProject(cwd, base);
-  if (project !== null) args.push(`--project=${project}`);
+  args.push(...relatedProjects(cwd, base).map((project) => `--project=${project}`));
   const fd = openSync(join(dir, "output"), "w+", 0o600);
   try {
     const result = spawnSync("pnpm", args, {
@@ -91,7 +102,7 @@ export async function checkRelated(cwd: string): Promise<number> {
     }
     await pipeline(createReadStream(join(dir, "output")), process.stdout, { end: false });
     if (result.error) console.error(`Affected tests could not start: ${result.error.message}`);
-    if (result.error?.code === "ETIMEDOUT")
+    if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT")
       console.error(
         `Affected tests exceeded the ${RELATED_TEST_TIMEOUT_MS / 60_000}-minute limit.`,
       );

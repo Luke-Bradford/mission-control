@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
-import { relatedBase, relatedProject } from "../../../scripts/check-related.ts";
+import { relatedBase, relatedProjects } from "../../../scripts/check-related.ts";
 
 const passedReport = {
   numFailedTests: 0,
@@ -55,7 +55,7 @@ it("rejects missing or unrelated default history and returns a verified immutabl
   }
 });
 
-it("limits a core change to the core Vitest project", () => {
+it("limits a project-only change to its affected Vitest projects", () => {
   const dir = mkdtempSync(join(tmpdir(), "mc-related-project-"));
   const git = (...args: string[]) =>
     execFileSync("git", args, {
@@ -77,12 +77,22 @@ it("limits a core change to the core Vitest project", () => {
     );
     git("update-ref", "refs/remotes/origin/main", "HEAD");
     git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    mkdirSync(join(dir, "apps", "server", "src"), { recursive: true });
     mkdirSync(join(dir, "packages", "core", "src"), { recursive: true });
+    mkdirSync(join(dir, "apps", "web", "src"), { recursive: true });
+    writeFileSync(join(dir, "apps", "server", "src", "api.ts"), "export {};\n");
     writeFileSync(join(dir, "packages", "core", "src", "guard.ts"), "export {};\n");
+    writeFileSync(join(dir, "apps", "web", "src", "app.ts"), "export {};\n");
     git("add", ".");
     git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "core");
 
-    expect(relatedProject(dir, relatedBase(dir))).toBe("core");
+    expect(relatedProjects(dir, relatedBase(dir))).toEqual(["server", "core", "web"]);
+    mkdirSync(join(dir, "scripts"), { recursive: true });
+    writeFileSync(join(dir, "scripts", "check.ts"), "export {};\n");
+    git("add", ".");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "script");
+
+    expect(relatedProjects(dir, relatedBase(dir))).toEqual([]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
