@@ -58,7 +58,11 @@ it("rejects missing or unrelated default history and returns a verified immutabl
 it("limits a core change to the core Vitest project", () => {
   const dir = mkdtempSync(join(tmpdir(), "mc-related-project-"));
   const git = (...args: string[]) =>
-    execFileSync("git", args, { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    execFileSync("git", args, {
+      cwd: dir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
   try {
     git("init", "-q", "-b", "main");
     git(
@@ -76,15 +80,7 @@ it("limits a core change to the core Vitest project", () => {
     mkdirSync(join(dir, "packages", "core", "src"), { recursive: true });
     writeFileSync(join(dir, "packages", "core", "src", "guard.ts"), "export {};\n");
     git("add", ".");
-    git(
-      "-c",
-      "user.name=Test",
-      "-c",
-      "user.email=test@example.invalid",
-      "commit",
-      "-qm",
-      "core",
-    );
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "core");
 
     expect(relatedProject(dir, relatedBase(dir))).toBe("core");
   } finally {
