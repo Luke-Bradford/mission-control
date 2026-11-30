@@ -1578,6 +1578,48 @@ describe("with no cmux record of the session", () => {
     expect(h.saved.at(-1)).not.toBeNull();
   });
 
+  it("the answer minute counts from the moment the start is ready, not from the launch (#2381)", async () => {
+    const h = await bare({ answerWaitMs: 1000 });
+    // Claude takes most of the answer wait to come up
+    await new Promise((r) => setTimeout(r, 900));
+    patch((s) => {
+      s.screen = PROMPT_SCREEN;
+    });
+    writeFileSync(join(root, "run", CMUX_PID_FILE), `${launched()}\n`);
+    await h.session.ready;
+    const readyAt = Date.now();
+    await wait(() => h.events.some((e) => e.kind === "exit"));
+    expect(Date.now() - readyAt).toBeGreaterThanOrEqual(900);
+    expect(h.events.find((e) => e.kind === "exit")).toMatchObject({ reason: CMUX_NOT_ANSWERING });
+  });
+
+  it("a dialog open on a started Claude's screen holds its answer minute (#2381)", async () => {
+    const h = await bare({ answerWaitMs: 400 });
+    patch((s) => {
+      s.screen = PROMPT_SCREEN;
+    });
+    writeFileSync(join(root, "run", CMUX_PID_FILE), `${launched()}\n`);
+    await h.session.ready;
+    // an MCP approval, say, waits on someone before Claude writes anything
+    patch((s) => {
+      s.screen = [
+        "────────────────────────────────────────────────────────────",
+        " Use this MCP server?",
+        " ❯ 1. Yes",
+        "   2. No",
+        " Enter to select · Esc to cancel",
+      ].join("\n");
+    });
+    await new Promise((r) => setTimeout(r, 1200));
+    expect(h.events.some((e) => e.kind === "exit")).toBe(false);
+    // the dialog closes and Claude still does not show as the run's: its minute runs out
+    patch((s) => {
+      s.screen = PROMPT_SCREEN;
+    });
+    await wait(() => h.events.some((e) => e.kind === "exit"));
+    expect(h.events.find((e) => e.kind === "exit")).toMatchObject({ reason: CMUX_NOT_ANSWERING });
+  });
+
   it("a started Claude that writes the run's transcript has answered", async () => {
     const h = await bare({ answerWaitMs: 400 });
     patch((s) => {

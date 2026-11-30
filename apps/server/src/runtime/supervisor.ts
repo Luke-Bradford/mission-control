@@ -1014,7 +1014,9 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         });
   /**
    * Stops every live Claude cmux lists in a seat's own workspace; true once none runs there. False
-   * when cmux cannot list them: the start waits rather than type into a Claude it cannot see.
+   * when cmux cannot list them: the start waits rather than type into a Claude it cannot see. A
+   * Claude whose saved pid is another open run's is never stopped (#2381): an earlier run's end
+   * that lands late must not end the run now in the seat, so the start waits instead.
    */
   async function seatShellFree(workspace: string, seatId: string, runId: string): Promise<boolean> {
     let pids: number[];
@@ -1030,10 +1032,16 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     for (const pid of new Set(pids)) {
       if (pid === process.pid) continue;
       // the run whose Claude it is, where the hub saved its pid
-      const owner =
-        store
-          .runsWithSettingPrefix(seatId, CMUX_WORKSPACE_PREFIX)
-          .find((r) => savedWorkspace(r.id)?.pid === pid)?.id ?? null;
+      const ownerRun = store
+        .runsWithSettingPrefix(seatId, CMUX_WORKSPACE_PREFIX)
+        .find((r) => savedWorkspace(r.id)?.pid === pid);
+      const owner = ownerRun?.id ?? null;
+      if (ownerRun !== undefined && ownerRun.id !== runId && ownerRun.endedAt === null) {
+        log(
+          `${seatId}: run ${ownerRun.id}, still open, has its Claude (pid ${pid}) running in the seat workspace ${workspace}; ${runId} does not start and stops nothing`,
+        );
+        return false;
+      }
       log(
         `${seatId}: a Claude (pid ${pid}, run ${owner ?? "unknown"}) still runs in the seat workspace ${workspace}; stopping it`,
       );
@@ -1144,11 +1152,20 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
   }
   /**
    * Closes the workspaces the seat's earlier runs left open (one cmux would not close when its run
-   * ended). False when one is still open: the seat starts nothing beside it.
+   * ended). False when one is still open: the seat starts nothing beside it. A run not yet ended
+   * whose Claude still runs is never stopped by another run's start (#2381): that start waits.
    */
   async function closeSeatWorkspaces(seatId: string, runId: string): Promise<boolean> {
     for (const earlier of store.runsWithSettingPrefix(seatId, CMUX_WORKSPACE_PREFIX)) {
-      if (earlier.id !== runId && !(await closeWorkspace(earlier.id))) return false;
+      if (earlier.id === runId) continue;
+      const pid = savedWorkspace(earlier.id)?.pid ?? null;
+      if (earlier.endedAt === null && pid !== null && pidAlive(pid)) {
+        log(
+          `${seatId}: run ${earlier.id}, still open, has its Claude (pid ${pid}) running; ${runId} does not start and stops nothing`,
+        );
+        return false;
+      }
+      if (!(await closeWorkspace(earlier.id))) return false;
     }
     return true;
   }

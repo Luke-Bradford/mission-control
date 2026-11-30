@@ -466,6 +466,51 @@ describe("a Claude run in cmux", () => {
     }
   }, 30_000);
 
+  it("run A's end landing while run B runs in the seat's workspace never stops B's Claude (#2381)", async () => {
+    const a = spawn("sleep", ["60"], { stdio: "ignore" });
+    const b = spawn("sleep", ["60"], { stdio: "ignore" });
+    try {
+      fakeCmux({ claudePid: a.pid });
+      const first = make({ cmuxState: stateFile() });
+      first.sup.start();
+      const runA = await first.sup.startRun("guido-1", 42);
+      await untilStarted(() => expect(briefs()).toHaveLength(1));
+      await first.sup.endRun("guido-1");
+      await untilStarted(() => expect(gone(a.pid as number)).toBe(true));
+      // run B starts in the same workspace, its Claude a new process
+      patch((s) => {
+        s.claudePid = b.pid;
+      });
+      const runB = await first.sup.startRun("guido-1", 42);
+      expect(runB.runId).not.toBe(runA.runId);
+      await untilStarted(() => expect(briefs()).toHaveLength(2));
+      // A's end lands late, after an Update: the seat reads stopped while B's Claude still runs
+      await first.sup.stopAll();
+      reopenStore();
+      store.setSeatSession({
+        ...(store.seatSession("guido-1") as NonNullable<ReturnType<typeof store.seatSession>>),
+        state: "stopped",
+        updatedAt: Date.now(),
+      });
+      const exits = () => (cmuxState().sent ?? []).filter((m) => m.text === "/exit").length;
+      const exitsBefore = exits();
+      const second = make({ cmuxState: stateFile() });
+      second.sup.start();
+      // the next start on the seat leaves B's Claude alone: it is refused, and says why
+      await expect(second.sup.startRun("guido-1", 43)).rejects.toMatchObject({ status: 409 });
+      expect(gone(b.pid as number)).toBe(false);
+      expect(exits()).toBe(exitsBefore);
+      expect(launches()).toHaveLength(2);
+      expect(store.run(runB.runId)?.endedAt).toBeNull();
+      expect(second.log).toHaveBeenCalledWith(
+        expect.stringContaining(`run ${runB.runId}, still open, has its Claude (pid ${b.pid})`),
+      );
+    } finally {
+      a.kill("SIGKILL");
+      b.kill("SIGKILL");
+    }
+  }, 30_000);
+
   it("a seat workspace cmux cannot find goes on under a keeper", async () => {
     // cmux answers its ping, but the workspaces it is asked for never show in its list
     fakeCmux({ autoClaude: false, hideWorkspaces: true });

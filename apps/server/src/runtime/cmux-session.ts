@@ -624,6 +624,11 @@ function createCmuxDriver(
   let readyYet = mode.kind === "attach";
   /** The run's own Claude has shown: its session in cmux's record, or its transcript written. An attach's has. */
   let answered = mode.kind === "attach";
+  /**
+   * Where the answer minute counts from: the moment the start is ready, so the start's own wait is
+   * not taken from it, moved on while a dialog (an MCP approval, say) holds the Claude.
+   */
+  let answerFrom = 0;
   // an attach has its own record to wait for: the first poll says `attached`
   /** Lines waiting for the prompt; `typed` hears true once cmux took one, false if it never will. */
   const queue: { text: string; typed?: (ok: boolean) => void }[] = [];
@@ -1020,7 +1025,7 @@ function createCmuxDriver(
         if (readyYet && pid !== null && !pidAlive(pid))
           await gone(CMUX_ENDED, `its process ${pid} is gone; cmux sessions failed`);
         // with no list, only its transcript says the Claude is the run's: the deadline still holds
-        else if (readyYet) unanswered(false);
+        else if (readyYet) await unanswered(false);
         return;
       }
       if (finished || detached) return;
@@ -1043,7 +1048,7 @@ function createCmuxDriver(
       }
       if (pid !== null && !pidAlive(pid))
         return await gone(CMUX_ENDED, `its process ${pid} is gone`);
-      if (unanswered(seen?.sessionId === sessionId)) return;
+      if (await unanswered(seen?.sessionId === sessionId)) return;
       // cmux keeps no record of some sessions: Claude's pid and its open workspace stand for it
       if (seen === undefined && (pid === null || !(await workspaceOpen())))
         return await gone(
@@ -1106,17 +1111,25 @@ function createCmuxDriver(
   }
 
   /**
-   * True once a start's Claude has had its minute without showing as the run's own (its session in
-   * cmux's record, `listed`, or its transcript written): the run ends to be taken back, and its
-   * restart stops this pid first (it stays saved), so no key is typed into a Claude not the run's.
+   * True once a start's Claude has had its minute since it was ready without showing as the run's
+   * own (its session in cmux's record, `listed`, or its transcript written): the run ends to be
+   * taken back, and its restart stops this pid first (it stays saved), so no key is typed into a
+   * Claude not the run's. A dialog open on the screen waits on someone: that time does not count.
    */
-  function unanswered(listed: boolean): boolean {
+  async function unanswered(listed: boolean): Promise<boolean> {
     if (answered || finished) return false;
     if (listed || transcriptStarted()) {
       answered = true;
       return false;
     }
-    if (Date.now() - startedAt < (i.answerWaitMs ?? CMUX_ANSWER_MS)) return false;
+    try {
+      const screen = await i.cmux.readScreen(workspace);
+      if (dialogOf(screen) !== null) answerFrom = Date.now();
+    } catch {
+      // unread: the minute counts on
+    }
+    if (finished || detached) return false;
+    if (Date.now() - answerFrom < (i.answerWaitMs ?? CMUX_ANSWER_MS)) return false;
     log(
       `${i.name}: ${CMUX_NOT_ANSWERING} (run ${i.runId ?? "unknown"}, pid ${pid ?? "unknown"}); taking it back`,
     );
@@ -1169,6 +1182,7 @@ function createCmuxDriver(
     if (rec !== undefined) {
       pid = rec.pid;
       readyYet = true;
+      answerFrom = Date.now();
       lifecycle = rec.lifecycle;
       i.save?.({ workspace, pid });
       resolveReady();
@@ -1204,6 +1218,7 @@ function createCmuxDriver(
     if (menu === null && (CLAUDE_PROMPT.test(screen) || transcriptStarted())) {
       pid = launched;
       readyYet = true;
+      answerFrom = Date.now();
       log(`${i.name}: Claude is up (pid ${launched}); cmux has no record of it yet`);
       i.save?.({ workspace, pid });
       resolveReady();

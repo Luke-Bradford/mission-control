@@ -199,15 +199,19 @@ workspace's shell.
   SIGKILL. The workspace stays open with its shell free. Every stop is logged as `stopping <run>'s
   Claude (pid <n>) in <workspace> (<reason>), <typing /exit | by signal only: why>`. A start that
   fails stops the Claude its launcher ran the same way, by signal, with one such line a signal.
-- **After a launch** the run's own Claude has a minute to show: a `cmux sessions` record with the
-  run's session id, or its transcript written since the start. The minute holds while `cmux
-  sessions` fails too: then only the transcript counts. If neither comes, the hub logs
+- **After a launch** the run's own Claude has a minute to show, counted from the moment the start
+  is ready: a `cmux sessions` record with the run's session id, or its transcript written since
+  the start. Time with a dialog open on its screen (an MCP approval, say) does not count. The
+  minute holds while `cmux sessions` fails too: then only the transcript counts. If neither comes, the hub logs
   `the run's own Claude did not answer after its start`, tells FLIGHT in Comms and takes the run
   back once, stopping that Claude by its pid first. A second time is handled as a crash.
 - **Before a launch** the hub stops any Claude still running in the seat's workspace: the run's own
   saved one, and any live one cmux lists there. If one will not stop, or `cmux sessions` cannot
   say what runs there, the start is refused ("a Claude still runs in the seat's workspace and
-  would not stop"). A launch is never typed into a running Claude.
+  would not stop"). A launch is never typed into a running Claude. A live Claude whose run is
+  still open (not ended) is never stopped by another run's start: the start is refused instead,
+  and the hub logs `run <id>, still open, has its Claude (pid <n>) running; <run> does not start
+  and stops nothing`.
 - **After a hub restart** a run whose Claude is still alive in the seat's workspace is taken over,
   even while `cmux sessions` fails. Nothing is launched and the run keeps its MCP token, so its mc
   tools keep working.
