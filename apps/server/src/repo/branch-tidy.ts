@@ -244,7 +244,7 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
         "--state=closed",
         `--head=${branch}`,
         "--limit=100",
-        "--json=headRefName,headRefOid,state,closedAt",
+        "--json=headRefName,headRefOid,state,closedAt,isCrossRepository",
       ],
       { cwd: cwd() },
     );
@@ -258,9 +258,12 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
         headRefOid?: unknown;
         state?: unknown;
         closedAt?: unknown;
+        isCrossRepository?: unknown;
       }[]) {
-        // `--state=closed` lists merged PRs too; --head matches the name, so check it anyway
-        if (p?.state !== "CLOSED" || p.headRefName !== branch) continue;
+        // `--state=closed` lists merged PRs too; --head matches the name, so check it anyway.
+        // A fork's same-named branch is not this repo's: only a PR from this repo counts.
+        if (p?.state !== "CLOSED" || p.headRefName !== branch || p.isCrossRepository !== false)
+          continue;
         const at = Date.parse(String(p.closedAt));
         if (typeof p.headRefOid !== "string" || Number.isNaN(at)) continue;
         out.set(p.headRefOid, Math.max(at, out.get(p.headRefOid) ?? at));
@@ -347,7 +350,13 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
   function closedTips(repoId: string): Map<string, number> {
     const out = new Map<string, number>();
     for (const pr of deps.store.pullRequests(repoId)) {
-      if (pr.state === "closed" && pr.headSha !== null && CREW_BRANCH.test(pr.branch))
+      // a fork's PR, or one stored before the flag, says nothing about this repo's branch
+      if (
+        pr.state === "closed" &&
+        pr.isCrossRepository === false &&
+        pr.headSha !== null &&
+        CREW_BRANCH.test(pr.branch)
+      )
         out.set(`${pr.branch}@${pr.headSha}`, pr.updatedAt);
     }
     return out;

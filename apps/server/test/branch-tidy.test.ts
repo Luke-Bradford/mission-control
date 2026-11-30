@@ -74,6 +74,8 @@ interface ClosedPr {
   head: string;
   hours: number;
   state?: "CLOSED" | "MERGED";
+  /** The PR came from a fork's same-named branch. */
+  fork?: boolean;
 }
 
 /**
@@ -119,6 +121,7 @@ function fakeGh(
         headRefOid: c.head,
         state: c.state ?? "CLOSED",
         closedAt: new Date(NOW - c.hours * HOUR).toISOString(),
+        isCrossRepository: c.fork === true,
       }));
       return { code: 0, stdout: JSON.stringify(out), stderr: "" };
     }
@@ -199,6 +202,16 @@ it("the sweep deletes a crew branch whose PR closed unmerged a day ago, and leav
   expect(store.hubEvents(0).map((e) => e.text)).toEqual([
     "Deleted branch feature/1-closed in o/mc: its PR closed unmerged over 24 hours ago, no open PR, no live run",
   ]);
+});
+
+it("leaves a branch whose only closed PR came from a fork's same-named branch at the same commit", async () => {
+  store.upsertRun(run("r", "feature/12-x", { endedAt: NOW - 40 * HOUR, status: "ok" }));
+  const { gh, deleted, leased } = fakeGh({ "feature/12-x": 48 }, [], [], {
+    "feature/12-x": [{ head: "sha-feature/12-x", hours: 31 * 24, fork: true }],
+  });
+  expect(await tidyWith(gh).sweep()).toEqual([]);
+  expect(leased).toEqual([]);
+  expect(deleted).toEqual([]);
 });
 
 it("keeps a closed PR's branch when it moves between the read and the delete", async () => {
@@ -360,13 +373,14 @@ it("drops a seat clone's branch of a closed crew PR once origin's copy is gone, 
   sh(clone, "push", "-q", "origin", "main");
   sh(origin, "symbolic-ref", "HEAD", "refs/heads/main");
   sh(clone, "remote", "set-head", "origin", "main");
-  // three crew branches with unmerged work and no upstream, as a seat's push leaves them
+  // crew branches with unmerged work and no upstream, as a seat's push leaves them
   const tips: Record<string, string> = {};
   for (const b of [
     "feature/1-closed",
     "feature/2-on-origin",
     "feature/3-moved",
     "feature/4-kept",
+    "feature/5-fork",
   ]) {
     sh(clone, "checkout", "-q", "-b", b, "main");
     sh(clone, "commit", "-q", "--allow-empty", "-m", b);
@@ -377,6 +391,7 @@ it("drops a seat clone's branch of a closed crew PR once origin's copy is gone, 
   sh(origin, "update-ref", "-d", "refs/heads/feature/1-closed");
   sh(origin, "update-ref", "-d", "refs/heads/feature/3-moved");
   sh(origin, "update-ref", "-d", "refs/heads/feature/4-kept");
+  sh(origin, "update-ref", "-d", "refs/heads/feature/5-fork");
   store.upsertPullRequests(
     "mc",
     [
@@ -384,7 +399,13 @@ it("drops a seat clone's branch of a closed crew PR once origin's copy is gone, 
       { ...pr(2, "feature/2-on-origin", "closed"), headSha: tips["feature/2-on-origin"] ?? "" },
       { ...pr(3, "feature/3-moved", "closed"), headSha: "older" },
       { ...pr(4, "feature/4-kept", "closed"), headSha: tips["feature/4-kept"] ?? "" },
-    ],
+      // a fork's closed PR at the very commit is not this repo's
+      {
+        ...pr(5, "feature/5-fork", "closed"),
+        headSha: tips["feature/5-fork"] ?? "",
+        isCrossRepository: true,
+      },
+    ].map((p) => ({ isCrossRepository: false, ...p })),
     NOW,
   );
 
@@ -402,7 +423,7 @@ it("drops a seat clone's branch of a closed crew PR once origin's copy is gone, 
   expect(await tidy.pruneLocal()).toEqual(["mc:feature/1-closed"]);
   expect(
     sh(clone, "for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n").sort(),
-  ).toEqual(["feature/2-on-origin", "feature/3-moved", "feature/4-kept", "main"]);
+  ).toEqual(["feature/2-on-origin", "feature/3-moved", "feature/4-kept", "feature/5-fork", "main"]);
 });
 
 it("tidies nothing in a repo with an observed loop or no crew session", async () => {
