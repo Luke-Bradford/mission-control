@@ -122,6 +122,14 @@ import {
   storedMachineCapacity,
 } from "../telemetry/machine-capacity.ts";
 import { paceStartCheck, paceView } from "../telemetry/pace.ts";
+import {
+  FLIGHT_UPDATE_WAKE_MS,
+  HUB_UPDATE_HELD_KEY,
+  HUB_UPDATE_WOKEN,
+  heldStarts,
+  heldUpdateSince,
+  startsHeldText,
+} from "../update.ts";
 import { trustedAuthor } from "./collaborators.ts";
 import { controllerDecisions } from "./controller-decisions.ts";
 import {
@@ -139,6 +147,8 @@ import { flightSignals } from "./signals.ts";
 import { cut, seatFree } from "./tools.ts";
 
 interface TeamsDigestState {
+  /** A held Update FLIGHT is owed one wake for: when its wait began and the starts its hold refused. */
+  heldUpdate?: { at: number; starts: number };
   teamsDigest?: {
     title: string;
     matches: {
@@ -1529,6 +1539,7 @@ export function flightState(i: {
     memory: store.flightMemoryTitles(session.repoId),
     retrospective: pendingRetrospective(store, session.repoId, now, tz),
     ...auditOf(store, session.repoId),
+    ...heldUpdateOf(store, now),
     ...(planned.length > 0 ? { planned } : {}),
     wake: withCovered(
       wakeInputs({
@@ -1747,6 +1758,22 @@ export function flightWake(
   };
 }
 
+/** The `heldUpdate` key of FLIGHT's state: set once the held Update has waited its 5 minutes, until FLIGHT is woken for it. */
+const heldUpdateOf = (store: Store, now: number): Pick<TeamsDigestState, "heldUpdate"> => {
+  const note = store.notes().find((n) => n.key === HUB_UPDATE_HELD_KEY);
+  if (note === undefined) return {};
+  // one wait, however often its range grows: the deadline and the wake marker both count from its start
+  const since = heldUpdateSince(store, note);
+  if (now - since < FLIGHT_UPDATE_WAKE_MS) return {};
+  if (store.getSetting(HUB_UPDATE_WOKEN) === String(since)) return {};
+  return { heldUpdate: { at: since, starts: heldStarts(store).length } };
+};
+
+/** FLIGHT has been woken for the held Update: kept in the store, so a hub restart does not wake it again. */
+export function markUpdateShown(store: Store, s: Pick<TeamsDigestState, "heldUpdate">): void {
+  if (s.heldUpdate !== undefined) store.setSetting(HUB_UPDATE_WOKEN, String(s.heldUpdate.at));
+}
+
 /** The `audit` key of FLIGHT's state: set only while a report is untold. */
 const auditOf = (store: Store, repoId: string): { audit?: FlightState["audit"] } => {
   const audit = pendingAudit(store, repoId);
@@ -1781,6 +1808,9 @@ export function wakeFacts(s: FlightState & TeamsDigestState): string {
     .filter((seat) => !delivered.has(idleKey(seat)))
     .map(idleKey);
   const idleAgain = s.wake?.idle?.again ?? null;
+  // A held Update is normally shown with the rest of the attention list. After five minutes it
+  // becomes its own wake fact, once, so FLIGHT is called back even when the original item was seen.
+  const update = s.heldUpdate === undefined ? [] : [startsHeldText(s.heldUpdate.starts)];
   // one fact per head, CI verdict and review result of a PR nobody owns
   const unheld = s.prs
     .filter((p) => p.unheld !== undefined)
@@ -1830,6 +1860,7 @@ export function wakeFacts(s: FlightState & TeamsDigestState): string {
     ...(idle.length === 0 ? {} : { idle }),
     ...(idleAgain === null ? {} : { idleAgain: [idleAgain] }),
     ...(unheld.length === 0 ? {} : { unheld }),
+    ...(update.length === 0 ? {} : { update }),
     // blockers and messages; a PR's own steps are the hub's
     items: (s.wake?.fresh ?? wakeItems(s).map(itemFactId)).slice().sort(),
     breaker: s.breaker.tripped ? [s.breaker.reason ?? "tripped"] : [],
@@ -1887,6 +1918,7 @@ const LIFTS_WAKE: ReadonlySet<string> = new Set(["breaker"]);
  * instruction change, FLIGHT's own plan falling due, and the daily retrospective. Each is the
  * operator's or FLIGHT's own doing, or at most daily. `unheld` is the exception: a crew PR nobody
  * owns stands still until FLIGHT places it, so its settled CI or review is not left for the batch.
+ * `update` too: a held Update has already waited five minutes for someone to run it.
  */
 const URGENT_CATEGORIES: readonly string[] = [
   "operator",
@@ -1898,6 +1930,7 @@ const URGENT_CATEGORIES: readonly string[] = [
   "retrospective",
   "audit",
   "unheld",
+  "update",
 ];
 
 /**
@@ -1925,15 +1958,20 @@ export function urgentChange(previous: string, current: string): boolean {
 }
 
 /**
- * Whether a changed fact set adds a `message_undelivered` signal: a seat already waited 5 minutes for
- * it, so it does not wait out the minimum wake gap as well (#2342).
+ * Whether a changed fact set adds a `message_undelivered` signal or a held Update's fact: each has
+ * already waited 5 minutes, so it does not wait out the minimum wake gap as well (#2342).
  */
 export function undeliveredChange(previous: string, current: string): boolean {
-  const before = new Set(
-    (parseJson<Facts>(previous, {}).signals ?? []).map((v) => JSON.stringify(v)),
-  );
-  return (parseJson<Facts>(current, {}).signals ?? []).some(
-    (v) => !before.has(JSON.stringify(v)) && String(v).startsWith("message_undelivered:"),
+  const before = parseJson<Facts>(previous, {});
+  const after = parseJson<Facts>(current, {});
+  const old = new Set((before.signals ?? []).map((v) => JSON.stringify(v)));
+  // a held Update's fact is likewise raised only once it has waited its five minutes
+  const updateRaised = (after.update ?? []).length > 0 && (before.update ?? []).length === 0;
+  return (
+    updateRaised ||
+    (after.signals ?? []).some(
+      (v) => !old.has(JSON.stringify(v)) && String(v).startsWith("message_undelivered:"),
+    )
   );
 }
 

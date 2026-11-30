@@ -118,6 +118,12 @@ import { recordNoReport } from "../src/runtime/no-report.ts";
 import type { SeatFacts, SendResult, SupervisorEvent } from "../src/runtime/supervisor.ts";
 import { weeklyProjection } from "../src/spend/projection.ts";
 import { Store } from "../src/store.ts";
+import {
+  createHeldUpdateNote,
+  FLIGHT_UPDATE_WAKE_MS,
+  HUB_UPDATE_HELD_KEY,
+  recordHeldStart,
+} from "../src/update.ts";
 
 const T0 = Date.parse("2026-10-22T12:00:00Z");
 const MIN = 60_000;
@@ -5255,6 +5261,141 @@ describe("a blocking review whose rework was never sent (#2357)", () => {
     listener?.({ kind: "idle", seatId: "flight-1", runId: "r-flight", resumed: false });
     await advanceTo(reportedAt + 2 * FLIGHT_REWORK_UNSENT_MS);
     expect(sendCalls).toHaveLength(1);
+  });
+});
+
+describe("a held Update nobody has run", () => {
+  it("wakes FLIGHT once by its 5-minute mark, not after the batch gap", async () => {
+    liveCrew();
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const step = 10_000;
+    const advanceTo = async (at: number) => {
+      while (nowMs < at) {
+        nowMs += step;
+        await vi.advanceTimersByTimeAsync(step);
+      }
+    };
+    // FLIGHT has just been woken, so only an urgent fact may wake it again inside the batch gap
+    ask("inco-1", "r-inco");
+    await watch.check();
+    const before = sendCalls.length;
+    expect(before).toBeGreaterThan(0);
+    // raised just after a poll, between the watch's ticks: only the deadline's own timer is on time
+    await advanceTo(nowMs + 2 * MIN);
+    expect((2 * MIN + FLIGHT_UPDATE_WAKE_MS) % FLIGHT_TICK_MS).not.toBe(0);
+    const heldAt = nowMs;
+    store.raiseNote({
+      key: HUB_UPDATE_HELD_KEY,
+      kind: "blocked",
+      runId: null,
+      seatId: null,
+      repoId: null,
+      text: "A new version of Mission Control is waiting.",
+      at: heldAt,
+    });
+    await watch.check();
+    const updateWakes = () =>
+      sendCalls.slice(before).filter((c) => c.text.includes("Update waiting, 0 starts held"));
+    await advanceTo(heldAt + FLIGHT_UPDATE_WAKE_MS - step);
+    expect(updateWakes()).toHaveLength(0);
+    await advanceTo(heldAt + FLIGHT_UPDATE_WAKE_MS + step);
+    expect(FLIGHT_UPDATE_WAKE_MS).toBeLessThan(FLIGHT_BATCH_MS);
+    expect(updateWakes()).toHaveLength(1);
+    // told once: the note stays, and FLIGHT is not woken for it again
+    listener?.({ kind: "idle", seatId: "flight-1", runId: "r-flight", resumed: false });
+    await advanceTo(heldAt + FLIGHT_BATCH_MS + FLIGHT_UPDATE_WAKE_MS);
+    expect(store.notes().some((n) => n.key === HUB_UPDATE_HELD_KEY)).toBe(true);
+    expect(updateWakes()).toHaveLength(1);
+  });
+
+  const advanceTo = async (at: number) => {
+    while (nowMs < at) {
+      nowMs += 10_000;
+      await vi.advanceTimersByTimeAsync(10_000);
+    }
+  };
+  const holdUpdate = () =>
+    store.raiseNote({
+      key: HUB_UPDATE_HELD_KEY,
+      kind: "blocked",
+      runId: null,
+      seatId: null,
+      repoId: null,
+      text: "A new version of Mission Control is waiting.",
+      at: nowMs,
+    });
+  const updateWakes = () => sendCalls.filter((c) => c.text.includes("Update waiting"));
+
+  /** Auto-Update holds a range beyond the page and docs, as it does on each check. */
+  const holdRange = (commits: string[]) =>
+    createHeldUpdateNote(store, bus)({ commits, paths: ["apps/server/src/main.ts"] });
+
+  it("keeps the first deadline when the waiting range grows before it", async () => {
+    liveCrew();
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const heldAt = nowMs;
+    holdRange(["a1"]);
+    await advanceTo(heldAt + 4 * MIN);
+    // another commit joins the held range: the note is raised again, the wait goes on
+    holdRange(["a1", "a2"]);
+    await advanceTo(heldAt + FLIGHT_UPDATE_WAKE_MS + 20_000);
+    expect(updateWakes()).toHaveLength(1);
+  });
+
+  it("does not wake FLIGHT again when the waiting range grows after its wake", async () => {
+    liveCrew();
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const heldAt = nowMs;
+    holdRange(["a1"]);
+    await advanceTo(heldAt + FLIGHT_UPDATE_WAKE_MS + 20_000);
+    expect(updateWakes()).toHaveLength(1);
+    holdRange(["a1", "a2"]);
+    listener?.({ kind: "idle", seatId: "flight-1", runId: "r-flight", resumed: false });
+    await advanceTo(nowMs + FLIGHT_BATCH_MS + FLIGHT_UPDATE_WAKE_MS);
+    expect(updateWakes()).toHaveLength(1);
+  });
+
+  it("says how many starts the Update hold refused", async () => {
+    liveCrew();
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const heldAt = nowMs;
+    holdUpdate();
+    recordHeldStart(store, "mc#5");
+    recordHeldStart(store, "mc#6");
+    recordHeldStart(store, "mc#5");
+    await advanceTo(heldAt + FLIGHT_UPDATE_WAKE_MS + 20_000);
+    expect(updateWakes().map((c) => c.text.match(/Update waiting, \d+ starts? held/)?.[0])).toEqual(
+      ["Update waiting, 2 starts held"],
+    );
+  });
+
+  it("does not wake FLIGHT again for the same Update after a hub restart", async () => {
+    liveCrew();
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const heldAt = nowMs;
+    holdUpdate();
+    await advanceTo(heldAt + FLIGHT_UPDATE_WAKE_MS + 20_000);
+    expect(updateWakes()).toHaveLength(1);
+    // the hub restarts: a fresh watch has no memory of the last wake's facts
+    watch.stop();
+    makeWatch();
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    listener?.({ kind: "idle", seatId: "flight-1", runId: "r-flight", resumed: false });
+    await advanceTo(heldAt + FLIGHT_BATCH_MS + FLIGHT_UPDATE_WAKE_MS);
+    expect(store.notes().some((n) => n.key === HUB_UPDATE_HELD_KEY)).toBe(true);
+    expect(updateWakes()).toHaveLength(1);
+    // the Update runs and a new one is held later: that one wakes FLIGHT again
+    createHeldUpdateNote(store, bus)(null);
+    const nextAt = nowMs;
+    holdUpdate();
+    await advanceTo(nextAt + FLIGHT_BATCH_MS + FLIGHT_UPDATE_WAKE_MS);
+    expect(updateWakes()).toHaveLength(2);
   });
 });
 

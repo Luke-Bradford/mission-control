@@ -206,7 +206,6 @@ import {
   commitsOf,
   createAutoUpdate,
   createHeldUpdateNote,
-  createQuietGate,
   createUpdater,
   crewRefusal,
   headSha,
@@ -1558,8 +1557,6 @@ export async function main(): Promise<void> {
     supervisor,
     engine,
     updater,
-    // FLIGHT's Update holds new runs while it waits for running turns to end
-    updateGate: createQuietGate(cliHold),
     // the guard and /mcp: tokens, the test lock, and each seat judged by its configured role
     ...crewGuardDeps(config, tokens, lock, store),
     repoRules: engineRules,

@@ -120,6 +120,39 @@ export const HUB_UPDATE_HELD_KEY = "hub-update-held";
 export const HUB_UPDATE_PERSON_KEY = "hub-update-person";
 /** Setting: when the current held Update was first held. Kept and cleared with the note; no timer reads it. */
 export const HUB_UPDATE_HELD_SINCE = "hub-update-held-since";
+/** A held Update that has not been handled in this time wakes FLIGHT once more. */
+export const FLIGHT_UPDATE_WAKE_MS = 5 * 60_000;
+/** Setting: the tickets the Update hold refused to start while this Update waits (a JSON list). Cleared with the note. */
+export const HUB_UPDATE_HELD_STARTS = "hub-update-held-starts";
+/** Setting: the `at` of the held note FLIGHT was woken for, so a hub restart does not wake it again. Cleared with the note. */
+export const HUB_UPDATE_WOKEN = "hub-update-woken";
+
+/**
+ * When this wait for an Update began: HUB_UPDATE_HELD_SINCE, which a range that grows leaves
+ * alone, else the note's own time (a store from before the setting was kept).
+ */
+export const heldUpdateSince = (store: Pick<Store, "getSetting">, note: { at: number }): number => {
+  const since = Number(store.getSetting(HUB_UPDATE_HELD_SINCE));
+  return Number.isFinite(since) && since > 0 ? since : note.at;
+};
+
+/** The tickets the Update hold has refused to start while this Update waits. */
+export const heldStarts = (store: Pick<Store, "getSetting">): string[] => {
+  const kept = parseJson<unknown>(store.getSetting(HUB_UPDATE_HELD_STARTS), []);
+  return Array.isArray(kept) ? kept.filter((x): x is string => typeof x === "string") : [];
+};
+
+/** Counts a start the Update hold refused; each ticket once. */
+export function recordHeldStart(
+  store: Pick<Store, "getSetting" | "setSetting">,
+  ref: string,
+): void {
+  const refs = heldStarts(store);
+  if (!refs.includes(ref)) store.setSetting(HUB_UPDATE_HELD_STARTS, JSON.stringify([...refs, ref]));
+}
+
+/** The wake fact for a held Update: how many starts it has refused. */
+export const startsHeldText = (n: number): string => `${n} ${n === 1 ? "start" : "starts"} held`;
 /** The 409 `update({ auto: true })` answers for a range that is not all on the allowlist. */
 export const HUB_CODE_NEEDS_PERSON =
   "main changes more than the page and docs; a person runs this Update";
@@ -204,8 +237,12 @@ export function createHeldUpdateNote(
       syncNote(store, HUB_UPDATE_HELD_KEY, range !== null && !unsafe ? text : null, at),
       syncNote(store, HUB_UPDATE_PERSON_KEY, wantPerson, at),
     ].some(Boolean);
-    if (range === null) store.deleteSetting(HUB_UPDATE_HELD_SINCE);
-    else if (changed && store.getSetting(HUB_UPDATE_HELD_SINCE) === null)
+    if (range === null) {
+      // the Update has run (or is gone): its held starts and its wake go with it
+      store.deleteSetting(HUB_UPDATE_HELD_SINCE);
+      store.deleteSetting(HUB_UPDATE_HELD_STARTS);
+      store.deleteSetting(HUB_UPDATE_WOKEN);
+    } else if (changed && store.getSetting(HUB_UPDATE_HELD_SINCE) === null)
       store.setSetting(HUB_UPDATE_HELD_SINCE, String(at));
     if (changed) bus.emit("attention");
   };
