@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCheckRecorder } from "../src/guard/check-runs.ts";
 import { TestLock } from "../src/guard/lock.ts";
@@ -33,7 +33,8 @@ const SEAT = "guido-eb";
 const RUN = "run-1";
 const OTHER = "guido-ae";
 const OTHER_RUN = "run-2";
-const seatbeltBlocked = await blockedHere("seatbelt");
+const seatbeltBlocked =
+  process.env.CMUX_TERMINAL_LIFECYCLE_ID !== undefined || (await blockedHere("seatbelt"));
 /** Stands in for the guard's full-suite classification: a command naming `suite` is one. */
 const suiteOf = ({ command }: { command: string }) =>
   /suite/.test(command) ? "pnpm -s test" : null;
@@ -405,9 +406,10 @@ describe("seat terminal", () => {
     const dataDir = join(dir, "data");
     const dbPath = join(dataDir, "mc.sqlite");
     const scratch = terminalScratchDir(dbPath);
+    const physicalScratch = join(realpathSync(tmpdir()), relative(tmpdir(), scratch));
     const profile = terminalSandboxProfile({ worktree, scratch, denyRead: [dataDir] });
     expect(scratch.startsWith(`${dataDir}/`)).toBe(false);
-    expect(profile).toContain(`(allow file-write* (subpath "${scratch}"))`);
+    expect(profile).toContain(`(allow file-write* (subpath "${physicalScratch}"))`);
     expect(profile).toContain(`(deny file-read* (subpath "${dataDir}"))`);
   });
 
@@ -527,7 +529,7 @@ describe("seat terminal", () => {
     expect(terminalPaneCommand("/tmp/terminal.sb")).not.toMatch(/-f\s+[^ ]+\s+exec\s/);
   });
 
-  it.skipIf(process.platform !== "darwin")(
+  it.skipIf(process.platform !== "darwin" || seatbeltBlocked)(
     "starts a sandboxed pane from a profile file",
     async () => {
       const cmux = paneCmux();
