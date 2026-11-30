@@ -54,11 +54,15 @@ export const baseProbes: Record<BaseCapability, () => Promise<boolean>> = {
     try {
       const physicalDir = realpathSync(dir);
       const output = join(dir, "output");
-      const profile = `(version 1)(allow default)(deny process-info*)(deny file-write*)(allow file-write* (subpath \"${physicalDir}\"))`;
+      const profile = `(version 1)(allow default)(deny process-info*)(deny file-write*)(allow file-write* (subpath "${physicalDir}"))`;
       return (
-        spawnSync("/usr/bin/sandbox-exec", ["-p", profile, "/bin/sh", "-c", `echo ok > ${output}`], {
-          stdio: "ignore",
-        }).status === 0 && existsSync(output)
+        spawnSync(
+          "/usr/bin/sandbox-exec",
+          ["-p", profile, "/bin/sh", "-c", `echo ok > ${output}`],
+          {
+            stdio: "ignore",
+          },
+        ).status === 0 && existsSync(output)
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });
