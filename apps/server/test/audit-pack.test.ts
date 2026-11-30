@@ -5,8 +5,10 @@ import {
   CI_PASSED_EVENT_PREFIX,
   CI_RERUN_FAILED_EVENT_PREFIX,
   FLIGHT_MAIN_SETTING,
+  type Run,
 } from "@mc/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { prView } from "../../web/test/fixtures.ts";
 import { buildAuditPack } from "../src/audit/pack.ts";
 import type { CcConfig } from "../src/config.ts";
 import type { Store } from "../src/store.ts";
@@ -322,6 +324,8 @@ describe("the AUDIT pack's CI week", () => {
       ticketsFailed: 2,
       ticketsFailedOver2: 1,
       firstPassRate: 33,
+      firstRuns: [],
+      mergedFirstPassRate: null,
       worst: [
         { ticket: "mc#3", failures: 3 },
         { ticket: "mc#1", failures: 1 },
@@ -337,5 +341,72 @@ describe("the AUDIT pack's CI week", () => {
       worst: [],
       main: { ci: "failing", firstRedSha: "f1", at: NOW - HOUR },
     });
+  });
+  it("records each PR's first CI run, a flake that passed on re-run as passed", () => {
+    const ev = (runId: string, key: string, text: string, at: number) =>
+      store.addLoopEvent(`${runId}:${key}`, runId, text, at);
+    const run = (id: string, ticket: string, prNumber: number | null) =>
+      store.upsertRun(runRow(id, "guido-1", { ticket, loop: { prNumber } as Run["loop"] }));
+    // PR 20: its first run failed before the week, so the week's pass is not its first run
+    run("p", "mc#6", 20);
+    ev("p", "1:ci:1", `${CI_FAILED_EVENT_PREFIX}p111111`, NOW - 8 * 24 * HOUR);
+    ev("p", "1:ci:2", `${CI_PASSED_EVENT_PREFIX}p222222`, NOW - 10 * HOUR);
+    // one ticket, two PRs: PR 21 failed first, PR 22 passed first
+    run("q1", "mc#7", 21);
+    ev("q1", "1:ci:1", `${CI_FAILED_EVENT_PREFIX}q111111 (failing: test)`, NOW - 9 * HOUR);
+    ev("q1", "1:ci:2", `${CI_PASSED_EVENT_PREFIX}q222222`, NOW - 8 * HOUR);
+    run("q2", "mc#7", 22);
+    ev("q2", "1:ci:1", `${CI_PASSED_EVENT_PREFIX}q333333`, NOW - 7 * HOUR);
+    // PR 23: failed, the engine re-ran it, and it passed: a flake
+    run("f", "mc#8", 23);
+    ev("f", "rerun:f111111", `${CI_FAILED_EVENT_PREFIX}f111111; re-ran test`, NOW - 6 * HOUR);
+    ev("f", "1:ci:1", `${CI_PASSED_EVENT_PREFIX}f111111`, NOW - 5 * HOUR);
+    ev("f", "1:ci:2", `${CI_FLAKED_EVENT_PREFIX}f111111: passed on re-run`, NOW - 5 * HOUR + 1);
+    // a run with no PR has no PR's first run
+    run("n", "mc#9", null);
+    ev("n", "1:ci:1", `${CI_PASSED_EVENT_PREFIX}n111111`, NOW - 4 * HOUR);
+    store.upsertPullRequests(
+      "mc",
+      [21, 22, 23].map((number) =>
+        prView({ repoId: "mc", number, state: number === 22 ? "open" : "merged" }),
+      ),
+      NOW,
+    );
+
+    const pack = JSON.parse(
+      buildAuditPack({ config: auditConfig(), store, busy: [], now: NOW, seatId: SEAT }),
+    );
+    const mc = (pack.ci7d as { repo: string }[]).find((r) => r.repo === "mc");
+    expect(mc).toMatchObject({
+      firstRuns: [
+        { pr: 21, ticket: "mc#7", passed: false, merged: true, at: NOW - 9 * HOUR },
+        { pr: 22, ticket: "mc#7", passed: true, merged: false, at: NOW - 7 * HOUR },
+        { pr: 23, ticket: "mc#8", passed: true, merged: true, at: NOW - 5 * HOUR },
+      ],
+      mergedFirstPassRate: 50,
+    });
+  });
+  it("leaves out a PR whose first CI run, by an earlier run on the ticket, was before the window", () => {
+    const run = (id: string, startedAt: number) =>
+      store.upsertRun(
+        runRow(id, "guido-1", { ticket: "mc#6", startedAt, loop: { prNumber: 30 } as Run["loop"] }),
+      );
+    run("old", NOW - 9 * 24 * HOUR);
+    store.addLoopEvent(
+      "old:1:ci:1",
+      "old",
+      `${CI_FAILED_EVENT_PREFIX}o111111`,
+      NOW - 8 * 24 * HOUR,
+    );
+    // a later run on the ticket adopts PR 30, and its CI passes in the window
+    run("new", NOW - 3 * HOUR);
+    store.addLoopEvent("new:1:ci:1", "new", `${CI_PASSED_EVENT_PREFIX}n222222`, NOW - 2 * HOUR);
+    store.upsertPullRequests("mc", [prView({ repoId: "mc", number: 30, state: "merged" })], NOW);
+
+    const pack = JSON.parse(
+      buildAuditPack({ config: auditConfig(), store, busy: [], now: NOW, seatId: SEAT }),
+    );
+    const mc = (pack.ci7d as { repo: string }[]).find((r) => r.repo === "mc");
+    expect(mc).toMatchObject({ firstRuns: [], mergedFirstPassRate: null });
   });
 });
