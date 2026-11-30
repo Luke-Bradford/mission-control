@@ -838,7 +838,7 @@ export function createCmux(
       return sessions.read(async () => {
         const fromHooks = await hookAgents();
         if (fromHooks !== null) return fromHooks;
-        const r = await cmux(["sessions", "--agent", "claude", "--json"]);
+        const r = await cmux(["sessions", "--agent", "claude", "--json", "--limit", "1000"]);
         if (r.code !== 0) throw failed("sessions", r);
         return parseAgents(r.stdout);
       });

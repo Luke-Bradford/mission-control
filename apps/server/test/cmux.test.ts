@@ -250,7 +250,7 @@ describe("cmux agent sessions", () => {
         { sessionId: "fallback", workspaceId: "workspace" },
       ]);
       expect(fake.log().filter((args) => commandOf(args) === "sessions")).toEqual([
-        ["sessions", "--agent", "claude", "--json"],
+        ["sessions", "--agent", "claude", "--json", "--limit", "1000"],
       ]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
