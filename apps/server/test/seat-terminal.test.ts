@@ -82,10 +82,16 @@ describe("seat terminal", () => {
   it.skipIf(!existsSync("/bin/zsh"))(
     "starts the final login shell without provider or hub tokens",
     () => {
-      const output = execFileSync("/bin/zsh", ["-fc", terminalPaneShell(undefined, "env")], {
+      const {
+        VITEST_MAX_WORKERS: _testWorkers,
+        VITEST_MAX_THREADS: _maxThreads,
+        VITEST_MAX_FORKS: _maxForks,
+        ...parentEnv
+      } = process.env;
+      const output = execFileSync("/bin/zsh", ["-fc", terminalPaneShell(undefined, "env", 3)], {
         encoding: "utf8",
         env: {
-          ...process.env,
+          ...parentEnv,
           GH_TOKEN: "github",
           GITHUB_TOKEN: "github",
           ANTHROPIC_API_KEY: "anthropic",
@@ -95,8 +101,27 @@ describe("seat terminal", () => {
       });
       expect(output).not.toMatch(/^(?:GH_TOKEN|GITHUB_TOKEN|ANTHROPIC_API_KEY|MC_[A-Z0-9_]+)=/m);
       expect(output).toMatch(/^PATH=.+/m);
+      expect(output).toMatch(/^VITEST_MAX_WORKERS=3$/m);
+      expect(output).toMatch(/^VITEST_MAX_THREADS=3$/m);
+      expect(output).toMatch(/^VITEST_MAX_FORKS=3$/m);
+      expect(output).toMatch(/^PYTEST_XDIST_AUTO_NUM_WORKERS=3$/m);
     },
   );
+
+  it("passes configured test workers to a new terminal pane", async () => {
+    const cmux = paneCmux();
+    const t = terminal(cmux, { testWorkers: 2 });
+    await expect(
+      t.run({ seatId: SEAT, runId: RUN, worktree, command: "true", timeoutMs: 5_000 }),
+    ).resolves.toMatchObject({ exitCode: 0 });
+    expect(cmux.newPane).toHaveBeenCalledWith(
+      "ws-eb",
+      worktree,
+      expect.stringContaining(
+        "VITEST_MAX_WORKERS=2 VITEST_MAX_THREADS=2 VITEST_MAX_FORKS=2 PYTEST_XDIST_AUTO_NUM_WORKERS=2",
+      ),
+    );
+  });
 
   it.skipIf(process.platform !== "darwin" || seatbeltBlocked)(
     "enforces credentials and worktree access after shell expansion and through symlinks",

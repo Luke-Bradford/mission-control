@@ -2,6 +2,7 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import {
+  CHECK_BASH_TIMEOUT_MS,
   CODEX_MIN_VERSION,
   CODEX_PROJECT_DOC_CONFIG,
   CODEX_SEAT_PROFILE,
@@ -20,6 +21,12 @@ import {
 
 /** The project config folder Codex loads from a thread's cwd: never writable by a seat. */
 export const CODEX_PROJECT_DIR = ".codex";
+
+/**
+ * How long Codex waits on one mc tool call. Codex's own default dropped a terminal_run at 300 s;
+ * this outlasts terminal_run's longest allowed timeout plus five minutes to answer.
+ */
+export const CODEX_MC_TOOL_TIMEOUT_SEC = CHECK_BASH_TIMEOUT_MS / 1000 + 300;
 
 /** The hub-written config in one run's isolated CODEX_HOME. */
 export function codexSeatConfig(
@@ -47,6 +54,7 @@ export function codexSeatConfig(
       `[mcp_servers.${MC_MCP_SERVER}]`,
       `url = ${tomlString(mcpUrl)}`,
       `bearer_token_env_var = ${tomlString(CODEX_SEAT_TOKEN_ENV)}`,
+      `tool_timeout_sec = ${CODEX_MC_TOOL_TIMEOUT_SEC}`,
       "",
     ].join("\n");
   if (i.pnpmStoreDir === undefined || !isAbsolute(i.pnpmStoreDir))
@@ -93,6 +101,7 @@ export function codexSeatConfig(
     `[mcp_servers.${MC_MCP_SERVER}]`,
     `url = ${tomlString(mcpUrl)}`,
     `bearer_token_env_var = ${tomlString(CODEX_SEAT_TOKEN_ENV)}`,
+    `tool_timeout_sec = ${CODEX_MC_TOOL_TIMEOUT_SEC}`,
     `[permissions.${CODEX_SEAT_PROFILE}.filesystem]`,
     grant(":root", "read"),
     ...denied.map((path) => grant(path, "deny")),

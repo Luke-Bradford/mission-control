@@ -1204,6 +1204,7 @@ export async function main(): Promise<void> {
     workspace: (seatId) => store.getSetting(cmuxSeatWorkspaceKey(seatId)),
     dir: terminalDir,
     profileDir: terminalProfileDir(dbPath),
+    testWorkers: config.crew?.testWorkers,
     checks: checkRecorder,
     lock,
     suiteOf: ({ seatId, worktree, command }) => {
