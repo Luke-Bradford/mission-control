@@ -221,6 +221,35 @@ describe("cmux agent sessions", () => {
     ).toBeNull();
   });
 
+  it("skips background-work-pending hook rows as cmux sessions does, keeping the file", () => {
+    // the live file holds rows cmux saved after a Stop with background work still running;
+    // `cmux sessions` lists them too and parseAgents has always left them out
+    expect(
+      parseHookSessions(
+        JSON.stringify({
+          version: 1,
+          sessions: {
+            current: { sessionId: "current", agentLifecycle: "running", workspaceId: "workspace" },
+            waiting: {
+              sessionId: "waiting",
+              agentLifecycle: "backgroundWorkPending",
+              workspaceId: "workspace",
+            },
+          },
+        }),
+      ),
+    ).toEqual([
+      {
+        sessionId: "current",
+        lifecycle: "running",
+        workspaceId: "workspace",
+        pid: null,
+        transcriptPath: null,
+        cwd: null,
+      },
+    ]);
+  });
+
   it("reads hook session records without starting cmux sessions", async () => {
     const dir = mkdtempSync(join(tmpdir(), "mc-cmux-hook-sessions-"));
     try {
