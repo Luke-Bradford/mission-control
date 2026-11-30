@@ -2106,19 +2106,22 @@ describe("crew seats in the rows", () => {
   it.each([
     ["ci", "CI"],
     ["review", "review"],
-  ] as const)("a reported and pushed %s run waits on %s without raising a stall", (phase, label) => {
-    const c = withCrew();
-    store.upsertRun(crewRun());
-    store.setSeatSession(seat({ state: "idle", updatedAt: NOW - 11 * MIN }));
-    store.setRunLoop("c1", { ...NEW_LOOP, phase, reportedEvidenceId: 1 });
-    store.setRunPush({ runId: "c1", sha: "abc123", at: NOW - 2 * MIN });
+  ] as const)(
+    "a reported and pushed %s run waits on %s without raising a stall",
+    (phase, label) => {
+      const c = withCrew();
+      store.upsertRun(crewRun());
+      store.setSeatSession(seat({ state: "idle", updatedAt: NOW - 11 * MIN }));
+      store.setRunLoop("c1", { ...NEW_LOOP, phase, reportedEvidenceId: 1 });
+      store.setRunPush({ runId: "c1", sha: "abc123", at: NOW - 2 * MIN });
 
-    expect(rowOf(c, "GUIDO-1")).toMatchObject({
-      hudState: "waiting",
-      note: `waiting on ${label}`,
-    });
-    expect(attentionItems(c, store, NOW).some((item) => item.agentId === "GUIDO-1")).toBe(false);
-  });
+      expect(rowOf(c, "GUIDO-1")).toMatchObject({
+        hudState: "waiting",
+        note: `waiting on ${label}`,
+      });
+      expect(attentionItems(c, store, NOW).some((item) => item.agentId === "GUIDO-1")).toBe(false);
+    },
+  );
 
   it("a seat's background task does not stretch its stall: stateSince is never in the future", () => {
     const c = withCrew();

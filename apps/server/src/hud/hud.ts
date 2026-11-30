@@ -1473,8 +1473,7 @@ function buildAttentionItems(
   }
 
   for (const row of rows) {
-    const stalledAt =
-      row.lastOutputAt ?? (row.kind === "crew" ? row.stateSince : null);
+    const stalledAt = row.lastOutputAt ?? (row.kind === "crew" ? row.stateSince : null);
     if (row.hudState === "stalled" && row.run && stalledAt !== null) {
       items.push({
         owner: row.kind === "loop" ? OWNER_LOOP : OWNER_OPERATOR,
