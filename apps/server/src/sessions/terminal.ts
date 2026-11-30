@@ -401,12 +401,21 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
     lastEnded.set(seatId, { runId: held.runId, startedAt: held.startedAt, endedAt: Date.now() });
   };
 
+  const closePane = async (
+    seatId: string,
+    pane: { surface: string; worktree: string; workspace: string },
+  ) => {
+    await deps.cmux.closePane(pane.workspace, pane.surface);
+    panes.delete(seatId);
+    save();
+  };
+
   const paneOf = async (seatId: string, worktree: string, fresh: boolean, profileFile?: string) => {
     const kept = panes.get(seatId);
     if (kept !== undefined && !fresh && kept.worktree === worktree) {
       if (await deps.cmux.paneAlive(kept.workspace, kept.surface)) return kept.surface;
     }
-    if (kept !== undefined) await deps.cmux.closePane(kept.workspace, kept.surface).catch(() => {});
+    if (kept !== undefined) await closePane(seatId, kept);
     const workspace = await seatWorkspace(deps.cmux, deps.workspace(seatId));
     if (workspace === null) throw new Error("No live cmux workspace for this seat.");
     const surface = await deps.cmux.newPane(
@@ -599,12 +608,8 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
       for (const [seatId, running] of busy) if (!live.has(seatId)) await running.cancel();
       for (const [seatId, pane] of panes) {
         if (live.get(seatId) === pane.worktree) continue;
-        panes.delete(seatId);
-        await deps.cmux
-          .closePane(pane.workspace, pane.surface)
-          .catch((error) => deps.log?.(String(error)));
+        await closePane(seatId, pane).catch((error) => deps.log?.(String(error)));
       }
-      save();
     },
   };
 }

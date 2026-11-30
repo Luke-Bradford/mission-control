@@ -635,6 +635,44 @@ describe("seat terminal", () => {
     expect(cmux.newPane).toHaveBeenCalledTimes(2);
   });
 
+  it("retries closing a saved stale pane after cmux recovers", async () => {
+    const cmux = paneCmux();
+    let saved: string | null = null;
+    const state = { get: () => saved, set: (value: string) => (saved = value) };
+    const beforeRestart = terminal(cmux, { state });
+    await beforeRestart.run({ seatId: SEAT, runId: RUN, worktree, command: "true", timeoutMs: 5_000 });
+    cmux.closePane.mockRejectedValueOnce(new Error("cmux is unavailable"));
+
+    const afterRestart = terminal(cmux, { state });
+    await afterRestart.tick([]);
+    await terminal(cmux, { state }).tick([]);
+
+    expect(cmux.closePane).toHaveBeenCalledTimes(2);
+    expect(cmux.closePane).toHaveBeenLastCalledWith("ws-eb", "surface:1");
+  });
+
+  it("retries closing a pane before replacing it for the next terminal run", async () => {
+    const nextWorktree = join(dir, "next-worktree");
+    mkdirSync(nextWorktree);
+    const cmux = paneCmux();
+    const t = terminal(cmux);
+    await t.run({ seatId: SEAT, runId: RUN, worktree, command: "true", timeoutMs: 5_000 });
+    cmux.closePane.mockRejectedValueOnce(new Error("cmux is unavailable"));
+
+    await expect(
+      t.run({
+        seatId: SEAT,
+        runId: "run-next",
+        worktree: nextWorktree,
+        command: "true",
+        timeoutMs: 5_000,
+      }),
+    ).resolves.toMatchObject({ exitCode: 0 });
+
+    expect(cmux.closePane).toHaveBeenCalledTimes(2);
+    expect(cmux.newPane).toHaveBeenCalledTimes(2);
+  });
+
   it("returns at its timeout with the pane still running, and refuses another command until it ends", async () => {
     const cmux = paneCmux();
     const t = terminal(cmux);
