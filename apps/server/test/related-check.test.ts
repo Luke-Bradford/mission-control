@@ -134,7 +134,7 @@ it("runs the server and web projects when only packages/core changed, as both im
   }
 });
 
-it("runs every test in every project when a root file such as package.json or a tsconfig changed", () => {
+it("runs every test, capped to the changed area's projects, when a root file changed", () => {
   for (const root of ["package.json", "tsconfig.base.json", "vitest.config.ts"]) {
     const { dir, commit } = relatedFixture();
     try {
@@ -142,11 +142,21 @@ it("runs every test in every project when a root file such as package.json or a 
       commit(root);
       expect(relatedProjects(dir, relatedBase(dir)), root).toEqual({
         everyTest: true,
-        projects: [],
+        projects: ["server", "server-process"],
       });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+});
+
+it("runs every test in every project when only root files changed", () => {
+  const { dir, commit } = relatedFixture();
+  try {
+    commit("package.json");
+    expect(relatedProjects(dir, relatedBase(dir))).toEqual({ everyTest: true, projects: [] });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -210,30 +220,41 @@ it("runs a changed server-process test in its project", async () => {
   }
 });
 
-it("drops the changed-file filter and project limit when a root file changed", async () => {
-  const { dir, commit } = relatedFixture();
-  const path = process.env.PATH;
-  try {
-    commit("apps/server/src/api.ts");
-    commit("package.json");
-    const bin = join(dir, "bin");
-    mkdirSync(bin);
-    writeFileSync(
-      join(bin, "pnpm"),
-      `#!/usr/bin/env node\nimport { writeFileSync } from "node:fs";\nconst report = process.argv.find((arg) => arg.startsWith("--outputFile.json="))?.slice("--outputFile.json=".length);\nif (report) writeFileSync(report, ${JSON.stringify(JSON.stringify(passedReport))});\nwriteFileSync("args", JSON.stringify(process.argv.slice(2)));\n`,
-    );
-    chmodSync(join(bin, "pnpm"), 0o700);
-    process.env.PATH = `${bin}:${path ?? ""}`;
+it.each([
+  ["apps/server/src/api.ts", ["--project=server", "--project=server-process"]],
+  ["apps/web/src/app.ts", ["--project=web"]],
+  [
+    "packages/core/src/guard.ts",
+    ["--project=server", "--project=server-process", "--project=core", "--project=web"],
+  ],
+  ["", []],
+] as const)(
+  "drops the changed-file filter but keeps the area's projects for a root file and %s",
+  async (area, projects) => {
+    const { dir, commit } = relatedFixture();
+    const path = process.env.PATH;
+    try {
+      if (area) commit(area);
+      commit("package.json");
+      const bin = join(dir, "bin");
+      mkdirSync(bin);
+      writeFileSync(
+        join(bin, "pnpm"),
+        `#!/usr/bin/env node\nimport { writeFileSync } from "node:fs";\nconst report = process.argv.find((arg) => arg.startsWith("--outputFile.json="))?.slice("--outputFile.json=".length);\nif (report) writeFileSync(report, ${JSON.stringify(JSON.stringify(passedReport))});\nwriteFileSync("args", JSON.stringify(process.argv.slice(2)));\n`,
+      );
+      chmodSync(join(bin, "pnpm"), 0o700);
+      process.env.PATH = `${bin}:${path ?? ""}`;
 
-    expect(await checkRelated(dir)).toBe(0);
-    const args: string[] = JSON.parse(readFileSync(join(dir, "args"), "utf8"));
-    expect(args).toContain("test");
-    expect(args.filter((arg) => /^--(changed|project)=/.test(arg))).toEqual([]);
-  } finally {
-    process.env.PATH = path;
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
+      expect(await checkRelated(dir)).toBe(0);
+      const args: string[] = JSON.parse(readFileSync(join(dir, "args"), "utf8"));
+      expect(args).toContain("test");
+      expect(args.filter((arg) => /^--(changed|project)=/.test(arg))).toEqual(projects);
+    } finally {
+      process.env.PATH = path;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
 
 it("fails and reports when related tests exceed their time cap", async () => {
   const dir = mkdtempSync(join(tmpdir(), "mc-related-timeout-"));

@@ -86,7 +86,8 @@ export type RelatedScope = { everyTest: boolean; projects: string[] };
 /**
  * Keep a whole-suite related run inside the changed workspace projects. A changed top-level
  * file (package.json, a tsconfig, the Vitest config, the lockfile) is outside Vitest's import
- * graph, so it runs every test in every project; Markdown there is read as data, not built.
+ * graph, so it runs every test, still capped to the projects the branch's other paths name
+ * (every project when only root files changed); Markdown there is read as data, not built.
  */
 export function relatedProjects(cwd: string, base: string): RelatedScope {
   const changed = execFileSync("git", ["diff", "--name-only", `${base}...HEAD`, "--"], {
@@ -95,14 +96,15 @@ export function relatedProjects(cwd: string, base: string): RelatedScope {
     stdio: ["ignore", "pipe", "pipe"],
   });
   const paths = changed.split("\n").filter(Boolean);
+  const touched = PROJECTS.filter(([prefix]) => paths.some((path) => path.startsWith(prefix)));
+  const projects = [...new Set(touched.flatMap(([, names]) => names))];
   if (paths.some((path) => !path.includes("/") && !path.endsWith(".md")))
-    return { everyTest: true, projects: [] };
+    return { everyTest: true, projects };
   for (const path of paths) {
     if (PROJECTS.find(([prefix]) => path.startsWith(prefix)) === undefined)
       return { everyTest: false, projects: [] };
   }
-  const projects = PROJECTS.filter(([prefix]) => paths.some((path) => path.startsWith(prefix)));
-  return { everyTest: false, projects: [...new Set(projects.flatMap(([, names]) => names))] };
+  return { everyTest: false, projects };
 }
 
 export function relatedBase(cwd: string): string {
