@@ -174,6 +174,10 @@ interface LoopView {
   view: AgentView;
   /** Crew only: the seat's session row (null before it was ever started). */
   seatRow: SeatSessionRow | null;
+  /** Crew only: whether an idle seat's held run still owes its report. */
+  unreportedIdle: boolean;
+  /** Crew only: whether an idle seat waits on CI or review after reporting and pushing. */
+  waitingForLoop: boolean;
 }
 
 /** The fields an agent view has only for a crew seat; a loop has none of them. */
@@ -268,7 +272,6 @@ function loopViews(
       : null;
     if (agent.kind === "crew") {
       const waiting = seatRow?.runId != null && inLine.has(seatRow.runId);
-      const hud = crewHudState(seatRow, lastOutput, now, waiting, lockHeldSince(lock, seatRow));
       // idle at its prompt with its run unreported: what it waits on, not the loop's "Working on"
       const waitingOn =
         held === undefined
@@ -278,9 +281,29 @@ function loopViews(
               held,
               lastMessageOf(digests?.get(held.id) ?? store.digest(held.id)),
             );
+      const waitingForLoop =
+        seatRow?.state === "idle" &&
+        held?.loop !== null &&
+        held?.loop !== undefined &&
+        held.loop.reportedEvidenceId > 0 &&
+        store.runPush(held.id) !== null &&
+        (held.loop.phase === "ci" || held.loop.phase === "review");
+      const hud = crewHudState(
+        seatRow,
+        lastOutput,
+        now,
+        waiting,
+        lockHeldSince(lock, seatRow),
+        waitingOn !== null,
+        waitingForLoop,
+      );
       const reason =
         seatUnavailable(agent.seat) ??
-        (hud === "waiting" ? LOCK_WAITING_TEXT : (seatRow?.reason ?? waitingOn?.text ?? null));
+        (hud === "waiting"
+          ? waitingForLoop
+            ? `waiting on ${held?.loop?.phase === "ci" ? "CI" : "review"}`
+            : LOCK_WAITING_TEXT
+          : (seatRow?.reason ?? waitingOn?.text ?? null));
       const view: AgentView = {
         id: agent.id,
         repoId: agent.repoId,
@@ -307,7 +330,7 @@ function loopViews(
         stop: null,
         lastOutputAt: lastOutput,
       };
-      return { agent, runs, latest, view, seatRow };
+      return { agent, runs, latest, view, seatRow, unreportedIdle: waitingOn !== null, waitingForLoop };
     }
     const loop = agent.loop;
     const st = status.get(collectorName(loop.kind, loop.id));
@@ -338,7 +361,7 @@ function loopViews(
       stop,
       lastOutputAt: lastOutput,
     };
-    return { agent, runs, latest, view, seatRow: null };
+    return { agent, runs, latest, view, seatRow: null, unreportedIdle: false, waitingForLoop: false };
   });
 }
 
@@ -695,7 +718,7 @@ function buildCrew(
     if (pr?.state === "open" && pr.headSha === review.sha) queuedReviews.set(review.seatId, review);
   }
   const rows = loopViews(config, store, now, lock, runsByAgent, seatRows, digestByRun).map(
-    ({ agent, runs, latest, view, seatRow }, index): CrewRow => {
+    ({ agent, runs, latest, view, seatRow, unreportedIdle, waitingForLoop }, index): CrewRow => {
       const digests = digestByRun;
       const digest = latest ? (digests.get(latest.id) ?? null) : null;
       let contextWindow: number | null = null;
@@ -717,6 +740,8 @@ function buildCrew(
               now,
               seatRow?.runId != null && lock.waiting.some((w) => w.runId === seatRow.runId),
               lockHeldSince(lock, seatRow),
+              unreportedIdle,
+              waitingForLoop,
             )
           : hudState({
               state: view.state,

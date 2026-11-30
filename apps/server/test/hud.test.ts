@@ -2081,15 +2081,33 @@ describe("crew seats in the rows", () => {
     expect(rowOf(c, "GUIDO-1")?.hudState).toBe("running");
   });
 
-  it("a seat that wrote nothing is stalled from its row's last change plus STALL_MS", () => {
+  it("an idle seat without a report still raises a stall item", () => {
     const c = withCrew();
     store.upsertRun(crewRun());
-    store.setSeatSession(seat({ updatedAt: NOW - 11 * MIN }));
+    store.setRunLoop("c1", { ...NEW_LOOP, phase: "working" });
+    store.setSeatSession(seat({ state: "idle", updatedAt: NOW - 11 * MIN }));
+    store.setSeatTurnEnded("GUIDO-1", NOW - 11 * MIN);
+    store.setDigest("c1", digest({ lastEventAt: NOW - 11 * MIN }));
     expect(rowOf(c, "GUIDO-1")).toMatchObject({
       hudState: "stalled",
-      lastOutputAt: null,
+      lastOutputAt: NOW - 11 * MIN,
       stateSince: NOW - MIN,
     });
+    expect(attentionItems(c, store, NOW).some((item) => item.agentId === "GUIDO-1")).toBe(true);
+  });
+
+  it("a reported and pushed CI run waits on CI without raising a stall", () => {
+    const c = withCrew();
+    store.upsertRun(crewRun());
+    store.setSeatSession(seat({ state: "idle", updatedAt: NOW - 11 * MIN }));
+    store.setRunLoop("c1", { ...NEW_LOOP, phase: "ci", reportedEvidenceId: 1 });
+    store.setRunPush({ runId: "c1", sha: "abc123", at: NOW - 2 * MIN });
+
+    expect(rowOf(c, "GUIDO-1")).toMatchObject({
+      hudState: "waiting",
+      note: "waiting on CI",
+    });
+    expect(attentionItems(c, store, NOW).some((item) => item.agentId === "GUIDO-1")).toBe(false);
   });
 
   it("a seat's background task does not stretch its stall: stateSince is never in the future", () => {

@@ -342,8 +342,8 @@ export function hudState(i: {
 }
 
 /**
- * A crew seat's HUD state from its seat-session row. A running seat is stalled by the loops' rule:
- * STALL_MS without output, counted from the row's last change while it has written nothing.
+ * A crew seat's HUD state from its seat-session row. A running seat, or an idle seat whose run
+ * still owes its report, is stalled after STALL_MS without output.
  */
 export function crewHudState(
   row: SeatSessionRow | null,
@@ -358,6 +358,10 @@ export function crewHudState(
    * and only while it prints output, so one silent past 10 minutes reads as stalled.
    */
   lockHeldSince: number | null = null,
+  /** The seat is idle at its prompt but its held run still owes its report. */
+  idleWithoutReport = false,
+  /** The seat is idle after reporting and pushing, while the loop waits on CI or review. */
+  waitingForLoop = false,
 ): HudState {
   if (row === null) return "idle";
   switch (row.state) {
@@ -370,6 +374,12 @@ export function crewHudState(
     case "needs-input":
       return "blocked";
     case "idle":
+      if (waitingForLoop) return "waiting";
+      if (
+        idleWithoutReport &&
+        now - Math.max(lastOutputAt ?? row.updatedAt, lockHeldSince ?? 0) >= STALL_MS
+      )
+        return "stalled";
       return "idle";
     case "parked":
       return "parked";
