@@ -392,7 +392,8 @@ describe("auditBrief", () => {
     const brief = auditBrief({ call: "AUDIT-1", repo: "o/mc", pack: "{}" });
     expect(brief).toContain("ci7d");
     expect(brief).toMatch(/rank a red main \(main\.ci failing\)/);
-    expect(brief).toMatch(/firstPassRate under 60% among your top findings/);
+    expect(brief).toMatch(/firstPassRate under 60%/);
+    expect(brief).toMatch(/mergedFirstPassRate under 80% .* among your top findings/);
   });
 });
 
