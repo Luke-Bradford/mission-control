@@ -280,6 +280,7 @@ import {
   attachCmuxSession,
   CMUX_DIALOG_NOT_WAITING,
   CMUX_DIALOG_REPORT_MS,
+  CMUX_RESTORED_WITHOUT_SETTINGS,
   CMUX_WORKSPACE_PREFIX,
   type CmuxDialog,
   type CmuxSaved,
@@ -740,6 +741,7 @@ export interface Supervisor {
    * Takes the run off its seat while it is in review: the process is closed, the worktree kept and
    * the seat left idle with no run; the run is not ended and no event is emitted. Null (nothing
    * done) unless the seat holds the run, its process is alive between turns and no start is on.
+   * A run whose Claude exited after its report and push has no process: its seat is just freed.
    * Never throws.
    */
   setAside(runId: string): Promise<{ worktree: string } | null>;
@@ -1564,7 +1566,18 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     e: { code: number | null; signal: string | null; reason?: string; retake?: true },
   ): void {
     const seatId = l.info.seat.id;
-    if (transferState(l.run.id)?.pending) return;
+    const transferPending = transferState(l.run.id)?.pending === true;
+    // who or what ended it, on every exit (#2371)
+    const how = [
+      e.code === null ? null : `code ${e.code}`,
+      e.signal === null ? null : `signal ${e.signal}`,
+      e.reason ?? null,
+    ].filter((p) => p !== null);
+    if (how.length === 0) how.push("unknown");
+    log(
+      `${seatId}: run ${l.run.id}'s CLI exited, ${transferPending ? "as part of its pending account transfer" : e.reason === CMUX_RESTORED_WITHOUT_SETTINGS ? "ended by the hub's cmux restore" : l.ending !== null ? `ended by ${l.endedBy ?? "the hub"}` : stopping ? "as the hub stops" : "on its own"} (${how.join(", ")})`,
+    );
+    if (transferPending) return;
     clearDialog(l);
     if (live.get(seatId) === l) live.delete(seatId);
     writeSeatSidebarStatus(seatId, "Idle");
@@ -1590,6 +1603,18 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     }
     // A Claude that quits just after its report and push has finished its work: no crash
     const reportedExit = l.ending === null && l.endedBy === null && reportedAndPushed(l.run.id);
+    // A loop run's PR is still the run's to carry: it stays on its seat with no process, idle, for
+    // the engine to set aside as usual (#2371). A line the engine owes it first resumes it.
+    if (reportedExit && freshEligible(l) && !runGone(l.run.id, seatId)) {
+      log(
+        `${seatId}: its Claude exited after its report and push; the run stays for the engine to set aside`,
+      );
+      fold(l, true);
+      setSeat(seatId, { state: "idle", reason: null });
+      // Engine.start reconciles this event and sets the completed run aside.
+      emit({ kind: "idle", seatId, runId: l.run.id, resumed: false });
+      return;
+    }
     if (reportedExit)
       log(`${seatId}: its Claude exited after its report and push; the run ends ok`);
     // A build seat's CLI that stopped mid-run on its own (a crash, not an end or a failed resume)
@@ -5965,7 +5990,26 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     const row = store.seatSession(seatId);
     const l = live.get(seatId);
     if (row?.runId !== runId || row.worktree === null || starting.has(seatId)) return null;
-    if (l === undefined || l.run.id !== runId || !l.session.alive) return null;
+    if (l === undefined) {
+      // its Claude exited after its report and push (#2371): nothing to close, the seat is freed.
+      // Not while a restart's recovery may yet take the run back, or a keeper still runs it.
+      if (
+        reattaching !== null ||
+        deferredRecoveries.has(runId) ||
+        keeperAlive(crewKeeperDir(deps.dbPath, runId))
+      )
+        return null;
+      setSeat(seatId, {
+        runId: null,
+        cliSessionId: null,
+        state: "idle",
+        reason: null,
+        worktree: null,
+      });
+      writeSeatSidebarStatus(seatId, "Idle");
+      return { worktree: row.worktree };
+    }
+    if (l.run.id !== runId || !l.session.alive) return null;
     if (l.inTurn || l.ending !== null) return null;
     const worktree = row.worktree;
     // In the seat's chain, behind any line already queued for it.

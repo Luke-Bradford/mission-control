@@ -1,0 +1,99 @@
+import {
+  CI_FAILED_EVENT_PREFIX,
+  CI_FLAKED_EVENT_PREFIX,
+  CI_PASSED_EVENT_PREFIX,
+  CI_RERUN_FAILED_EVENT_PREFIX,
+  FLIGHT_MAIN_SETTING,
+  type PullRequestView,
+} from "@mc/core";
+import { parseJson } from "../json.ts";
+import type { Store } from "../store.ts";
+
+/** How many of a repo's most-failed tickets the pack names. */
+const CI_WORST_TICKETS = 5;
+/** The engine's re-run event repeats the failure prefix; its key carries this marker. */
+const RERUN_KEY = ":rerun:";
+const NO_RERUN = "no run could be re-run";
+/** FLIGHT's re-run on a ruling starts under `{run}:ruling-rerun:{sha}`; its outcome adds `:{outcome}`. */
+const RULING_RERUN_START = /:ruling-rerun:[^:]+$/;
+
+/** One repo's CI over the window, as the AUDIT pack carries it. */
+export interface CiWeekRow {
+  repo: string;
+  failures: number;
+  reruns: number;
+  flakes: number;
+  /** Tickets with at least one CI result in the window. */
+  ticketsWithCi: number;
+  ticketsFailed: number;
+  ticketsFailedOver2: number;
+  /** Percent of `ticketsWithCi` whose first result passed; null with none. */
+  firstPassRate: number | null;
+  worst: { ticket: string; failures: number }[];
+  /** Main's stored CI state from the FLIGHT main signal; null when never read. */
+  main: { ci: PullRequestView["ci"]; firstRedSha: string | null; at: number } | null;
+}
+
+type Kind = "failure" | "rerun" | "flake" | "pass";
+
+function kindOf(key: string, text: string): Kind | null {
+  if (RULING_RERUN_START.test(key)) return "rerun";
+  if (text.startsWith(CI_FLAKED_EVENT_PREFIX)) return "flake";
+  if (text.startsWith(CI_PASSED_EVENT_PREFIX)) return "pass";
+  if (text.startsWith(CI_RERUN_FAILED_EVENT_PREFIX)) return "failure";
+  if (!text.startsWith(CI_FAILED_EVENT_PREFIX)) return null;
+  if (!key.includes(RERUN_KEY)) return "failure";
+  return text.includes(NO_RERUN) ? null : "rerun";
+}
+
+/** Each repo's CI failures, re-runs, flakes and first-pass rate since `since`, from the engine's loop events. */
+export function ciWeek(store: Store, repoIds: readonly string[], since: number): CiWeekRow[] {
+  return repoIds.map((repo) => {
+    const ticketOf = new Map<string, string | null>();
+    const firstResult = new Map<string, Kind>();
+    const failedBy = new Map<string, number>();
+    const counts = { failure: 0, rerun: 0, flake: 0 };
+    for (const e of store.loopEvents(since, repo)) {
+      const kind = kindOf(e.key, e.text);
+      if (kind === null) continue;
+      if (kind !== "pass") counts[kind] += 1;
+      if (!ticketOf.has(e.runId)) ticketOf.set(e.runId, store.run(e.runId)?.ticket ?? null);
+      const ticket = ticketOf.get(e.runId);
+      if (ticket == null || (kind !== "pass" && kind !== "failure")) continue;
+      if (!firstResult.has(ticket)) firstResult.set(ticket, kind);
+      if (kind === "failure") failedBy.set(ticket, (failedBy.get(ticket) ?? 0) + 1);
+    }
+    const firstPass = [...firstResult.values()].filter((k) => k === "pass").length;
+    let main: CiWeekRow["main"] = null;
+    try {
+      const m = parseJson<{
+        ci?: PullRequestView["ci"];
+        sha?: string;
+        at?: number;
+        episode?: string | null;
+      } | null>(store.getSetting(`${FLIGHT_MAIN_SETTING}:${repo}`), null);
+      if (m?.ci !== undefined && typeof m.at === "number")
+        main = {
+          ci: m.ci,
+          firstRedSha: m.ci === "failing" ? (m.episode ?? m.sha ?? null) : null,
+          at: m.at,
+        };
+    } catch {}
+    return {
+      repo,
+      failures: counts.failure,
+      reruns: counts.rerun,
+      flakes: counts.flake,
+      ticketsWithCi: firstResult.size,
+      ticketsFailed: failedBy.size,
+      ticketsFailedOver2: [...failedBy.values()].filter((n) => n > 2).length,
+      firstPassRate:
+        firstResult.size === 0 ? null : Math.round((100 * firstPass) / firstResult.size),
+      worst: [...failedBy]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .slice(0, CI_WORST_TICKETS)
+        .map(([ticket, failures]) => ({ ticket, failures })),
+      main,
+    };
+  });
+}

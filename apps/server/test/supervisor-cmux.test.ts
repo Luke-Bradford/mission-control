@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { CMUX_NEEDS_INPUT_TEXT, FLIGHT_SIGNALS_SETTING, type Run } from "@mc/core";
+import { CMUX_NEEDS_INPUT_TEXT, FLIGHT_SIGNALS_SETTING, NEW_LOOP, type Run } from "@mc/core";
 import { describe, expect, it, vi } from "vitest";
 import { agentViews } from "../src/hud/hud.ts";
 import { cmuxSeatWorkspaceKey } from "../src/runtime/cmux-seat-workspaces.ts";
@@ -449,7 +449,7 @@ describe("a Claude run in cmux", () => {
   });
 
   it("a restored agent with a new pid is closed and resumed with the hub's command", async () => {
-    const { runId } = await started();
+    const { runId, log } = await started();
     claudeLines("1", "2");
     await until(() => expect(copiedTs(runId)).toEqual(["1", "2"]));
     // a Claude the hub did not start runs in the seat's workspace: it goes, and the seat gets a new one
@@ -458,6 +458,11 @@ describe("a Claude run in cmux", () => {
       for (const r of s.sessions) r.pid = process.pid + 1;
     });
     await until(() => expect(cmuxState().closed).toEqual([first]));
+    await until(() =>
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining(`run ${runId}'s CLI exited, ended by the hub's cmux restore`),
+      ),
+    );
     await untilStarted(() => expect(seatWs()).not.toBe(first));
     await untilStarted(() => expect(launches().at(-1)?.ws).toBe(seatWs()));
     expect(cmuxState().workspaces.map((w) => w.id)).not.toContain(first);
@@ -743,6 +748,103 @@ describe("a Claude run in cmux", () => {
     await until(() => expect(store.run(runId)?.endedAt).not.toBeNull());
     expect(store.run(runId)?.status).toBe("ok");
     expect(seatState("guido-1")).toBe("idle");
+  });
+
+  // #2371: a loop run's Claude gone just after its push left its draft PR with no run
+  it("a loop run whose Claude exits just after its report and push stays open on its seat, for the engine to set aside", async () => {
+    const claude = spawn("sleep", ["60"], { stdio: "ignore" });
+    fakeCmux({ claudePid: claude.pid });
+    const { sup, log } = make({ cmuxState: stateFile() });
+    const idleEvents: string[] = [];
+    sup.on((event) => {
+      if (event.kind === "idle") idleEvents.push(event.runId);
+    });
+    sup.start();
+    // as the engine starts a ticket run
+    const { runId } = await sup.startRun("guido-1", 42, { loop: NEW_LOOP });
+    await untilStarted(() => expect(briefs()).toHaveLength(1));
+    store.setRunLoop(runId, { ...NEW_LOOP, phase: "ci", prNumber: 7 });
+    store.addEvidence(runId, "done", Date.now(), { tests: [], testsAdded: [], doneWhen: [] });
+    store.setRunPush({ runId, sha: "a".repeat(40), at: Date.now() });
+    const worktree = store.seatSession("guido-1")?.worktree;
+
+    claude.kill("SIGKILL");
+
+    await until(() => expect(sup.sessionAlive?.("guido-1")).toBe(false));
+    await until(() =>
+      expect(log.mock.calls.some(([m]) => /exited after its report and push/.test(m))).toBe(true),
+    );
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining(`run ${runId}'s CLI exited, on its own`),
+    );
+    // the run goes on, its PR still owned; nothing marks it failed or the seat in error
+    expect(store.run(runId)?.endedAt).toBeNull();
+    expect(store.run(runId)?.status).not.toBe("failed");
+    expect(store.seatSession("guido-1")?.runId).toBe(runId);
+    expect(seatState("guido-1")).toBe("idle");
+    // This event is the real supervisor/engine boundary. Without reportedExit's preservation
+    // branch, onExit ends the run instead and Engine.start never gets an idle event to set aside.
+    expect(idleEvents).toEqual([runId]);
+    // the engine's set-aside frees the seat with no Claude to close
+    expect(await sup.setAside(runId)).toEqual({ worktree });
+    expect(store.seatSession("guido-1")?.runId).toBeNull();
+    expect(store.run(runId)?.endedAt).toBeNull();
+  });
+
+  it("logs a pending transfer exit and the dead-process cmux detector", async () => {
+    const claude = spawn("sleep", ["60"], { stdio: "ignore" });
+    fakeCmux({ claudePid: claude.pid });
+    const { sup, log } = make({ cmuxState: stateFile() });
+    sup.start();
+    const { runId } = await sup.startRun("guido-1", 42);
+    await untilStarted(() => expect(briefs()).toHaveLength(1));
+    store.setSetting(
+      `account-transfer:${runId}`,
+      JSON.stringify({ source: "source", target: "target", pending: true }),
+    );
+
+    claude.kill("SIGKILL");
+
+    await until(() =>
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `Claude exited in the seat's workspace (its process ${claude.pid} is gone)`,
+        ),
+      ),
+    );
+    await until(() =>
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `run ${runId}'s CLI exited, as part of its pending account transfer`,
+        ),
+      ),
+    );
+  });
+
+  it.each([
+    [
+      "operator",
+      (sup: Awaited<ReturnType<typeof make>>["sup"], _runId: string) => sup.endRun("guido-1"),
+    ],
+    [
+      "engine",
+      (sup: Awaited<ReturnType<typeof make>>["sup"], runId: string) => sup.endRunByEngine(runId),
+    ],
+  ])("logs when the %s ends a Claude run", async (owner, end) => {
+    const claude = spawn("sleep", ["60"], { stdio: "ignore" });
+    fakeCmux({ claudePid: claude.pid });
+    const made = make({ cmuxState: stateFile() });
+    made.sup.start();
+    const { runId } = await made.sup.startRun("guido-1", 42);
+    await untilStarted(() => expect(briefs()).toHaveLength(1));
+
+    await end(made.sup, runId);
+
+    await until(() =>
+      expect(made.log).toHaveBeenCalledWith(
+        expect.stringContaining(`run ${runId}'s CLI exited, ended by ${owner}`),
+      ),
+    );
   });
 
   it("ending a run in the seat's workspace stops its Claude and leaves the shell", async () => {
