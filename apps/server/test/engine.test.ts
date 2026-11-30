@@ -333,6 +333,7 @@ interface Harness {
   taken: string[];
   continued: { seatId: string; repoId: string; issue: number }[];
   idleFlightWakes: { seatId: string; repoId: string; issue: number }[];
+  nothingFitsWakes: { seatId: string; repoId: string; issue: number }[];
   /** Calls to the queue refill, and what it saw of `taken` each time (order checks). */
   refills: number[];
   listeners: Set<(e: SupervisorEvent) => void>;
@@ -471,6 +472,7 @@ function harness(): Harness {
     taken: [],
     continued: [],
     idleFlightWakes: [],
+    nothingFitsWakes: [],
     refills: [],
     listeners: new Set(),
     pushResults: [],
@@ -852,6 +854,8 @@ function harness(): Harness {
           void x.continued.push({ seatId, repoId, issue }),
         wakeFlightIfIdle: (seatId, repoId, issue) =>
           void x.idleFlightWakes.push({ seatId, repoId, issue }),
+        wakeFlightNothingFits: async (seatId, repoId, issue) =>
+          void x.nothingFitsWakes.push({ seatId, repoId, issue }),
         pollGithub: () => void x.polls++,
         fetchTicket: async () => ticketView(""),
         enabled: true,
@@ -6723,6 +6727,38 @@ describe("the engine runs reviews", () => {
       expect(loopTexts()).toContain(closedIssueText(7));
       expect(loopTexts()).not.toContain(leftOpenText(7));
       expect(h.idleFlightWakes).toEqual([{ seatId: SEAT, repoId: REPO, issue: 7 }]);
+    });
+    it("wakes FLIGHT once when Ready has cards but the freed seat takes none", async () => {
+      store.replaceBoard(REPO, [
+        item(),
+        item({ issueNumber: 8, itemId: "PVTI_2", status: "Ready", state: "planned" }),
+      ]);
+      await gateOpen();
+      await vi.waitFor(() => expect(h.steps).toEqual(ALL));
+      expect(h.taken).toEqual([SEAT]);
+      expect(h.idleFlightWakes).toEqual([]);
+      await h.engine.tick();
+      await h.engine.tick();
+      expect(h.nothingFitsWakes).toEqual([{ seatId: SEAT, repoId: REPO, issue: 7 }]);
+    });
+    it("does not wake FLIGHT when the freed seat starts a Ready card", async () => {
+      store.replaceBoard(REPO, [
+        item(),
+        item({ issueNumber: 8, itemId: "PVTI_2", status: "Ready", state: "planned" }),
+      ]);
+      h.engine.stop();
+      h.engine = h.make({
+        takeNext: async (seatId) => {
+          h.taken.push(seatId);
+          store.upsertRun(run({ id: "next-run", seq: 2, branch: "feature/8-x", startedAt: clock }));
+          seatIdle("next-run");
+        },
+      });
+      h.engine.start();
+      await gateOpen();
+      await vi.waitFor(() => expect(h.steps).toEqual(ALL));
+      expect(h.taken).toEqual([SEAT]);
+      expect(h.nothingFitsWakes).toEqual([]);
     });
     it("merges without resuming the author's missing CLI", async () => {
       await toReview();

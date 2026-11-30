@@ -307,6 +307,8 @@ export interface EngineDeps {
   continueTicket?: (seatId: string, repoId: RepoId, issue: number) => Promise<void>;
   /** Tells FLIGHT when a seat has no Ready work after closing a ticket. */
   wakeFlightIfIdle?: (seatId: string, repoId: RepoId, issue: number) => void;
+  /** Tells FLIGHT when a freed seat took nothing though Ready has cards, and why each was skipped. */
+  wakeFlightNothingFits?: (seatId: string, repoId: RepoId, issue: number) => Promise<void>;
   /**
    * Releases tickets whose seat is at its account's stop and offers each waiting ticket to a free
    * seat on an account that can work; each tick, before Ready tickets are taken. Absent: none.
@@ -2020,11 +2022,13 @@ export function createEngine(deps: EngineDeps): Engine {
           return;
         }
         await deps.takeNext(run.agentId);
-        if (
-          cur.merging?.done.includes("close") === true &&
-          !store.board(run.repoId).some((card) => hudColumnOf(card) === "Ready")
-        )
+        const anyReady = store.board(run.repoId).some((card) => hudColumnOf(card) === "Ready");
+        if (cur.merging?.done.includes("close") === true && !anyReady)
           deps.wakeFlightIfIdle?.(run.agentId, run.repoId, issue);
+        // Ready has cards but the seat started none: FLIGHT hears why, once per freed seat
+        const after = supervisor.seat(run.agentId)?.runId ?? null;
+        if (anyReady && (after === null || after === run.id))
+          await deps.wakeFlightNothingFits?.(run.agentId, run.repoId, issue);
         return;
       }
       case "event":
