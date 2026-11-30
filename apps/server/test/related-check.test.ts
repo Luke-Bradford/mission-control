@@ -64,6 +64,48 @@ it("rejects missing or unrelated default history and returns a verified immutabl
   }
 });
 
+it("uses the merge-base when the default branch has advanced", () => {
+  const dir = mkdtempSync(join(tmpdir(), "mc-related-advanced-base-"));
+  const git = (...args: string[]) =>
+    execFileSync("git", args, {
+      cwd: dir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  const commit = (message: string) => {
+    git("add", ".");
+    git(
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-qm",
+      message,
+    );
+  };
+  try {
+    git("init", "-q", "-b", "main");
+    writeFileSync(join(dir, "file"), "one");
+    commit("base");
+    const base = git("rev-parse", "HEAD");
+    git("update-ref", "refs/remotes/origin/main", base);
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    git("checkout", "-qb", "feature");
+    writeFileSync(join(dir, "feature"), "one");
+    commit("feature");
+    git("checkout", "main");
+    writeFileSync(join(dir, "main"), "one");
+    commit("main");
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    git("checkout", "feature");
+
+    expect(relatedBase(dir)).toBe(base);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 it("limits a project-only change to its affected Vitest projects", () => {
   const dir = mkdtempSync(join(tmpdir(), "mc-related-project-"));
   const git = (...args: string[]) =>

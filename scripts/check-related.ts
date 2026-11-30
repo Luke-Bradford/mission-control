@@ -119,7 +119,7 @@ export function relatedBase(cwd: string): string {
   const common = git("merge-base", base, head);
   // Verify the comparison itself: Vitest's no-tests success cannot prove git read it.
   git("diff", "--name-only", "-z", common, head, "--");
-  return base;
+  return common;
 }
 
 export async function checkRelated(
