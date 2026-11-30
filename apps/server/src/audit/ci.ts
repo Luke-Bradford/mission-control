@@ -14,6 +14,8 @@ const CI_WORST_TICKETS = 5;
 /** The engine's re-run event repeats the failure prefix; its key carries this marker. */
 const RERUN_KEY = ":rerun:";
 const NO_RERUN = "no run could be re-run";
+/** FLIGHT's re-run on a ruling starts under `{run}:ruling-rerun:{sha}`; its outcome adds `:{outcome}`. */
+const RULING_RERUN_START = /:ruling-rerun:[^:]+$/;
 
 /** One repo's CI over the window, as the AUDIT pack carries it. */
 export interface CiWeekRow {
@@ -35,6 +37,7 @@ export interface CiWeekRow {
 type Kind = "failure" | "rerun" | "flake" | "pass";
 
 function kindOf(key: string, text: string): Kind | null {
+  if (RULING_RERUN_START.test(key)) return "rerun";
   if (text.startsWith(CI_FLAKED_EVENT_PREFIX)) return "flake";
   if (text.startsWith(CI_PASSED_EVENT_PREFIX)) return "pass";
   if (text.startsWith(CI_RERUN_FAILED_EVENT_PREFIX)) return "failure";

@@ -25,6 +25,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TICKET_BODY_MAX } from "../src/collectors/github.ts";
 import {
   AGENTS_MD_HEADING,
+  auditBrief,
   type BriefInput,
   CLAUDE_MD_HEADING,
   CLAUDE_MD_MAX,
@@ -385,6 +386,15 @@ function mayNot(role: string): string {
   expect(at).toBeGreaterThan(-1);
   return text.slice(at).split("\n").slice(1).join("\n").split(/\n#/)[0]?.trim() as string;
 }
+
+describe("auditBrief", () => {
+  it("tells AUDIT to rank a red main and a first-pass rate under 60% among its top findings", () => {
+    const brief = auditBrief({ call: "AUDIT-1", repo: "o/mc", pack: "{}" });
+    expect(brief).toContain("ci7d");
+    expect(brief).toMatch(/rank a red main \(main\.ci failing\)/);
+    expect(brief).toMatch(/firstPassRate under 60% among your top findings/);
+  });
+});
 
 describe("role briefs", () => {
   it("no role brief or the direction says seats have no network", () => {

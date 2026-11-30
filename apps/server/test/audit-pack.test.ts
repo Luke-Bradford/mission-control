@@ -285,6 +285,13 @@ describe("the AUDIT pack's CI week", () => {
     run("c", "mc", "mc#3");
     ev("c", "1:ci:1", `${CI_FAILED_EVENT_PREFIX}c111111`, NOW - 7 * HOUR);
     ev("c", "1:ci:2", `${CI_FAILED_EVENT_PREFIX}c222222`, NOW - 6 * HOUR);
+    // FLIGHT re-runs on a ruling: the start is one re-run, its failed outcome one failure
+    ev(
+      "c",
+      "ruling-rerun:c222222",
+      "FLIGHT re-ran the failed CI jobs on c222222",
+      NOW - 6 * HOUR + 1,
+    );
     ev(
       "c",
       "ruling-rerun:c222222:failed",
@@ -309,7 +316,7 @@ describe("the AUDIT pack's CI week", () => {
     expect(byRepo.mc).toEqual({
       repo: "mc",
       failures: 4,
-      reruns: 1,
+      reruns: 2,
       flakes: 1,
       ticketsWithCi: 3,
       ticketsFailed: 2,
