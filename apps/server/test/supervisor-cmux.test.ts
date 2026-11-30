@@ -755,6 +755,10 @@ describe("a Claude run in cmux", () => {
     const claude = spawn("sleep", ["60"], { stdio: "ignore" });
     fakeCmux({ claudePid: claude.pid });
     const { sup, log } = make({ cmuxState: stateFile() });
+    const idleEvents: string[] = [];
+    sup.on((event) => {
+      if (event.kind === "idle") idleEvents.push(event.runId);
+    });
     sup.start();
     // as the engine starts a ticket run
     const { runId } = await sup.startRun("guido-1", 42, { loop: NEW_LOOP });
@@ -778,6 +782,9 @@ describe("a Claude run in cmux", () => {
     expect(store.run(runId)?.status).not.toBe("failed");
     expect(store.seatSession("guido-1")?.runId).toBe(runId);
     expect(seatState("guido-1")).toBe("idle");
+    // This event is the real supervisor/engine boundary. Without reportedExit's preservation
+    // branch, onExit ends the run instead and Engine.start never gets an idle event to set aside.
+    expect(idleEvents).toEqual([runId]);
     // the engine's set-aside frees the seat with no Claude to close
     expect(await sup.setAside(runId)).toEqual({ worktree });
     expect(store.seatSession("guido-1")?.runId).toBeNull();

@@ -1573,8 +1573,9 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       e.signal === null ? null : `signal ${e.signal}`,
       e.reason ?? null,
     ].filter((p) => p !== null);
+    if (how.length === 0) how.push("unknown");
     log(
-      `${seatId}: run ${l.run.id}'s CLI exited, ${transferPending ? "as part of its pending account transfer" : e.reason === CMUX_RESTORED_WITHOUT_SETTINGS ? "ended by the hub's cmux restore" : l.ending !== null ? `ended by ${l.endedBy ?? "the hub"}` : stopping ? "as the hub stops" : "on its own"}${how.length > 0 ? ` (${how.join(", ")})` : ""}`,
+      `${seatId}: run ${l.run.id}'s CLI exited, ${transferPending ? "as part of its pending account transfer" : e.reason === CMUX_RESTORED_WITHOUT_SETTINGS ? "ended by the hub's cmux restore" : l.ending !== null ? `ended by ${l.endedBy ?? "the hub"}` : stopping ? "as the hub stops" : "on its own"} (${how.join(", ")})`,
     );
     if (transferPending) return;
     clearDialog(l);
@@ -1610,6 +1611,8 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       );
       fold(l, true);
       setSeat(seatId, { state: "idle", reason: null });
+      // Engine.start reconciles this event and sets the completed run aside.
+      emit({ kind: "idle", seatId, runId: l.run.id, resumed: false });
       return;
     }
     if (reportedExit)
