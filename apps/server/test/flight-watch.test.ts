@@ -161,6 +161,27 @@ const config: CcConfig = {
   },
 };
 
+/** FLIGHT runs in mc's session; eBull's build seat sits in a session of its own (#2418). */
+const multi: CcConfig = {
+  ...config,
+  repos: [
+    ...config.repos,
+    { id: "eb", github: "o/eb", project: 2, statusMap: {}, autonomy: "draft" },
+  ],
+  crew: {
+    ...(config.crew as NonNullable<CcConfig["crew"]>),
+    sessions: [
+      ...(config.crew?.sessions ?? []),
+      {
+        id: "s-eb",
+        repoId: "eb",
+        checkout: "/tmp/none/eb",
+        seats: [seat("guido-eb", "GUIDO", { area: ["app/**"] })],
+      },
+    ],
+  },
+};
+
 let dir: string;
 let store: Store;
 let bus: ChangeBus;
@@ -5205,6 +5226,43 @@ describe("a message an idle seat never took (#2342)", () => {
     expect(sendCalls).toHaveLength(3);
     expect(sendCalls[2]?.text).toContain("guido-1 run r-guido");
   });
+
+  it("wakes FLIGHT at five minutes for a seat in another repo's session (#2418)", async () => {
+    watch.stop();
+    makeWatch({ config: multi });
+    liveCrew();
+    store.upsertRun(run("r-eb", "guido-eb", { repoId: "eb", ticket: "eb#5" }));
+    store.setSeatSession(row("guido-eb", "r-eb"));
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendCalls).toHaveLength(0);
+    const step = 10_000;
+    const advanceTo = async (at: number) => {
+      while (nowMs < at) {
+        nowMs += step;
+        await vi.advanceTimersByTimeAsync(step);
+      }
+    };
+    // sent between the watch's ticks, so only the deadline the watcher books is on time
+    await advanceTo(nowMs + 2 * MIN);
+    expect((2 * MIN + FLIGHT_MESSAGE_UNDELIVERED_MS) % FLIGHT_TICK_MS).not.toBe(0);
+    const sentAt = nowMs;
+    store.addComms({
+      at: sentAt,
+      from: "flight-1",
+      to: "guido-eb",
+      ticket: null,
+      text: "Your workspace was full. Run terminal_run again.",
+      label: "none",
+      mentions: [],
+    });
+    await advanceTo(sentAt + FLIGHT_MESSAGE_UNDELIVERED_MS - step);
+    expect(sendCalls).toHaveLength(0);
+    await advanceTo(sentAt + FLIGHT_MESSAGE_UNDELIVERED_MS + step);
+    expect(FLIGHT_MESSAGE_UNDELIVERED_MS + step).toBeLessThan(FLIGHT_BATCH_MS);
+    expect(sendCalls).toHaveLength(1);
+    expect(sendCalls[0]?.text).toContain("guido-eb run r-eb (eb#5) is idle");
+  });
 });
 
 describe("a blocking review whose rework was never sent (#2357)", () => {
@@ -5267,6 +5325,63 @@ describe("a blocking review whose rework was never sent (#2357)", () => {
     listener?.({ kind: "idle", seatId: "flight-1", runId: "r-flight", resumed: false });
     await advanceTo(reportedAt + 2 * FLIGHT_REWORK_UNSENT_MS);
     expect(sendCalls).toHaveLength(1);
+  });
+
+  it("wakes FLIGHT at ten minutes for a review in another repo's session (#2418)", async () => {
+    watch.stop();
+    makeWatch({ config: multi });
+    liveCrew();
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendCalls).toHaveLength(0);
+    const step = 10_000;
+    const advanceTo = async (at: number) => {
+      while (nowMs < at) {
+        nowMs += step;
+        await vi.advanceTimersByTimeAsync(step);
+      }
+    };
+    // reported between the watch's ticks, so only the deadline the watcher books is on time
+    await advanceTo(nowMs + 2 * MIN);
+    const sha = "f".repeat(40);
+    store.upsertRun(run("r-eb", "guido-eb", { repoId: "eb", ticket: "eb#5" }));
+    store.setSeatSession(row("guido-eb", "r-eb"));
+    store.setRunPush({ runId: "r-eb", sha, at: nowMs });
+    store.setRunLoop("r-eb", { ...NEW_LOOP, phase: "review", prNumber: 9 }, nowMs);
+    const id = store.requestReview({
+      authorRunId: "r-eb",
+      repoId: "eb",
+      seatId: "retro-1",
+      prNumber: 9,
+      sha,
+      epoch: 0,
+      attempt: 1,
+      round: 1,
+      at: nowMs,
+    });
+    if (id === null) throw new Error("review not queued");
+    store.setReviewState(id, ["queued"], "running", { runId: "r-retro", at: nowMs });
+    const reportedAt = nowMs;
+    store.recordFindings(id, "r-retro", {
+      verdict: { spec: "fail", quality: "pass" },
+      summary: "s",
+      findings: [
+        {
+          severity: "Important" as const,
+          file: "a.ts",
+          line: 1,
+          summary: "x",
+          scenario: "y",
+          fix: "z",
+        },
+      ],
+      at: reportedAt,
+    });
+    await advanceTo(reportedAt + FLIGHT_REWORK_UNSENT_MS - step);
+    expect(sendCalls).toHaveLength(0);
+    await advanceTo(reportedAt + FLIGHT_REWORK_UNSENT_MS + step);
+    expect(sendCalls).toHaveLength(1);
+    expect(sendCalls[0]?.text).toContain(`guido-eb run r-eb (eb#5): review ${id} (round 1)`);
   });
 });
 
@@ -6560,27 +6675,6 @@ describe("a free seat with open tickets and an empty Ready (#1451)", () => {
 });
 
 describe("an idle seat in another repo's crew session (#2418)", () => {
-  const crew = config.crew as NonNullable<CcConfig["crew"]>;
-  // FLIGHT runs in mc's session; eBull's build seat sits in a session of its own
-  const multi: CcConfig = {
-    ...config,
-    repos: [
-      ...config.repos,
-      { id: "eb", github: "o/eb", project: 2, statusMap: {}, autonomy: "draft" },
-    ],
-    crew: {
-      ...crew,
-      sessions: [
-        ...crew.sessions,
-        {
-          id: "s-eb",
-          repoId: "eb",
-          checkout: "/tmp/none/eb",
-          seats: [seat("guido-eb", "GUIDO", { area: ["app/**"] })],
-        },
-      ],
-    },
-  };
   const areas = { "area:backend": ["app/**"], "area:frontend": ["web/**"] };
   const card = (n: number, status: string, labels = ["area:backend"]): BoardItem => ({
     repoId: "eb",
