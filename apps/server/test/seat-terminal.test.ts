@@ -525,20 +525,34 @@ describe("seat terminal", () => {
     expect(cmux.closePane).not.toHaveBeenCalled();
   });
 
-  it("runs each command with CI and seat-sandbox markers", async () => {
-    // The pane is a terminal: without CI, vitest starts watch mode and never returns.
+  it("runs each command with the seat-sandbox marker, no CI, and stdin from /dev/null", async () => {
+    // CI would tell the repo it runs in real CI; stdin from /dev/null is what keeps vitest
+    // out of watch mode instead (it watches only when stdin is a TTY).
     vi.stubEnv("CI", "");
     try {
-      const t = terminal(paneCmux());
+      const cmux = paneCmux();
+      // the pane's stdin stands in for the terminal: it has input waiting on it
+      cmux.sendPane.mockImplementation(async (surface: string, text: string) => {
+        cmux.typed.push({ surface, text });
+        const child = spawn("sh", ["-c", text], {
+          cwd: worktree,
+          stdio: ["pipe", "ignore", "ignore"],
+        });
+        child.stdin.end("typed at the terminal\n");
+      });
+      const t = terminal(cmux);
       await expect(
         t.run({
           seatId: SEAT,
           runId: RUN,
           worktree,
-          command: `echo "CI=$CI ${SEAT_SANDBOX_ENV}=$${SEAT_SANDBOX_ENV}"`,
+          command: `echo "CI=\${CI:-unset} ${SEAT_SANDBOX_ENV}=$${SEAT_SANDBOX_ENV} stdin=$(wc -c | tr -d ' ')"`,
           timeoutMs: 10_000,
         }),
-      ).resolves.toMatchObject({ output: `CI=1 ${SEAT_SANDBOX_ENV}=1\n`, exitCode: 0 });
+      ).resolves.toMatchObject({
+        output: `CI=unset ${SEAT_SANDBOX_ENV}=1 stdin=0\n`,
+        exitCode: 0,
+      });
     } finally {
       vi.unstubAllEnvs();
     }
