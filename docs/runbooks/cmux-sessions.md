@@ -201,6 +201,11 @@ workspace's shell.
 - **After a hub restart** a run whose Claude is still alive in the seat's workspace is taken over,
   even while `cmux sessions` fails. Nothing is launched and the run keeps its MCP token, so its mc
   tools keep working.
-- **When a seat's Claude exits on its own**, the hub log has `Claude exited in the seat's workspace`
-  with the last lines of its screen. A Claude that exits when its run's last report is under 10
-  minutes old and was pushed after it ends the run `ok`, and the seat goes idle.
+- **When a seat's Claude exits**, the hub log says who or what ended it: `<seat>: run <id>'s CLI
+  exited, ended by engine` (or `operator`, or `on its own`, with its code, signal or reason). One
+  that exits on its own also logs `Claude exited in the seat's workspace (<which check found it
+  gone>)` with the last lines of its screen.
+- **A Claude that exits just after its report and push** (the last report under 10 minutes old,
+  pushed after it) has not failed. An engine ticket run stays open on its seat, idle with no
+  process, and the engine sets it aside as usual: its PR stays owned and goes on to CI, review and
+  ready. Any other run ends `ok`, and the seat goes idle.

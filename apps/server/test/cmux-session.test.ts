@@ -699,7 +699,6 @@ describe("startCmuxSession", () => {
     const h = start();
     await h.session.ready;
     h.setLifecycle("idle", 2 ** 22 + 12345);
-    // a pid that is not ours and not alive: cmux's record changed, the process is not there
     await wait(() => h.events.some((e) => e.kind === "exit"));
     expect(h.events.find((e) => e.kind === "exit")).toBeDefined();
     patch((s) => {
