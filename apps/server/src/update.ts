@@ -127,6 +127,15 @@ export const HUB_UPDATE_HELD_STARTS = "hub-update-held-starts";
 /** Setting: the `at` of the held note FLIGHT was woken for, so a hub restart does not wake it again. Cleared with the note. */
 export const HUB_UPDATE_WOKEN = "hub-update-woken";
 
+/**
+ * When this wait for an Update began: HUB_UPDATE_HELD_SINCE, which a range that grows leaves
+ * alone, else the note's own time (a store from before the setting was kept).
+ */
+export const heldUpdateSince = (store: Pick<Store, "getSetting">, note: { at: number }): number => {
+  const since = Number(store.getSetting(HUB_UPDATE_HELD_SINCE));
+  return Number.isFinite(since) && since > 0 ? since : note.at;
+};
+
 /** The tickets the Update hold has refused to start while this Update waits. */
 export const heldStarts = (store: Pick<Store, "getSetting">): string[] => {
   const kept = parseJson<unknown>(store.getSetting(HUB_UPDATE_HELD_STARTS), []);

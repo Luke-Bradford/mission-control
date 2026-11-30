@@ -127,6 +127,7 @@ import {
   HUB_UPDATE_HELD_KEY,
   HUB_UPDATE_WOKEN,
   heldStarts,
+  heldUpdateSince,
   startsHeldText,
 } from "../update.ts";
 import { trustedAuthor } from "./collaborators.ts";
@@ -146,7 +147,7 @@ import { flightSignals } from "./signals.ts";
 import { cut, seatFree } from "./tools.ts";
 
 interface TeamsDigestState {
-  /** A held Update FLIGHT is owed one wake for: its note's `at` and the starts its hold refused. */
+  /** A held Update FLIGHT is owed one wake for: when its wait began and the starts its hold refused. */
   heldUpdate?: { at: number; starts: number };
   teamsDigest?: {
     title: string;
@@ -1760,9 +1761,12 @@ export function flightWake(
 /** The `heldUpdate` key of FLIGHT's state: set once the held Update has waited its 5 minutes, until FLIGHT is woken for it. */
 const heldUpdateOf = (store: Store, now: number): Pick<TeamsDigestState, "heldUpdate"> => {
   const note = store.notes().find((n) => n.key === HUB_UPDATE_HELD_KEY);
-  if (note === undefined || now - note.at < FLIGHT_UPDATE_WAKE_MS) return {};
-  if (store.getSetting(HUB_UPDATE_WOKEN) === String(note.at)) return {};
-  return { heldUpdate: { at: note.at, starts: heldStarts(store).length } };
+  if (note === undefined) return {};
+  // one wait, however often its range grows: the deadline and the wake marker both count from its start
+  const since = heldUpdateSince(store, note);
+  if (now - since < FLIGHT_UPDATE_WAKE_MS) return {};
+  if (store.getSetting(HUB_UPDATE_WOKEN) === String(since)) return {};
+  return { heldUpdate: { at: since, starts: heldStarts(store).length } };
 };
 
 /** FLIGHT has been woken for the held Update: kept in the store, so a hub restart does not wake it again. */

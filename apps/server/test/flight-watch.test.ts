@@ -5327,6 +5327,37 @@ describe("a held Update nobody has run", () => {
     });
   const updateWakes = () => sendCalls.filter((c) => c.text.includes("Update waiting"));
 
+  /** Auto-Update holds a range beyond the page and docs, as it does on each check. */
+  const holdRange = (commits: string[]) =>
+    createHeldUpdateNote(store, bus)({ commits, paths: ["apps/server/src/main.ts"] });
+
+  it("keeps the first deadline when the waiting range grows before it", async () => {
+    liveCrew();
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const heldAt = nowMs;
+    holdRange(["a1"]);
+    await advanceTo(heldAt + 4 * MIN);
+    // another commit joins the held range: the note is raised again, the wait goes on
+    holdRange(["a1", "a2"]);
+    await advanceTo(heldAt + FLIGHT_UPDATE_WAKE_MS + 20_000);
+    expect(updateWakes()).toHaveLength(1);
+  });
+
+  it("does not wake FLIGHT again when the waiting range grows after its wake", async () => {
+    liveCrew();
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const heldAt = nowMs;
+    holdRange(["a1"]);
+    await advanceTo(heldAt + FLIGHT_UPDATE_WAKE_MS + 20_000);
+    expect(updateWakes()).toHaveLength(1);
+    holdRange(["a1", "a2"]);
+    listener?.({ kind: "idle", seatId: "flight-1", runId: "r-flight", resumed: false });
+    await advanceTo(nowMs + FLIGHT_BATCH_MS + FLIGHT_UPDATE_WAKE_MS);
+    expect(updateWakes()).toHaveLength(1);
+  });
+
   it("says how many starts the Update hold refused", async () => {
     liveCrew();
     watch.start();
