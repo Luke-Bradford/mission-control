@@ -12,7 +12,8 @@ import {
 } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
+import { SEAT_SANDBOX_ENV } from "@mc/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCheckRecorder } from "../src/guard/check-runs.ts";
 import { TestLock } from "../src/guard/lock.ts";
@@ -99,12 +100,15 @@ describe("seat terminal", () => {
           MC_CONTROLLER_TOKEN: "controller",
         },
       });
-      expect(output).not.toMatch(/^(?:GH_TOKEN|GITHUB_TOKEN|ANTHROPIC_API_KEY|MC_[A-Z0-9_]+)=/m);
+      expect(output).not.toMatch(
+        /^(?:GH_TOKEN|GITHUB_TOKEN|ANTHROPIC_API_KEY|MC_(?!SEAT_SANDBOX=1$)[A-Z0-9_]+)=/m,
+      );
       expect(output).toMatch(/^PATH=.+/m);
       expect(output).toMatch(/^VITEST_MAX_WORKERS=3$/m);
       expect(output).toMatch(/^VITEST_MAX_THREADS=3$/m);
       expect(output).toMatch(/^VITEST_MAX_FORKS=3$/m);
       expect(output).toMatch(/^PYTEST_XDIST_AUTO_NUM_WORKERS=3$/m);
+      expect(output).toMatch(new RegExp(`^${SEAT_SANDBOX_ENV}=1$`, "m"));
     },
   );
 
@@ -405,9 +409,10 @@ describe("seat terminal", () => {
     const dataDir = join(dir, "data");
     const dbPath = join(dataDir, "mc.sqlite");
     const scratch = terminalScratchDir(dbPath);
+    const physicalScratch = join(realpathSync(tmpdir()), relative(tmpdir(), scratch));
     const profile = terminalSandboxProfile({ worktree, scratch, denyRead: [dataDir] });
     expect(scratch.startsWith(`${dataDir}/`)).toBe(false);
-    expect(profile).toContain(`(allow file-write* (subpath "${scratch}"))`);
+    expect(profile).toContain(`(allow file-write* (subpath "${physicalScratch}"))`);
     expect(profile).toContain(`(deny file-read* (subpath "${dataDir}"))`);
   });
 
@@ -527,7 +532,7 @@ describe("seat terminal", () => {
     expect(terminalPaneCommand("/tmp/terminal.sb")).not.toMatch(/-f\s+[^ ]+\s+exec\s/);
   });
 
-  it.skipIf(process.platform !== "darwin")(
+  it.skipIf(process.platform !== "darwin" || seatbeltBlocked)(
     "starts a sandboxed pane from a profile file",
     async () => {
       const cmux = paneCmux();

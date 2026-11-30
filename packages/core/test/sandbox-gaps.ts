@@ -12,7 +12,7 @@
  * This module imports no server code, so any package's tests can use it.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -48,11 +48,26 @@ export const baseProbes: Record<BaseCapability, () => Promise<boolean>> = {
       rmSync(dir, { recursive: true, force: true });
     }
   },
-  seatbelt: async () =>
-    process.platform === "darwin" &&
-    spawnSync("/usr/bin/sandbox-exec", ["-p", "(version 1)(allow default)", "/usr/bin/true"], {
-      stdio: "ignore",
-    }).status === 0,
+  seatbelt: async () => {
+    if (process.platform !== "darwin") return false;
+    const dir = mkdtempSync(join(tmpdir(), "mc-probe-seatbelt-"));
+    try {
+      const physicalDir = realpathSync(dir);
+      const output = join(dir, "output");
+      const profile = `(version 1)(allow default)(deny process-info*)(deny file-write*)(allow file-write* (subpath "${physicalDir}"))`;
+      return (
+        spawnSync(
+          "/usr/bin/sandbox-exec",
+          ["-p", profile, "/bin/sh", "-c", `echo ok > ${output}`],
+          {
+            stdio: "ignore",
+          },
+        ).status === 0 && existsSync(output)
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
   ps: async () =>
     spawnSync("ps", ["-axww", "-o", "pid=,command="], { stdio: "ignore" }).status === 0,
   // a plain `git commit` runs the clone's hook (a seat's git settings may switch hooks off)

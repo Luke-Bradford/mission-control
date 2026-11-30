@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -6,6 +6,7 @@ import {
   createCmux,
   parseAgents,
   parseCmuxEvent,
+  parseHookSessions,
   parseInbox,
   parsePanes,
   parseStatuses,
@@ -185,6 +186,138 @@ describe("cmux parsers", () => {
         workspaceIds: ["anchor-uuid", "seat-uuid"],
       },
     ]);
+  });
+});
+
+describe("cmux agent sessions", () => {
+  it("rejects a hook-session file from an unknown format version", () => {
+    expect(
+      parseHookSessions(
+        JSON.stringify({
+          version: 2,
+          sessions: [{ sessionId: "current", agentLifecycle: "running", workspaceId: "workspace" }],
+        }),
+      ),
+    ).toBeNull();
+  });
+
+  it("rejects hook-session rows when none are valid cmux agents", () => {
+    expect(
+      parseHookSessions(JSON.stringify({ version: 1, sessions: [{ unknown: "row" }] })),
+    ).toBeNull();
+  });
+
+  it("rejects hook-session rows when any row is not a valid cmux agent", () => {
+    expect(
+      parseHookSessions(
+        JSON.stringify({
+          version: 1,
+          sessions: [
+            { sessionId: "current", agentLifecycle: "running", workspaceId: "workspace" },
+            { unknown: "row" },
+          ],
+        }),
+      ),
+    ).toBeNull();
+  });
+
+  it("reads hook session records without starting cmux sessions", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mc-cmux-hook-sessions-"));
+    try {
+      const hookSessions = join(dir, "claude-hook-sessions.json");
+      writeFileSync(
+        hookSessions,
+        JSON.stringify({
+          version: 1,
+          sessions: {
+            current: {
+              sessionId: "current",
+              agentLifecycle: "running",
+              pid: 42,
+              workspaceId: "operator-workspace",
+              transcriptPath: "/operator/transcript.jsonl",
+              cwd: "/operator",
+            },
+          },
+        }),
+      );
+      const fake = fakeCmux(dir, { sessions: [] }, undefined, { hookSessionsFile: hookSessions });
+
+      await expect(fake.cmux.agents()).resolves.toEqual([
+        {
+          sessionId: "current",
+          lifecycle: "running",
+          pid: 42,
+          workspaceId: "operator-workspace",
+          transcriptPath: "/operator/transcript.jsonl",
+          cwd: "/operator",
+        },
+      ]);
+      expect(fake.log().filter((args) => commandOf(args) === "sessions")).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back to cmux sessions when the hook state is unreadable", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mc-cmux-hook-sessions-fallback-"));
+    try {
+      const fake = fakeCmux(
+        dir,
+        {
+          sessions: [
+            {
+              session_id: "fallback",
+              lifecycle: "idle",
+              pid: 8,
+              workspace_id: "workspace",
+              transcript_path: null,
+            },
+          ],
+        },
+        undefined,
+        { hookSessionsFile: join(dir, "missing.json") },
+      );
+
+      await expect(fake.cmux.agents()).resolves.toMatchObject([
+        { sessionId: "fallback", workspaceId: "workspace" },
+      ]);
+      expect(fake.log().filter((args) => commandOf(args) === "sessions")).toEqual([
+        ["sessions", "--agent", "claude", "--json", "--limit", "1000"],
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back to cmux sessions when the hook state cannot be parsed", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mc-cmux-hook-sessions-invalid-"));
+    try {
+      const hookSessions = join(dir, "claude-hook-sessions.json");
+      writeFileSync(hookSessions, "not JSON");
+      const fake = fakeCmux(
+        dir,
+        {
+          sessions: [
+            {
+              session_id: "fallback",
+              lifecycle: "idle",
+              pid: 8,
+              workspace_id: "workspace",
+              transcript_path: null,
+            },
+          ],
+        },
+        undefined,
+        { hookSessionsFile: hookSessions },
+      );
+
+      await expect(fake.cmux.agents()).resolves.toMatchObject([
+        { sessionId: "fallback", workspaceId: "workspace" },
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

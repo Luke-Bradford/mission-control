@@ -195,6 +195,27 @@ describe("sessions view", () => {
     expect(fake.state().messages ?? []).toEqual([]);
   });
 
+  it("keeps an operator agent when saved sessions fill the bounded read", async () => {
+    const state = threeSessions();
+    state.sessions = [
+      ...Array.from({ length: 20 }, (_, n) => ({
+        session_id: `saved-${n}`,
+        lifecycle: "idle",
+        pid: null,
+        workspace_id: `saved-workspace-${n}`,
+        transcript_path: null,
+      })),
+      ...(state.sessions ?? []),
+    ];
+    const { sessions } = setup(state);
+    const view = await sessions.view();
+    if (!view.ok) throw new Error(view.error);
+    expect(view.sessions.find((row) => row.id === PRICING)).toMatchObject({
+      owner: "operator",
+      state: "working",
+    });
+  });
+
   it("an operator's session shows its spend today and over 7 days once its turn is read", async () => {
     const state = threeSessions();
     const config = {
