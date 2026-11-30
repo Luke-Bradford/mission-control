@@ -192,8 +192,16 @@ that with `apps/server/test/fixtures/fake-cmux.mjs` and fix the fake where they 
 Each seat keeps one cmux workspace, and every run is launched by typing its launcher into that
 workspace's shell.
 
-- **Ending a run** stops its Claude: the hub presses Escape and types `/exit`, then sends SIGTERM
-  and SIGKILL if Claude has not quit after 5 seconds. The workspace stays open with its shell free.
+- **Ending a run** stops its Claude by the pid saved for that run. The hub types Escape and `/exit`
+  only when `cmux sessions` lists that pid as the only live Claude in the workspace, then sends
+  SIGTERM and SIGKILL if it has not quit after 5 seconds. If another Claude is listed there (the
+  next run's, say), or cmux does not list this one, nothing is typed: the pid gets SIGTERM, then
+  SIGKILL. The workspace stays open with its shell free. Every stop is logged as `stopping <run>'s
+  Claude (pid <n>) in <workspace> (<reason>), <typing /exit | by signal only: why>`.
+- **After a launch** the run's own Claude has a minute to show: a `cmux sessions` record with the
+  run's session id, or its transcript written since the start. If neither comes, the hub logs
+  `the run's own Claude did not answer after its start`, tells FLIGHT in Comms and takes the run
+  back once, stopping that Claude by its pid first. A second time is handled as a crash.
 - **Before a launch** the hub stops any Claude still running in the seat's workspace: the run's own
   saved one, and any live one cmux lists there. If one will not stop, or `cmux sessions` cannot
   say what runs there, the start is refused ("a Claude still runs in the seat's workspace and

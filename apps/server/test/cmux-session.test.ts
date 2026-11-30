@@ -33,6 +33,7 @@ import {
   CMUX_ENDED,
   CMUX_ENV_FILE,
   CMUX_LAUNCHER_FILE,
+  CMUX_NOT_ANSWERING,
   CMUX_PID_FILE,
   CMUX_QUIT_EARLY,
   CMUX_START_FAILED,
@@ -1542,6 +1543,36 @@ describe("with no cmux record of the session", () => {
     h.session.detach();
   });
 
+  it("a started Claude that never shows as the run's own is ended to be taken back (#2381)", async () => {
+    const h = await bare({ answerWaitMs: 400 });
+    // a prompt on the screen, but no record of the run's session and no transcript of it: not its Claude
+    patch((s) => {
+      s.screen = PROMPT_SCREEN;
+    });
+    writeFileSync(join(root, "run", CMUX_PID_FILE), `${launched()}\n`);
+    await h.session.ready;
+    await wait(() => h.events.some((e) => e.kind === "exit"));
+    expect(h.events.find((e) => e.kind === "exit")).toMatchObject({
+      reason: CMUX_NOT_ANSWERING,
+      retake: true,
+    });
+    // the workspace and pid stay saved: the restart stops that Claude by its pid first
+    expect(h.saved.at(-1)).not.toBeNull();
+  });
+
+  it("a started Claude that writes the run's transcript has answered", async () => {
+    const h = await bare({ answerWaitMs: 400 });
+    patch((s) => {
+      s.screen = PROMPT_SCREEN;
+    });
+    writeFileSync(join(root, "run", CMUX_PID_FILE), `${launched()}\n`);
+    await h.session.ready;
+    own(h, { type: "system", subtype: "init" });
+    await new Promise((r) => setTimeout(r, 1000));
+    expect(h.events.some((e) => e.kind === "exit")).toBe(false);
+    h.session.detach();
+  });
+
   it("starts on Claude's transcript written since the start", async () => {
     const h = await bare();
     writeFileSync(join(root, "run", CMUX_PID_FILE), `${launched()}\n`);
@@ -1794,15 +1825,67 @@ describe("with no cmux record of the session", () => {
 
   it("stopSeatClaude types /exit, then kills a Claude that will not quit", async () => {
     const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    const c = sleeper();
+    // cmux lists it as the workspace's only Claude: /exit reaches it and no other
     patch((s) => {
       s.workspaces = [{ id: seat, ref: "workspace:1", name: "writer-1", cwd: root }];
+      s.sessions = [
+        {
+          session_id: "a-session",
+          lifecycle: "idle",
+          pid: c.pid as number,
+          workspace_id: seat,
+          transcript_path: join(root, "a.jsonl"),
+        },
+      ];
     });
-    const c = sleeper();
     expect(await stopSeatClaude(fake(), seat, c.pid as number, { graceMs: 100 })).toBe(true);
     expect(gonePid(c.pid as number)).toBe(true);
     expect(state().sent.map((m) => [m.ws, m.text])).toEqual([[seat, "/exit"]]);
     // never the hub itself
     expect(await stopSeatClaude(fake(), seat, process.pid, { graceMs: 100 })).toBe(true);
+  });
+
+  it("ending run A while run B starts in the seat's workspace never stops B's Claude (#2381)", async () => {
+    const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    const a = sleeper();
+    const b = sleeper();
+    try {
+      // B's Claude is the one in the seat's shell now; A's is still going
+      patch((s) => {
+        s.workspaces = [{ id: seat, ref: "workspace:1", name: "flight-1", cwd: root }];
+        s.sessions = [
+          {
+            session_id: "b-session",
+            lifecycle: "idle",
+            pid: b.pid as number,
+            workspace_id: seat,
+            transcript_path: join(root, "b.jsonl"),
+          },
+        ];
+      });
+      const logged: string[] = [];
+      const stopped = await stopSeatClaude(fake(), seat, a.pid as number, {
+        graceMs: 100,
+        runId: "run-a",
+        reason: "its run ended",
+        log: (m) => logged.push(m),
+      });
+      expect(stopped).toBe(true);
+      expect(gonePid(a.pid as number)).toBe(true);
+      // nothing typed: a /exit would reach B's Claude, not A's
+      expect((state().sent ?? []).map((m) => m.text)).not.toContain("/exit");
+      expect(gonePid(b.pid as number)).toBe(false);
+      // the stop says whose Claude, which pid and why
+      expect(
+        logged.some(
+          (m) => m.includes("run-a") && m.includes(`pid ${a.pid}`) && m.includes("its run ended"),
+        ),
+      ).toBe(true);
+    } finally {
+      a.kill("SIGKILL");
+      b.kill("SIGKILL");
+    }
   });
 
   it("ends when Claude's process ends", async () => {

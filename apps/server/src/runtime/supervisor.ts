@@ -280,6 +280,7 @@ import {
   attachCmuxSession,
   CMUX_DIALOG_NOT_WAITING,
   CMUX_DIALOG_REPORT_MS,
+  CMUX_NOT_ANSWERING,
   CMUX_RESTORED_WITHOUT_SETTINGS,
   CMUX_WORKSPACE_PREFIX,
   type CmuxDialog,
@@ -996,18 +997,24 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     deps.cmuxCommand === undefined ? null : createCmux(deps.cmuxCommand, log, deps.cmuxOptions);
   const exitGrace = deps.cmuxExitGraceMs === undefined ? {} : { exitGraceMs: deps.cmuxExitGraceMs };
   /** Stops a Claude left in a seat's own workspace, so no launch is typed into it. */
-  const stopInSeat = (workspace: string, pid: number | null) =>
+  const stopInSeat = (
+    workspace: string,
+    pid: number | null,
+    why: { runId: string | null; reason: string },
+  ) =>
     cmux === null
       ? Promise.resolve(pid === null || !pidAlive(pid))
       : stopSeatClaude(cmux, workspace, pid, {
           ...(deps.cmuxExitGraceMs === undefined ? {} : { graceMs: deps.cmuxExitGraceMs }),
+          ...(why.runId === null ? {} : { runId: why.runId }),
+          reason: why.reason,
           log,
         });
   /**
    * Stops every live Claude cmux lists in a seat's own workspace; true once none runs there. False
    * when cmux cannot list them: the start waits rather than type into a Claude it cannot see.
    */
-  async function seatShellFree(workspace: string): Promise<boolean> {
+  async function seatShellFree(workspace: string, seatId: string, runId: string): Promise<boolean> {
     let pids: number[];
     try {
       pids = ((await cmux?.agents()) ?? [])
@@ -1020,8 +1027,21 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     }
     for (const pid of new Set(pids)) {
       if (pid === process.pid) continue;
-      log(`a Claude (pid ${pid}) still runs in the seat workspace ${workspace}; stopping it`);
-      if (!(await stopInSeat(workspace, pid))) return false;
+      // the run whose Claude it is, where the hub saved its pid
+      const owner =
+        store
+          .runsWithSettingPrefix(seatId, CMUX_WORKSPACE_PREFIX)
+          .find((r) => savedWorkspace(r.id)?.pid === pid)?.id ?? null;
+      log(
+        `${seatId}: a Claude (pid ${pid}, run ${owner ?? "unknown"}) still runs in the seat workspace ${workspace}; stopping it`,
+      );
+      if (
+        !(await stopInSeat(workspace, pid, {
+          runId: owner,
+          reason: `${runId} starts in the seat's workspace`,
+        }))
+      )
+        return false;
     }
     return true;
   }
@@ -1083,7 +1103,12 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     const durable = store.getSetting(cmuxSeatWorkspaceKey(store.run(runId)?.agentId ?? ""));
     if (durable === saved.workspace) {
       // the seat's workspace stays open, its shell free for the next run: the run's Claude goes
-      if (!(await stopInSeat(saved.workspace, saved.pid))) {
+      if (
+        !(await stopInSeat(saved.workspace, saved.pid, {
+          runId,
+          reason: "its run's workspace is closed",
+        }))
+      ) {
         log(`could not stop the Claude of ${runId} in its seat's workspace`);
         return false;
       }
@@ -1578,6 +1603,20 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       `${seatId}: run ${l.run.id}'s CLI exited, ${transferPending ? "as part of its pending account transfer" : e.reason === CMUX_RESTORED_WITHOUT_SETTINGS ? "ended by the hub's cmux restore" : l.ending !== null ? `ended by ${l.endedBy ?? "the hub"}` : stopping ? "as the hub stops" : "on its own"} (${how.join(", ")})`,
     );
     if (transferPending) return;
+    if (e.reason === CMUX_NOT_ANSWERING) {
+      // a Claude the hub cannot tell is the run's own sits in the seat's shell: FLIGHT hears of it
+      const flight = flightSeat(config)?.seat;
+      if (flight !== undefined)
+        store.addComms({
+          at: now(),
+          from: COMMS_MC,
+          senderKind: "hub",
+          to: flight.id,
+          ticket: l.run.ticket,
+          ref: l.run.ticket,
+          text: `${seatId}: run ${l.run.id}'s own Claude did not answer within a minute of its start in the seat's workspace. The hub stops that Claude by its pid and takes the run back; a second time counts as a crash.`,
+        });
+    }
     clearDialog(l);
     if (live.get(seatId) === l) live.delete(seatId);
     writeSeatSidebarStatus(seatId, "Idle");
@@ -2358,7 +2397,10 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         if (!(await closeSeatWorkspaces(info.seat.id, run.id)))
           throw new SupervisorError(409, "could not close the seat's earlier cmux workspace");
         // the launch is typed into the seat's shell: never into a Claude still running there
-        if (durableWorkspace !== null && !(await seatShellFree(durableWorkspace)))
+        if (
+          durableWorkspace !== null &&
+          !(await seatShellFree(durableWorkspace, info.seat.id, run.id))
+        )
           throw new SupervisorError(409, SEAT_WORKSPACE_BUSY);
         store.deleteSetting(cmuxKeeperKey(run.id));
       } else {
@@ -2855,6 +2897,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
             dir: crewKeeperDir(deps.dbPath, run.id),
             transcriptPath: run.transcriptPath,
             cliSessionId,
+            runId: run.id,
             messageDir: join(tmp, "mc-messages"),
             source: resume ? savedSource(run.id) : null,
             ...(store.getSetting(cmuxSeatWorkspaceKey(info.seat.id)) === null
@@ -3984,6 +4027,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       dir: crewKeeperDir(deps.dbPath, runId),
       transcriptPath: run.transcriptPath,
       cliSessionId: row.cliSessionId,
+      runId,
       messageDir,
       claudeConfigDir: claudeConfigDir(process.env),
       save: (state) => keepWorkspace(runId, state),
