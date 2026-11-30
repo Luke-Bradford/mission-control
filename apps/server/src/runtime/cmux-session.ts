@@ -99,9 +99,9 @@ export const CMUX_EXIT_GRACE_MS = 5000;
  * grace is up, the pid itself gets SIGTERM, then SIGKILL. True once it is gone, so the shell has its
  * prompt back. The hub's own pid is never signalled. Every stop is logged with its run, pid and reason.
  * With `sessionId`, a pid cmux lists under another session is a reused one: the run's Claude is gone
- * and another's has its number, so nothing is typed or signalled and it answers true. With
- * `sessionId` or `pidStart`, a pid not listed under that session must still have that start time;
- * when neither can be checked (cmux will not list, ps will not say) it stops nothing and answers false.
+ * and another's has its number, so nothing is typed or signalled and it answers true. A pid not
+ * listed under `sessionId` must have the start time `pidStart`; when neither proves it the run's
+ * (none given, cmux will not list, ps will not say) it stops nothing and answers false.
  */
 export async function stopSeatClaude(
   cmux: Cmux,
@@ -138,31 +138,33 @@ export async function stopSeatClaude(
     return true;
   }
   // a run's Claude is proved its own by cmux's record of its session, or else by its start time;
-  // with neither (cmux down, ps unread) nothing is typed or signalled: the close or start retries
-  if (opts.sessionId !== undefined || opts.pidStart !== undefined) {
-    const listed =
-      opts.sessionId !== undefined &&
-      agents?.some((a) => a.pid === pid && a.sessionId === opts.sessionId) === true;
-    if (!listed) {
-      const why = opts.reason ?? "no reason given";
-      if (opts.pidStart === undefined) {
-        log(
-          `not stopping ${whose} (${why}): cmux ${agents === null ? `would not list its agents (${unlisted})` : "does not list it"} and no start time is saved, so the pid may be another's`,
-        );
-        return false;
-      }
-      const started = processInfo(pid)?.startedAt;
-      if (started === undefined) {
-        if (!pidAlive(pid)) return true;
-        log(`not stopping ${whose} (${why}): ps would not say when pid ${pid} started`);
-        return false;
-      }
-      if (started !== opts.pidStart) {
-        log(
-          `not stopping ${whose} (${why}): pid ${pid} is a process started at ${new Date(started).toISOString()}, not the run's; its Claude is gone`,
-        );
-        return true;
-      }
+  // with neither (none saved, cmux down, ps unread) nothing is typed or signalled: the close or start retries
+  const listed =
+    opts.sessionId !== undefined &&
+    agents?.some((a) => a.pid === pid && a.sessionId === opts.sessionId) === true;
+  if (!listed) {
+    const why = opts.reason ?? "no reason given";
+    if (opts.pidStart === undefined) {
+      const cmuxSays =
+        opts.sessionId === undefined
+          ? "no session is saved"
+          : `cmux ${agents === null ? `would not list its agents (${unlisted})` : "does not list it"}`;
+      log(
+        `not stopping ${whose} (${why}): ${cmuxSays} and no start time is saved, so the pid may be another's`,
+      );
+      return false;
+    }
+    const started = processInfo(pid)?.startedAt;
+    if (started === undefined) {
+      if (!pidAlive(pid)) return true;
+      log(`not stopping ${whose} (${why}): ps would not say when pid ${pid} started`);
+      return false;
+    }
+    if (started !== opts.pidStart) {
+      log(
+        `not stopping ${whose} (${why}): pid ${pid} is a process started at ${new Date(started).toISOString()}, not the run's; its Claude is gone`,
+      );
+      return true;
     }
   }
   const waitGone = async (ms: number) => {
@@ -645,9 +647,11 @@ function createCmuxDriver(
   let closing = false;
   let workspace = mode.kind === "attach" ? mode.workspace : "";
   let pid: number | null = mode.kind === "attach" ? mode.pid : null;
-  /** When the run's Claude process started (ps, whole seconds): a pid the system reuses has another. */
-  let pidStart: number | null =
-    mode.kind !== "attach" ? null : (mode.pidStart ?? processInfo(mode.pid)?.startedAt ?? null);
+  /**
+   * When the run's Claude process started (ps, whole seconds): a pid the system reuses has another.
+   * An attach takes only the one the run saved: read now, it could be a reused pid's.
+   */
+  let pidStart: number | null = mode.kind === "attach" ? (mode.pidStart ?? null) : null;
   let sessionId = i.cliSessionId;
   let lifecycle: CmuxAgent["lifecycle"] | null = null;
   /** The transcript being read, how far, and how many of its lines the hub has taken in all. */
@@ -1298,7 +1302,7 @@ function createCmuxDriver(
     // No record yet, and maybe none to come: Claude at its prompt, or writing its transcript, is up.
     if (menu === null && (CLAUDE_PROMPT.test(screen) || transcriptStarted())) {
       pid = launched;
-      pidStart = processInfo(launched)?.startedAt ?? null;
+      pidStart = launchedClaude()?.startedAt ?? null;
       readyYet = true;
       answerFrom = Date.now();
       log(`${i.name}: Claude is up (pid ${launched}); cmux has no record of it yet`);
@@ -1357,8 +1361,16 @@ function createCmuxDriver(
    * `reason`. True once none runs.
    */
   async function stopLaunched(reason: string): Promise<boolean> {
-    const p = launcherPid();
-    if (p === null || p === process.pid || !pidAlive(p)) return true;
+    const launched = launchedClaude();
+    if (launched === null) return true;
+    const p = launched.pid;
+    if (p === process.pid || !pidAlive(p)) return true;
+    if (launched.startedAt === null) {
+      log(
+        `${i.name}: not stopping ${i.runId ?? "no known run"}'s Claude (pid ${p}) in ${workspace || "no workspace yet"} (${reason}): ps does not show it started before the launcher wrote its pid, so it may be another's`,
+      );
+      return false;
+    }
     for (const signal of ["SIGTERM", "SIGKILL"] as const) {
       log(
         `${i.name}: stopping ${i.runId ?? "no known run"}'s Claude (pid ${p}) in ${workspace || "no workspace yet"} (${reason}), sending ${signal}`,
@@ -1373,6 +1385,24 @@ function createCmuxDriver(
       }
     }
     return !pidAlive(p);
+  }
+
+  /**
+   * The launcher's pid and when its process started, proved this start's: the launcher writes its pid
+   * and then execs Claude, so Claude started before the file was written and a reused pid after it.
+   * `startedAt` is null when ps cannot say or the process is not the launcher's. Null with no pid file.
+   */
+  function launchedClaude(): { pid: number; startedAt: number | null } | null {
+    const p = launcherPid();
+    if (p === null) return null;
+    let written: number;
+    try {
+      written = statSync(join(i.dir, CMUX_PID_FILE)).mtimeMs;
+    } catch {
+      return null;
+    }
+    const started = processInfo(p)?.startedAt;
+    return { pid: p, startedAt: started !== undefined && started <= written ? started : null };
   }
 
   /** The pid the launcher wrote (Claude's, after its exec); null before it has run. */
@@ -1464,13 +1494,15 @@ function createCmuxDriver(
         // closed before Claude was up: its launcher may be mid-start, so it is stopped, then its files go.
         // In the seat's own workspace Claude is always stopped: the workspace stays for the next run.
         if (i.seatWorkspace !== undefined) {
-          // the pid the hub knows (an attach's), else the launcher's: a resume removed its pid file
-          const stopped = await stopSeatClaude(i.cmux, workspace, pid ?? launcherPid(), {
+          // the pid the hub knows (an attach's), else the launcher's: a resume removed its pid file.
+          // Either is stopped only when its session or its start time proves it the run's.
+          const launched = pid === null ? launchedClaude() : null;
+          const start = pid === null ? (launched?.startedAt ?? null) : pidStart;
+          const stopped = await stopSeatClaude(i.cmux, workspace, pid ?? launched?.pid ?? null, {
             ...(i.exitGraceMs === undefined ? {} : { graceMs: i.exitGraceMs }),
             ...(i.runId === undefined ? {} : { runId: i.runId }),
-            // the run's own Claude is checked by its session and start; the launcher's pid is this start's
-            ...(pid === null ? {} : { sessionId }),
-            ...(pid !== null && pidStart !== null ? { pidStart } : {}),
+            sessionId,
+            ...(start === null ? {} : { pidStart: start }),
             reason: "its session closed",
             log: (m) => log(`${i.name}: ${m}`),
           });

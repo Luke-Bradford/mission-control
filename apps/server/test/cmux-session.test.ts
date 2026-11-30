@@ -1868,6 +1868,37 @@ describe("with no cmux record of the session", () => {
     expect(existsSync(join(root, "run", CMUX_ENV_FILE))).toBe(false);
   });
 
+  for (const inSeat of [false, true]) {
+    it(`a close${inSeat ? " in the seat's own workspace" : ""} never signals a launcher pid now reused by a process started after it was written (#2381)`, async () => {
+      const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+      let h: Harness;
+      if (inSeat) {
+        patch((s) => {
+          s.autoClaude = false;
+          s.workspaces = [{ id: seat, ref: "workspace:1", name: "flight-1", cwd: root }];
+        });
+        h = start({ claudeConfigDir: join(root, "config"), seatWorkspace: seat });
+        await wait(() => (state().sent ?? []).length > 0);
+      } else {
+        h = await bare();
+      }
+      const b = sleeper();
+      try {
+        await wait(() => processInfo(b.pid as number) !== null);
+        // the launcher wrote this pid an hour ago; the process on it now started since: another's
+        const file = join(root, "run", CMUX_PID_FILE);
+        writeFileSync(file, `${b.pid}\n`);
+        const old = Date.now() / 1000 - 3600;
+        utimesSync(file, old, old);
+        await h.session.close();
+        expect(gonePid(b.pid as number)).toBe(false);
+        expect((state().sent ?? []).map((m: { text: string }) => m.text)).not.toContain("/exit");
+      } finally {
+        b.kill("SIGKILL");
+      }
+    });
+  }
+
   it("in the seat's own workspace, a close stops Claude and leaves the workspace open", async () => {
     const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
     patch((s) => {
@@ -1906,7 +1937,9 @@ describe("with no cmux record of the session", () => {
         },
       ];
     });
-    expect(await stopSeatClaude(fake(), seat, c.pid as number, { graceMs: 100 })).toBe(true);
+    expect(
+      await stopSeatClaude(fake(), seat, c.pid as number, { graceMs: 100, sessionId: "a-session" }),
+    ).toBe(true);
     expect(gonePid(c.pid as number)).toBe(true);
     expect(state().sent.map((m) => [m.ws, m.text])).toEqual([[seat, "/exit"]]);
     // never the hub itself
@@ -1932,9 +1965,13 @@ describe("with no cmux record of the session", () => {
         ];
       });
       const logged: string[] = [];
+      // A's Claude is its own by the start time A saved: cmux lists it nowhere
+      await wait(() => processInfo(a.pid as number) !== null);
       const stopped = await stopSeatClaude(fake(), seat, a.pid as number, {
         graceMs: 100,
         runId: "run-a",
+        sessionId: "a-session",
+        pidStart: processInfo(a.pid as number)?.startedAt as number,
         reason: "its run ended",
         log: (m) => logged.push(m),
       });
@@ -2015,28 +2052,32 @@ describe("with no cmux record of the session", () => {
         s.sessionsFailUntil = Date.now() + 60_000;
       });
       const logged: string[] = [];
-      const stop = (extra: { pidStart?: number }) =>
+      const stop = (extra: { pidStart?: number; sessionId?: string }) =>
         stopSeatClaude(fake(), seat, b.pid as number, {
           graceMs: 100,
           runId: "run-a",
-          sessionId: "a-session",
           reason: "its run ended",
           log: (m) => logged.push(m),
           ...extra,
         });
-      // nothing proves the pid A's: it stops nothing and says so, so the close or start retries
+      // a record with neither session nor start time (saved before either was kept) stops nothing
       expect(await stop({})).toBe(false);
+      expect(gonePid(b.pid as number)).toBe(false);
+      expect(logged.some((m) => m.includes("no session is saved"))).toBe(true);
+      // cmux's agents() throws, so A's session cannot be matched: it stops nothing and says so,
+      // so the close or start retries
+      expect(await stop({ sessionId: "a-session" })).toBe(false);
       expect(gonePid(b.pid as number)).toBe(false);
       expect(
         logged.some((m) => m.includes("not stopping run-a") && m.includes("would not list")),
       ).toBe(true);
       // A's Claude started at another time: the pid is reused, A's is gone, B's stays
-      expect(await stop({ pidStart: 0 })).toBe(true);
+      expect(await stop({ sessionId: "a-session", pidStart: 0 })).toBe(true);
       expect(gonePid(b.pid as number)).toBe(false);
       expect((state().sent ?? []).map((m) => m.text)).not.toContain("/exit");
       // the start time A saved is this process's: it is A's, and it is stopped by signal
       const started = processInfo(b.pid as number)?.startedAt as number;
-      expect(await stop({ pidStart: started })).toBe(true);
+      expect(await stop({ sessionId: "a-session", pidStart: started })).toBe(true);
       expect(gonePid(b.pid as number)).toBe(true);
     } finally {
       b.kill("SIGKILL");

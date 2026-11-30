@@ -1124,11 +1124,13 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     if (saved === null) return true;
     const durable = store.getSetting(cmuxSeatWorkspaceKey(store.run(runId)?.agentId ?? ""));
     if (durable === saved.workspace) {
-      // the seat's workspace stays open, its shell free for the next run: the run's Claude goes
+      // the seat's workspace stays open, its shell free for the next run: the run's Claude goes.
+      // A record saved before the session was kept with the pid falls back on the run's session.
+      const sessionId = saved.sessionId ?? store.run(runId)?.sessionId ?? undefined;
       if (
         !(await stopInSeat(saved.workspace, saved.pid, {
           runId,
-          ...(saved.sessionId === undefined ? {} : { sessionId: saved.sessionId }),
+          ...(sessionId === undefined ? {} : { sessionId }),
           ...(saved.pidStart === undefined ? {} : { pidStart: saved.pidStart }),
           reason: "its run's workspace is closed",
         }))
