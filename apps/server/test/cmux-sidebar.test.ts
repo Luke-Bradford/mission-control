@@ -298,7 +298,9 @@ describe("cmux sidebar", () => {
       clearPr: vi.fn(async () => {}),
       notify: vi.fn(async () => {}),
     };
-    const sessions = { view: async () => ({ ok: true as const, at: 0, sessions: [row({ pr: null })], repos: [] }) };
+    const sessions = {
+      view: async () => ({ ok: true as const, at: 0, sessions: [row({ pr: null })], repos: [] }),
+    };
     await createSessionSidebar({ sessions, cmux, store: { getSetting: () => null } }).tick();
     expect(cmux.clearStatus).toHaveBeenCalledWith("workspace", "mc-ci");
   });
