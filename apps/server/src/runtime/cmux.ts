@@ -24,8 +24,8 @@ const START_RETRY_MS = 500;
 const CALL_TIMEOUT_MS = 20_000;
 /** A cmux client with no hub-wide sessions reading of its own shares one call for this long. */
 const AGENTS_CACHE_MS = 1000;
-/** A standalone cmux client has no hub workspaces, so retain only a small current set. */
-const FALLBACK_SESSIONS_LIMIT = 20;
+/** Current sessions the hub uses; cmux's older saved records are outside this bounded read. */
+export const CMUX_SESSIONS_LIMIT = 20;
 /**
  * The hub's `cmux sessions` calls start at least this far apart, so never more than 12 a minute.
  * A session change, or a failed call, is read again once the reading is this old.
@@ -521,8 +521,6 @@ export function createCmuxSessionsCache(
 export interface CmuxOptions {
   /** The hub's one `cmux sessions` reading, shared with its other cmux clients (#2375). */
   sessions?: CmuxSessionsCache;
-  /** The hub-owned workspaces whose Claude state it needs, never cmux's global saved history. */
-  agentWorkspaces?: () => readonly string[];
   /** The command that asks macOS to start cmux (tests give a stand-in). */
   open?: readonly string[];
   /** How long `ensure` waits after it has asked (default 10 s). */
@@ -804,28 +802,16 @@ export function createCmux(
     },
     agents() {
       return sessions.read(async () => {
-        const workspaces = [...new Set(options.agentWorkspaces?.() ?? [])];
-        const read = async (workspace?: string) => {
-          const r = await cmux([
-            "sessions",
-            "--agent",
-            "claude",
-            "--json",
-            ...(workspace === undefined
-              ? ["--limit", String(FALLBACK_SESSIONS_LIMIT)]
-              : ["--workspace", workspace, "--limit", "1"]),
-          ]);
-          if (r.code !== 0) throw failed("sessions", r);
-          return parseAgents(r.stdout);
-        };
-        // cmux takes one --workspace. Read them in turn: the cache makes this one hub operation,
-        // and no two expensive sessions processes overlap.
-        if (workspaces.length > 0) {
-          const agents: CmuxAgent[] = [];
-          for (const workspace of workspaces) agents.push(...(await read(workspace)));
-          return agents;
-        }
-        return read();
+        const r = await cmux([
+          "sessions",
+          "--agent",
+          "claude",
+          "--json",
+          "--limit",
+          String(CMUX_SESSIONS_LIMIT),
+        ]);
+        if (r.code !== 0) throw failed("sessions", r);
+        return parseAgents(r.stdout);
       });
     },
     async send(ws, text) {
