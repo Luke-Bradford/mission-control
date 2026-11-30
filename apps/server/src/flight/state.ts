@@ -122,7 +122,13 @@ import {
   storedMachineCapacity,
 } from "../telemetry/machine-capacity.ts";
 import { paceStartCheck, paceView } from "../telemetry/pace.ts";
-import { FLIGHT_UPDATE_WAKE_MS, HUB_UPDATE_HELD_KEY } from "../update.ts";
+import {
+  FLIGHT_UPDATE_WAKE_MS,
+  HUB_UPDATE_HELD_KEY,
+  HUB_UPDATE_WOKEN,
+  heldStarts,
+  startsHeldText,
+} from "../update.ts";
 import { trustedAuthor } from "./collaborators.ts";
 import { controllerDecisions } from "./controller-decisions.ts";
 import {
@@ -140,6 +146,8 @@ import { flightSignals } from "./signals.ts";
 import { cut, seatFree } from "./tools.ts";
 
 interface TeamsDigestState {
+  /** A held Update FLIGHT is owed one wake for: its note's `at` and the starts its hold refused. */
+  heldUpdate?: { at: number; starts: number };
   teamsDigest?: {
     title: string;
     matches: {
@@ -1530,6 +1538,7 @@ export function flightState(i: {
     memory: store.flightMemoryTitles(session.repoId),
     retrospective: pendingRetrospective(store, session.repoId, now, tz),
     ...auditOf(store, session.repoId),
+    ...heldUpdateOf(store, now),
     ...(planned.length > 0 ? { planned } : {}),
     wake: withCovered(
       wakeInputs({
@@ -1748,6 +1757,19 @@ export function flightWake(
   };
 }
 
+/** The `heldUpdate` key of FLIGHT's state: set once the held Update has waited its 5 minutes, until FLIGHT is woken for it. */
+const heldUpdateOf = (store: Store, now: number): Pick<TeamsDigestState, "heldUpdate"> => {
+  const note = store.notes().find((n) => n.key === HUB_UPDATE_HELD_KEY);
+  if (note === undefined || now - note.at < FLIGHT_UPDATE_WAKE_MS) return {};
+  if (store.getSetting(HUB_UPDATE_WOKEN) === String(note.at)) return {};
+  return { heldUpdate: { at: note.at, starts: heldStarts(store).length } };
+};
+
+/** FLIGHT has been woken for the held Update: kept in the store, so a hub restart does not wake it again. */
+export function markUpdateShown(store: Store, s: Pick<TeamsDigestState, "heldUpdate">): void {
+  if (s.heldUpdate !== undefined) store.setSetting(HUB_UPDATE_WOKEN, String(s.heldUpdate.at));
+}
+
 /** The `audit` key of FLIGHT's state: set only while a report is untold. */
 const auditOf = (store: Store, repoId: string): { audit?: FlightState["audit"] } => {
   const audit = pendingAudit(store, repoId);
@@ -1783,11 +1805,8 @@ export function wakeFacts(s: FlightState & TeamsDigestState): string {
     .map(idleKey);
   const idleAgain = s.wake?.idle?.again ?? null;
   // A held Update is normally shown with the rest of the attention list. After five minutes it
-  // becomes its own wake fact, so FLIGHT is called back even when the original item was seen.
-  const update = s.items
-    .filter((item) => item.key === `${NOTE_KEY}${HUB_UPDATE_HELD_KEY}`)
-    .filter((item) => item.ageMin * 60_000 >= FLIGHT_UPDATE_WAKE_MS)
-    .map(() => "0 starts held");
+  // becomes its own wake fact, once, so FLIGHT is called back even when the original item was seen.
+  const update = s.heldUpdate === undefined ? [] : [startsHeldText(s.heldUpdate.starts)];
   // one fact per head, CI verdict and review result of a PR nobody owns
   const unheld = s.prs
     .filter((p) => p.unheld !== undefined)

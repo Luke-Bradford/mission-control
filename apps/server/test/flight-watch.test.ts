@@ -118,7 +118,12 @@ import { recordNoReport } from "../src/runtime/no-report.ts";
 import type { SeatFacts, SendResult, SupervisorEvent } from "../src/runtime/supervisor.ts";
 import { weeklyProjection } from "../src/spend/projection.ts";
 import { Store } from "../src/store.ts";
-import { FLIGHT_UPDATE_WAKE_MS, HUB_UPDATE_HELD_KEY } from "../src/update.ts";
+import {
+  createHeldUpdateNote,
+  FLIGHT_UPDATE_WAKE_MS,
+  HUB_UPDATE_HELD_KEY,
+  recordHeldStart,
+} from "../src/update.ts";
 
 const T0 = Date.parse("2026-10-22T12:00:00Z");
 const MIN = 60_000;
@@ -5302,6 +5307,64 @@ describe("a held Update nobody has run", () => {
     await advanceTo(heldAt + FLIGHT_BATCH_MS + FLIGHT_UPDATE_WAKE_MS);
     expect(store.notes().some((n) => n.key === HUB_UPDATE_HELD_KEY)).toBe(true);
     expect(updateWakes()).toHaveLength(1);
+  });
+
+  const advanceTo = async (at: number) => {
+    while (nowMs < at) {
+      nowMs += 10_000;
+      await vi.advanceTimersByTimeAsync(10_000);
+    }
+  };
+  const holdUpdate = () =>
+    store.raiseNote({
+      key: HUB_UPDATE_HELD_KEY,
+      kind: "blocked",
+      runId: null,
+      seatId: null,
+      repoId: null,
+      text: "A new version of Mission Control is waiting.",
+      at: nowMs,
+    });
+  const updateWakes = () => sendCalls.filter((c) => c.text.includes("Update waiting"));
+
+  it("says how many starts the Update hold refused", async () => {
+    liveCrew();
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const heldAt = nowMs;
+    holdUpdate();
+    recordHeldStart(store, "mc#5");
+    recordHeldStart(store, "mc#6");
+    recordHeldStart(store, "mc#5");
+    await advanceTo(heldAt + FLIGHT_UPDATE_WAKE_MS + 20_000);
+    expect(updateWakes().map((c) => c.text.match(/Update waiting, \d+ starts? held/)?.[0])).toEqual(
+      ["Update waiting, 2 starts held"],
+    );
+  });
+
+  it("does not wake FLIGHT again for the same Update after a hub restart", async () => {
+    liveCrew();
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const heldAt = nowMs;
+    holdUpdate();
+    await advanceTo(heldAt + FLIGHT_UPDATE_WAKE_MS + 20_000);
+    expect(updateWakes()).toHaveLength(1);
+    // the hub restarts: a fresh watch has no memory of the last wake's facts
+    watch.stop();
+    makeWatch();
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    listener?.({ kind: "idle", seatId: "flight-1", runId: "r-flight", resumed: false });
+    await advanceTo(heldAt + FLIGHT_BATCH_MS + FLIGHT_UPDATE_WAKE_MS);
+    expect(store.notes().some((n) => n.key === HUB_UPDATE_HELD_KEY)).toBe(true);
+    expect(updateWakes()).toHaveLength(1);
+    // the Update runs and a new one is held later: that one wakes FLIGHT again
+    createHeldUpdateNote(store, bus)(null);
+    const nextAt = nowMs;
+    holdUpdate();
+    await advanceTo(nextAt + FLIGHT_BATCH_MS + FLIGHT_UPDATE_WAKE_MS);
+    expect(updateWakes()).toHaveLength(2);
   });
 });
 

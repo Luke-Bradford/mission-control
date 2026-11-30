@@ -83,6 +83,7 @@ import {
   createAutoUpdate,
   createHeldUpdateNote,
   HUB_UPDATE_HELD_KEY,
+  heldStarts,
   UPDATE_HOLD_OWNER,
   UPDATE_HOLD_TEXT,
   VERSION_CHECK_MS,
@@ -519,6 +520,23 @@ describe("scheduler", () => {
       await vi.waitFor(() => expect(started).toEqual([5]));
       await s.stop();
       expect(passes).toBe(3);
+    });
+
+    it("counts each start the Update hold refused until the Update runs", async () => {
+      store.replaceBoard("shop-app", [card(5), card(6)]);
+      const s = schedulerWith();
+      hold.hold(UPDATE_HOLD_TEXT, UPDATE_HOLD_OWNER);
+      await s.tick("engine");
+      await s.tick("engine");
+      store.replaceQueues([{ seatId: SEAT, items: [{ repoId: "shop-app", issue: 6 }] }]);
+      await s.tick("engine");
+      expect(started).toEqual([]);
+      // two tickets refused, the first one twice: each ticket counts once
+      expect(heldStarts(store)).toEqual(["shop-app#5", "shop-app#6"]);
+      // the Update has run: its count goes with its note
+      createHeldUpdateNote(store, bus)(null);
+      expect(heldStarts(store)).toEqual([]);
+      await s.stop();
     });
 
     it("records an engine pass the release starts that fails", async () => {
