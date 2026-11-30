@@ -149,11 +149,12 @@ const list =
       number: number;
       createdAt: string;
       isDraft?: boolean;
+      isCrossRepository?: boolean;
     }[]
   ) =>
   () => ({
     code: 0,
-    stdout: JSON.stringify(prs.map((pr) => ({ isDraft: true, ...pr }))),
+    stdout: JSON.stringify(prs.map((pr) => ({ isDraft: true, isCrossRepository: false, ...pr }))),
   });
 const TICKET = { issue: 7, title: "Fix the thing" };
 
@@ -369,6 +370,23 @@ describe("openPr", () => {
     expect(tools.openDraftPr).not.toHaveBeenCalled();
   });
 
+  it("opens the run's PR instead of adopting a fork PR with the same branch name", async () => {
+    ghAnswers = [
+      list({
+        number: 29,
+        createdAt: "2026-10-20T10:00:00Z",
+        isCrossRepository: true,
+      }),
+    ];
+    tools.openDraftPr.mockResolvedValueOnce({ text: OPENED });
+    expect(await createPublisher(deps()).openPr(run(), TICKET, "n")).toEqual({
+      ok: true,
+      prNumber: 31,
+    });
+    expect(tools.openDraftPr).toHaveBeenCalledOnce();
+    expect(ghCalls).toHaveLength(1);
+  });
+
   it("adopts a recorded PR from an ended earlier run of the same seat and ticket", async () => {
     store.upsertRun(
       run({
@@ -492,7 +510,7 @@ describe("openPr: the branch has moved on, and a PR that cannot be named", () =>
       "--repo=o/mc",
       `--head=${BRANCH}`,
       "--state=open",
-      "--json=number,createdAt,isDraft",
+      "--json=number,createdAt,isDraft,isCrossRepository",
     ]);
   });
 

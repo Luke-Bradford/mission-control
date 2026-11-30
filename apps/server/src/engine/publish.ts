@@ -1022,7 +1022,7 @@ export function createPublisher(deps: McToolsDeps): Publisher {
         `--repo=${repo}`,
         `--head=${branch}`,
         "--state=open",
-        "--json=number,createdAt,isDraft",
+        "--json=number,createdAt,isDraft,isCrossRepository",
       ],
       { cwd: cwd() },
     );
@@ -1044,7 +1044,8 @@ export function createPublisher(deps: McToolsDeps): Publisher {
       const at = Date.parse(String((p as { createdAt?: unknown } | null)?.createdAt));
       if (typeof n === "number" && Number.isSafeInteger(n) && !Number.isNaN(at)) {
         const isDraft = (p as { isDraft?: unknown }).isDraft;
-        if (typeof isDraft !== "boolean") continue;
+        const isCrossRepository = (p as { isCrossRepository?: unknown }).isCrossRepository;
+        if (typeof isDraft !== "boolean" || isCrossRepository !== false) continue;
         out.push({ number: n, createdAt: at, isDraft });
       }
     }
