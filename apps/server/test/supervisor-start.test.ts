@@ -1236,6 +1236,8 @@ describe("startRun", () => {
       "MYPY_CACHE_DIR",
       "COVERAGE_FILE",
       "PYTEST_ADDOPTS",
+      "VITEST_MAX_WORKERS",
+      "PYTEST_XDIST_AUTO_NUM_WORKERS",
     ]);
     expect(env.DISABLE_AUTOUPDATER).toBe("1");
     expect(env.BASH_MAX_TIMEOUT_MS).toBe(String(CHECK_BASH_TIMEOUT_MS));
@@ -1244,6 +1246,8 @@ describe("startRun", () => {
       (k) => !allowed.has(k) && k !== "__CF_USER_TEXT_ENCODING",
     );
     expect(extra).toEqual([]);
+    expect(env.VITEST_MAX_WORKERS).toBe("3");
+    expect(env.PYTEST_XDIST_AUTO_NUM_WORKERS).toBe("3");
     // the mc commit tool sets each commit's author; the seat itself commits nothing
     expect(env.GIT_AUTHOR_NAME).toBeUndefined();
     expect(env.GIT_COMMITTER_NAME).toBeUndefined();
