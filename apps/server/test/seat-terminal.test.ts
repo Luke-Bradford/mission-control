@@ -640,7 +640,13 @@ describe("seat terminal", () => {
     let saved: string | null = null;
     const state = { get: () => saved, set: (value: string) => (saved = value) };
     const beforeRestart = terminal(cmux, { state });
-    await beforeRestart.run({ seatId: SEAT, runId: RUN, worktree, command: "true", timeoutMs: 5_000 });
+    await beforeRestart.run({
+      seatId: SEAT,
+      runId: RUN,
+      worktree,
+      command: "true",
+      timeoutMs: 5_000,
+    });
     cmux.closePane.mockRejectedValueOnce(new Error("cmux is unavailable"));
 
     const afterRestart = terminal(cmux, { state });
