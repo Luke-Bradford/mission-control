@@ -169,6 +169,7 @@ import {
   type CrewSeatConfig,
   type CrewSessionConfig,
   crewOwnFolders,
+  DEFAULT_TEST_WORKERS,
   defaultSeatCommands,
   fullSuiteProblem,
   gitCommonDir,
@@ -2068,6 +2069,9 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     env.TEMP = tmp;
     env.CLAUDE_CODE_TMPDIR = tmp;
     env[PNPM_STORE_ENV] = sharedPnpmStoreDir(crew?.worktrees ?? "");
+    const testWorkers = String(crew?.testWorkers ?? DEFAULT_TEST_WORKERS);
+    env.VITEST_MAX_WORKERS = testWorkers;
+    env.PYTEST_XDIST_AUTO_NUM_WORKERS = testWorkers;
     Object.assign(env, crewPythonEnv(tmp, seatId));
     // FLIGHT's full profile pushes as the operator does: their git config and credential helper
     // apply (the seats' GIT_CONFIG_GLOBAL=/dev/null would leave `git push` with no credentials).

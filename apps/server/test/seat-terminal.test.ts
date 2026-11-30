@@ -82,19 +82,26 @@ describe("seat terminal", () => {
   it.skipIf(!existsSync("/bin/zsh"))(
     "starts the final login shell without provider or hub tokens",
     () => {
-      const output = execFileSync("/bin/zsh", ["-fc", terminalPaneShell(undefined, "env")], {
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          GH_TOKEN: "github",
-          GITHUB_TOKEN: "github",
-          ANTHROPIC_API_KEY: "anthropic",
-          MC_OPERATOR_TOKEN: "operator",
-          MC_CONTROLLER_TOKEN: "controller",
+      const { VITEST_MAX_WORKERS: _testWorkers, ...parentEnv } = process.env;
+      const output = execFileSync(
+        "/bin/zsh",
+        ["-fc", terminalPaneShell(undefined, "env", 3, "/hub-node/bin")],
+        {
+          encoding: "utf8",
+          env: {
+            ...parentEnv,
+            GH_TOKEN: "github",
+            GITHUB_TOKEN: "github",
+            ANTHROPIC_API_KEY: "anthropic",
+            MC_OPERATOR_TOKEN: "operator",
+            MC_CONTROLLER_TOKEN: "controller",
+          },
         },
-      });
+      );
       expect(output).not.toMatch(/^(?:GH_TOKEN|GITHUB_TOKEN|ANTHROPIC_API_KEY|MC_[A-Z0-9_]+)=/m);
-      expect(output).toMatch(/^PATH=.+/m);
+      expect(output).toMatch(/^PATH=\/hub-node\/bin:.+/m);
+      expect(output).toMatch(/^VITEST_MAX_WORKERS=3$/m);
+      expect(output).toMatch(/^PYTEST_XDIST_AUTO_NUM_WORKERS=3$/m);
     },
   );
 

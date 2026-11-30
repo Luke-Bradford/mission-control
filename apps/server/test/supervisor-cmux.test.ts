@@ -136,6 +136,8 @@ describe("a Claude run in cmux", () => {
     expect(realpathSync(launchedIn(launches()[0]?.text as string))).toBe(realpathSync(worktree));
     // the hub's own settings and MCP config, interactive, claude's own session id
     const launcher = readFileSync(join(crewKeeperDir(dbPath, runId), "launch.zsh"), "utf8");
+    expect(launcher).toContain("export VITEST_MAX_WORKERS='3'");
+    expect(launcher).toContain("export PYTEST_XDIST_AUTO_NUM_WORKERS='3'");
     for (const flag of [
       "'--settings'",
       "'--mcp-config'",
