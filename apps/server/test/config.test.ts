@@ -562,6 +562,7 @@ describe("crew", () => {
     denyRead?: string[];
     allowRead?: string[];
     budget?: string;
+    testWorkers?: string;
     maxOpen?: string;
     lane?: string;
     laneDefault?: string;
@@ -581,6 +582,7 @@ crew:
   ${opts.denyRead === undefined ? "" : `deny_read: ${JSON.stringify(opts.denyRead)}`}
   ${opts.allowRead === undefined ? "" : `allow_read: ${JSON.stringify(opts.allowRead)}`}
   ${opts.budget === undefined ? "" : `run_token_budget: ${opts.budget}`}
+  ${opts.testWorkers === undefined ? "" : `test_workers: ${opts.testWorkers}`}
   ${opts.maxOpen === undefined ? "" : `max_open_runs_per_seat: ${opts.maxOpen}`}
   ${opts.lane === undefined ? "" : `lane: ${opts.lane}`}
   ${opts.laneDefault === undefined ? "" : `lane_default: ${opts.laneDefault}`}
@@ -640,6 +642,14 @@ ${seats.join("\n")}
   it("defaults run_token_budget to 400000 and takes a positive integer", () => {
     expect(load(crewText({})).crew?.runTokenBudget).toBe(400000);
     expect(load(crewText({ budget: "250000" })).crew?.runTokenBudget).toBe(250000);
+  });
+
+  it("defaults test_workers to 3 and takes a positive integer", () => {
+    expect(load(crewText({})).crew?.testWorkers).toBe(3);
+    expect(load(crewText({ testWorkers: "2" })).crew?.testWorkers).toBe(2);
+    for (const bad of ["0", "-1", "1.5"]) {
+      expect(fails(crewText({ testWorkers: bad })).path).toBe("crew.testWorkers");
+    }
   });
 
   it("rejects a run_token_budget of 0 or a non-integer", () => {

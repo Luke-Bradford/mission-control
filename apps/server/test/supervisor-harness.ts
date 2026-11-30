@@ -358,6 +358,8 @@ function make(
     evidence?: import("../src/pr-evidence/capture.ts").ReviewEvidenceDeps;
     rolesDir?: string;
     node?: string;
+    /** Per-seat cap for test-runner workers. */
+    testWorkers?: number;
     nodeNote?: string;
     scratchRetro?: boolean;
     retroLightModel?: string;
@@ -397,6 +399,7 @@ function make(
   if (over.guidoArea !== undefined && guido) guido.area = over.guidoArea;
   if (over.worktrees !== undefined && cfg.crew) cfg.crew.worktrees = over.worktrees;
   if (over.node !== undefined && cfg.crew) cfg.crew.node = over.node;
+  if (over.testWorkers !== undefined && cfg.crew) cfg.crew.testWorkers = over.testWorkers;
   if (over.nodeNote !== undefined && cfg.crew) cfg.crew.nodeNote = over.nodeNote;
   if (over.scratchRetro) {
     const retro = cfg.crew?.sessions[0]?.seats.find((s) => s.id === "retro");

@@ -19,7 +19,7 @@ import {
   seatCallSign,
   splitCommands,
 } from "@mc/core";
-import type { CcConfig } from "../config.ts";
+import { type CcConfig, DEFAULT_TEST_WORKERS } from "../config.ts";
 import type { CallKey, CheckRecorder } from "../guard/check-runs.ts";
 import { crewGuardDecision } from "../guard/decision.ts";
 import type { TestLock } from "../guard/lock.ts";
@@ -283,7 +283,9 @@ interface SeatTerminalDeps {
   /** Seatbelt profile for the pane; absent only in isolated unit fixtures. */
   sandboxProfile?: (worktree: string) => string;
   /** Pane command builder; isolated fixtures can avoid requiring macOS sandbox-exec. */
-  paneShell?: (profileFile?: string) => string;
+  paneShell?: (profileFile?: string, testWorkers?: number) => string;
+  /** Test-runner CPU workers in this pane. */
+  testWorkers?: number;
   log?(message: string): void;
 }
 
@@ -296,20 +298,31 @@ export interface SeatTerminal {
 }
 
 /** The pane keeps the operator's toolchain, but never the hub or provider credentials. */
-export function terminalPaneCommand(profileFile: string, command?: string): string {
-  const login = `unset GH_TOKEN GITHUB_TOKEN ANTHROPIC_API_KEY; for name in \${(k)parameters}; do [[ $name == MC_* ]] && unset "$name"; done; exec "\${SHELL:-/bin/zsh}" -l${command === undefined ? "" : ` -c ${shellQuote(command)}`}`;
+const terminalLogin = (command: string | undefined, testWorkers: number) =>
+  `unset GH_TOKEN GITHUB_TOKEN ANTHROPIC_API_KEY; for name in \${(k)parameters}; do [[ $name == MC_* ]] && unset "$name"; done; export VITEST_MAX_WORKERS=${testWorkers} VITEST_MAX_THREADS=${testWorkers} VITEST_MAX_FORKS=${testWorkers} PYTEST_XDIST_AUTO_NUM_WORKERS=${testWorkers}; exec "\${SHELL:-/bin/zsh}" -l${command === undefined ? "" : ` -c ${shellQuote(command)}`}`;
+
+export function terminalPaneCommand(
+  profileFile: string,
+  command?: string,
+  testWorkers = DEFAULT_TEST_WORKERS,
+): string {
+  const login = terminalLogin(command, testWorkers);
   const shell = `/bin/zsh -fc ${shellQuote(login)}`;
   return `${shellQuote(SANDBOX_EXEC)} -f ${shellQuote(profileFile)} ${shell}`;
 }
 
 /** The pane keeps the operator's toolchain, but never the hub or provider credentials. */
-export function terminalPaneShell(profileFile?: string, command?: string): string {
+export function terminalPaneShell(
+  profileFile?: string,
+  command?: string,
+  testWorkers = DEFAULT_TEST_WORKERS,
+): string {
   if (profileFile === undefined) {
-    const login = `unset GH_TOKEN GITHUB_TOKEN ANTHROPIC_API_KEY; for name in \${(k)parameters}; do [[ $name == MC_* ]] && unset "$name"; done; exec "\${SHELL:-/bin/zsh}" -l${command === undefined ? "" : ` -c ${shellQuote(command)}`}`;
+    const login = terminalLogin(command, testWorkers);
     return `exec /bin/zsh -fc ${shellQuote(login)}`;
   }
   if (!existsSync(SANDBOX_EXEC)) throw new Error("Seat terminal requires macOS sandbox-exec.");
-  return terminalPaneCommand(profileFile, command);
+  return terminalPaneCommand(profileFile, command, testWorkers);
 }
 
 const tail = (text: string) =>
@@ -370,7 +383,8 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
     const surface = await deps.cmux.newPane(
       workspace,
       worktree,
-      deps.paneShell?.(profileFile) ?? terminalPaneShell(profileFile),
+      deps.paneShell?.(profileFile, deps.testWorkers) ??
+        terminalPaneShell(profileFile, undefined, deps.testWorkers),
     );
     panes.set(seatId, { surface, worktree, workspace });
     return surface;
