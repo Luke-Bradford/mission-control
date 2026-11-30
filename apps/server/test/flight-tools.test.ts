@@ -8952,6 +8952,22 @@ describe("decide_lesson", () => {
     });
   });
 
+  it("accepts a lesson proposed for another repo FLIGHT runs seats on", async () => {
+    const id = store.seatMemory.proposeLesson({
+      repoId: "other",
+      text: "Run the other repo's typecheck before reporting.",
+      seatId: "guido-2",
+      runId: "guido-2:r",
+      at: NOW,
+    });
+
+    expect(await call("decide_lesson", { id, accept: true, basis: "seen twice" })).toEqual({
+      text: lessonDecidedText(id, true),
+    });
+    expect(store.seatMemory.acceptedLessons("other").map((lesson) => lesson.id)).toEqual([id]);
+    expect(store.seatMemory.acceptedLessons("mc")).toEqual([]);
+  });
+
   it("rejects one, and refuses a lesson already decided or not proposed", async () => {
     const id = propose();
     expect(await call("decide_lesson", { id, accept: false, basis: "one-off" })).toEqual({
