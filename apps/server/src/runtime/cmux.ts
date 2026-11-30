@@ -28,6 +28,8 @@ const CALL_TIMEOUT_MS = 20_000;
 const AGENTS_CACHE_MS = 1000;
 /** cmux's Claude hook-session state, readable without starting a cmux client. */
 const CLAUDE_HOOK_SESSIONS_FILE = "claude-hook-sessions.json";
+/** A hook-session lifecycle the hub has no state for: a stopped turn with background work left. */
+const HOOK_BACKGROUND_WORK_PENDING = "backgroundWorkPending";
 /**
  * The hub's `cmux sessions` calls start at least this far apart, so never more than 12 a minute.
  * A session change, or a failed call, is read again once the reading is this old.
@@ -292,9 +294,14 @@ export function parseHookSessions(text: string): CmuxAgent[] | null {
       ? Object.values(sessions)
       : null;
   if (rows === null) return null;
-  const agents = parseAgents(JSON.stringify({ sessions: rows }));
-  // Any row that isn't a cmux agent means the file's format moved: fall back to `cmux sessions`.
-  return agents.length === rows.length ? agents : null;
+  // cmux saves these after a Stop with background work still running; `cmux sessions` lists them
+  // too, and parseAgents has always left them out, so they are skipped here the same way.
+  const kept = rows.filter(
+    (row) => !(isObj(row) && row.agentLifecycle === HOOK_BACKGROUND_WORK_PENDING),
+  );
+  const agents = parseAgents(JSON.stringify({ sessions: kept }));
+  // Any other row that isn't a cmux agent means the file's format moved: fall back to `cmux sessions`.
+  return agents.length === kept.length ? agents : null;
 }
 
 export function parseWorkspaces(text: string): CmuxWorkspace[] {
