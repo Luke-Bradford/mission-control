@@ -105,6 +105,19 @@ describe("seat terminal", () => {
     },
   );
 
+  it("passes configured test workers to a new terminal pane", async () => {
+    const cmux = paneCmux();
+    const t = terminal(cmux, { testWorkers: 2 });
+    await expect(
+      t.run({ seatId: SEAT, runId: RUN, worktree, command: "true", timeoutMs: 5_000 }),
+    ).resolves.toMatchObject({ exitCode: 0 });
+    expect(cmux.newPane).toHaveBeenCalledWith(
+      "ws-eb",
+      worktree,
+      expect.stringContaining("VITEST_MAX_WORKERS=2 PYTEST_XDIST_AUTO_NUM_WORKERS=2"),
+    );
+  });
+
   it.skipIf(process.platform !== "darwin" || seatbeltBlocked)(
     "enforces credentials and worktree access after shell expansion and through symlinks",
     () => {

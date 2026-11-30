@@ -113,7 +113,9 @@ const flight = {
 const DIALOG_DEADLINE_MS = 2000;
 const pastDeadline = () => new Promise((r) => setTimeout(r, DIALOG_DEADLINE_MS + 500));
 
-async function started(over: { cmuxDialogReportMs?: number; messageTypedWaitMs?: number } = {}) {
+async function started(
+  over: { cmuxDialogReportMs?: number; messageTypedWaitMs?: number; testWorkers?: number } = {},
+) {
   fakeCmux();
   const made = make({ cmuxState: stateFile(), ...over });
   made.sup.start();
@@ -161,6 +163,13 @@ describe("a Claude run in cmux", () => {
     lifecycle("idle");
     await until(() => expect(seatState("guido-1")).toBe("idle"));
     expect(store.run(runId)?.endedAt).toBeNull();
+  });
+
+  it("passes crew.testWorkers to the Claude launcher", async () => {
+    const { runId } = await started({ testWorkers: 2 });
+    const launcher = readFileSync(join(crewKeeperDir(dbPath, runId), "launch.zsh"), "utf8");
+    expect(launcher).toContain("export VITEST_MAX_WORKERS='2'");
+    expect(launcher).toContain("export PYTEST_XDIST_AUTO_NUM_WORKERS='2'");
   });
 
   it("seat state follows cmux", async () => {
