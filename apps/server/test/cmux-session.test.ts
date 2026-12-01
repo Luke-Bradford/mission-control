@@ -49,6 +49,7 @@ import {
   envFileText,
   isPermissionPrompt,
   launcherScript,
+  promptState,
   startCmuxSession,
   stopSeatClaude,
   trustMenu,
@@ -312,6 +313,7 @@ function start(overrides: Partial<Parameters<typeof startCmuxSession>[0]> = {}):
     save: (v) => saved.push(v),
     pollMs: 20,
     startWaitMs: 3000,
+    submitCheckMs: 20,
     ...overrides,
   });
   const events: SessionEvent[] = [];
@@ -523,6 +525,321 @@ describe("startCmuxSession", () => {
       () => (state().keys ?? []).filter((k: { key: string }) => k.key === "enter").length === 2,
     );
     await h.session.close();
+  });
+
+  describe("a typed message whose Enter is lost (#2425)", () => {
+    /** Claude's prompt over the fake cmux: `enters` says which Enters it takes, the rest are dropped. */
+    function promptCmux(enters: (n: number) => boolean) {
+      const cmux = fake({ findWaitMs: 2000 });
+      const shown = { prompt: "", enters: 0, submitted: [] as string[] };
+      cmux.send = async (_ws, text) => {
+        if (shown.prompt !== "") return "busy";
+        shown.prompt = text;
+        await cmux.sendKey(_ws, "enter");
+        return "sent";
+      };
+      cmux.sendKey = async (_ws, key) => {
+        if (key !== "enter") return;
+        shown.enters++;
+        if (!enters(shown.enters) || shown.prompt === "") return;
+        shown.submitted.push(shown.prompt);
+        shown.prompt = "";
+      };
+      cmux.readScreen = async () =>
+        `⏺ ready\n${"─".repeat(40)}\n❯ ${shown.prompt}\n${"─".repeat(40)}\n  ? for shortcuts\n`;
+      return { cmux, shown };
+    }
+
+    it("presses Enter again when the first one is dropped, and the line goes", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const { cmux, shown } = promptCmux((n) => n > 1);
+      const logs: string[] = [];
+      const unsent: string[] = [];
+      const h = start({ cmux, log: (m) => logs.push(m), unsent: (t) => unsent.push(t) });
+      await h.session.ready;
+      h.session.send("Mission Control sent you a message. Read /tmp/m/1.md and act on it.");
+      await wait(() => shown.submitted.length === 1);
+      expect(shown.submitted).toEqual([
+        "Mission Control sent you a message. Read /tmp/m/1.md and act on it.",
+      ]);
+      expect(shown.enters).toBe(2);
+      await new Promise((r) => setTimeout(r, 150));
+      expect(shown.enters).toBe(2);
+      expect(unsent).toEqual([]);
+      await h.session.close();
+    });
+
+    it("logs the seat and run and tells FLIGHT when the line never goes", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const { cmux, shown } = promptCmux(() => false);
+      const logs: string[] = [];
+      const unsent: string[] = [];
+      const h = start({
+        cmux,
+        runId: "run-7",
+        log: (m) => logs.push(m),
+        unsent: (t) => unsent.push(t),
+      });
+      await h.session.ready;
+      h.session.send("hello there, a hub message");
+      await wait(() => unsent.length === 1);
+      expect(unsent).toEqual(["hello there, a hub message"]);
+      // the paste's own Enter and three more, then no more
+      expect(shown.enters).toBe(4);
+      expect(logs).toContain(
+        "writer-1 · repo#1: run run-7: the hub's message is still unsent on the prompt line after 4 Enters",
+      );
+      await h.session.close();
+    });
+
+    it("never submits an operator's own draft", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const { cmux, shown } = promptCmux(() => true);
+      const unsent: string[] = [];
+      const h = start({ cmux, unsent: (t) => unsent.push(t) });
+      await h.session.ready;
+      // the operator has a draft on the prompt: the hub's line waits, and no Enter is pressed
+      shown.prompt = "my own half-typed note";
+      h.session.send("hub line one");
+      await new Promise((r) => setTimeout(r, 200));
+      expect(shown.enters).toBe(0);
+      // the operator sends theirs; the hub's goes, then the operator types again at once
+      shown.prompt = "";
+      await wait(() => shown.submitted.length === 1);
+      shown.prompt = "another draft of mine";
+      await new Promise((r) => setTimeout(r, 200));
+      expect(shown.submitted).toEqual(["hub line one"]);
+      expect(shown.enters).toBe(1);
+      expect(unsent).toEqual([]);
+      await h.session.close();
+    });
+
+    it("never submits the hub's line once an operator has edited it past its start", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const text = "Mission Control sent you a message. Read /tmp/m/1.md and act on it.";
+      const { cmux, shown } = promptCmux(() => false);
+      const unsent: string[] = [];
+      const send = cmux.send;
+      cmux.send = async (ws, t) => {
+        const r = await send(ws, t);
+        // the first Enter is lost, and the operator types onto the end of the hub's line
+        shown.prompt = `${t} plus my own words`;
+        return r;
+      };
+      const h = start({ cmux, unsent: (t) => unsent.push(t) });
+      await h.session.ready;
+      h.session.send(text);
+      await new Promise((r) => setTimeout(r, 300));
+      expect(shown.enters).toBe(1);
+      expect(shown.submitted).toEqual([]);
+      expect(unsent).toEqual([]);
+      await h.session.close();
+    });
+
+    it("never submits the hub's line once an operator has changed only its whitespace", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const text = "Mission Control sent you a message. Read /tmp/m/1.md and act on it.";
+      const { cmux, shown } = promptCmux(() => true);
+      const unsent: string[] = [];
+      const send = cmux.send;
+      cmux.send = async (ws, t) => {
+        // the paste's Enter is lost, and the operator adds a space inside the hub's line
+        const r = await send(ws, t);
+        shown.prompt = t.replace("message. Read", "message.  Read");
+        return r;
+      };
+      const sendKey = cmux.sendKey;
+      let first = true;
+      cmux.sendKey = async (ws, key) => {
+        if (first) {
+          first = false;
+          shown.enters++;
+          return;
+        }
+        return sendKey(ws, key);
+      };
+      const h = start({ cmux, unsent: (t) => unsent.push(t) });
+      await h.session.ready;
+      h.session.send(text);
+      await new Promise((r) => setTimeout(r, 300));
+      expect(shown.enters).toBe(1);
+      expect(shown.submitted).toEqual([]);
+      expect(unsent).toEqual([]);
+      await h.session.close();
+    });
+
+    it("presses no Enter on a permission dialog that opens once the line is taken", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const text = "Mission Control sent you a message. Read /tmp/m/1.md and act on it.";
+      const { cmux, shown } = promptCmux(() => true);
+      const rule = "─".repeat(40);
+      // Claude echoes the line in its history and asks to read the message file
+      const dialog = `❯ ${text}\n\n⏺ Read(/tmp/m/1.md)\n${rule}\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, allow reading from m/\n   3. No, and tell Claude what to do differently (esc)\n\n Esc to cancel\n`;
+      const read = cmux.readScreen;
+      cmux.readScreen = async (ws, lines) =>
+        shown.submitted.length > 0 ? dialog : read(ws, lines);
+      const unsent: string[] = [];
+      const h = start({ cmux, unsent: (t) => unsent.push(t) });
+      await h.session.ready;
+      h.session.send(text);
+      await wait(() => shown.submitted.length === 1);
+      await new Promise((r) => setTimeout(r, 300));
+      expect(shown.enters).toBe(1);
+      expect(unsent).toEqual([]);
+      await h.session.close();
+    });
+
+    it("presses no Enter while a dialog is open, even with the hub's line still showing as the input box", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const text = "hello there, a hub message";
+      const { cmux, shown } = promptCmux(() => false);
+      const rule = "─".repeat(40);
+      const read = cmux.readScreen;
+      cmux.readScreen = async (ws, lines) =>
+        shown.enters > 0
+          ? `${rule}\n❯ ${text}\n${rule}\n Allow this?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n`
+          : read(ws, lines);
+      const unsent: string[] = [];
+      const h = start({ cmux, unsent: (t) => unsent.push(t) });
+      await h.session.ready;
+      h.session.send(text);
+      await new Promise((r) => setTimeout(r, 300));
+      expect(shown.enters).toBe(1);
+      expect(unsent).toEqual([]);
+      await h.session.close();
+    });
+
+    it("keeps looking when a screen read fails, and tells FLIGHT when it never sees the line go", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const { cmux, shown } = promptCmux((n) => n > 1);
+      const read = cmux.readScreen;
+      let reads = 0;
+      cmux.readScreen = async (ws, lines) => {
+        reads++;
+        if (reads === 1) throw new Error("cmux read-screen failed");
+        return read(ws, lines);
+      };
+      const h = start({ cmux });
+      await h.session.ready;
+      h.session.send("hello there, a hub message");
+      // the first read failed: the next one still finds the line and presses Enter again
+      await wait(() => shown.submitted.length === 1);
+      expect(shown.enters).toBe(2);
+      await h.session.close();
+
+      const never = promptCmux(() => false);
+      never.cmux.readScreen = async () => {
+        throw new Error("cmux read-screen failed");
+      };
+      const logs: string[] = [];
+      const unsent: string[] = [];
+      const h2 = start({
+        cmux: never.cmux,
+        runId: "run-8",
+        log: (m) => logs.push(m),
+        unsent: (t) => unsent.push(t),
+      });
+      await h2.session.ready;
+      h2.session.send("another hub message");
+      await wait(() => unsent.length === 1);
+      // no Enter it could not see the need for
+      expect(never.shown.enters).toBe(1);
+      expect(logs).toContain(
+        "writer-1 · repo#1: run run-8: the hub could not see the prompt take its message",
+      );
+      await h2.session.close();
+    });
+
+    it("types a long one-line message as a short line pointing at its file, which a lost Enter does not strand", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const { cmux, shown } = promptCmux((n) => n > 1);
+      // Claude shows a long paste collapsed; the hub's short pointer line is shown whole
+      const read = cmux.readScreen;
+      cmux.readScreen = async (ws, lines) =>
+        shown.prompt.length > 200
+          ? `❯ [Pasted text #1 +0 lines]\n${"─".repeat(40)}`
+          : read(ws, lines);
+      const unsent: string[] = [];
+      const h = start({ cmux, unsent: (t) => unsent.push(t) });
+      await h.session.ready;
+      const long = `Review findings: ${"x".repeat(600)}`;
+      h.session.send(long);
+      await wait(() => shown.submitted.length === 1);
+      const file = join(root, "messages", "1.md");
+      expect(shown.submitted).toEqual([cmuxMessageText(file)]);
+      expect(readFileSync(file, "utf8")).toBe(long);
+      expect(unsent).toEqual([]);
+      await h.session.close();
+    });
+  });
+
+  it("knows the hub's own message on Claude's prompt only when it is there whole", () => {
+    const rule = "─".repeat(40);
+    const text =
+      "Mission Control sent you a message. Read /tmp/mdx/abc/mc-messages/1.md and act on it.";
+    expect(promptState(`${rule}\n❯ ${text}\n${rule}\n  ? for shortcuts`, text)).toBe("ours");
+    // wrapped over two rows, and in the older boxed prompt
+    expect(promptState(`❯ ${text.slice(0, 50)}\n  ${text.slice(50)}\n${rule}`, text)).toBe("ours");
+    expect(
+      promptState(
+        `╭${rule}╮\n│ ❯ ${text.slice(0, 60)} │\n│   ${text.slice(60)} │\n╰${rule}╯`,
+        text,
+      ),
+    ).toBe("ours");
+    // empty, an operator's draft, the message's start alone, a menu option
+    expect(promptState(`${rule}\n❯ \n${rule}`, text)).toBe("other");
+    expect(promptState("❯ please look at the logs", text)).toBe("other");
+    expect(promptState(`❯ ${text.slice(0, 50)}\n${rule}`, text)).toBe("other");
+    expect(promptState("❯ Yes, I trust this folder", "Yes, I trust this folder")).toBe("other");
+    // the hub's line with an operator's words added after its start, on the next row
+    expect(
+      promptState(`❯ ${text.slice(0, 50)}\n  ${text.slice(50)} and also my note\n${rule}`, text),
+    ).toBe("other");
+    // wrapped at a space, the space at the row's end or the next row's start
+    const at = text.indexOf(" Read");
+    expect(promptState(`❯ ${text.slice(0, at)} \n  ${text.slice(at + 1)}\n${rule}`, text)).toBe(
+      "ours",
+    );
+    expect(promptState(`❯ ${text.slice(0, at)}\n   ${text.slice(at + 1)}\n${rule}`, text)).toBe(
+      "ours",
+    );
+    // an operator's whitespace edit: a space added, a space removed, a leading space, wider indent
+    expect(promptState(`❯ ${text.replace(". Read", ".  Read")}\n${rule}`, text)).toBe("other");
+    expect(promptState(`❯ ${text.replace("act on", "acton")}\n${rule}`, text)).toBe("other");
+    expect(promptState(`❯  ${text}\n${rule}`, text)).toBe("other");
+    expect(promptState(`❯ ${text.slice(0, 50)}\n    ${text.slice(50)}\n${rule}`, text)).toBe(
+      "other",
+    );
+    // the hub's line echoed in history above a permission dialog is not the input box
+    expect(
+      promptState(
+        `❯ ${text}\n\n⏺ Read(/tmp/mdx/abc/mc-messages/1.md)\n${rule}\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, allow reading from mc-messages/\n   3. No, and tell Claude what to do differently (esc)\n`,
+        text,
+      ),
+    ).toBe("other");
+    // nor is a line with nothing below it that closes the input box
+    expect(promptState(`❯ ${text}`, text)).toBe("other");
+    expect(promptState(`❯ ${text}\n\n⏺ Working…`, text)).toBe("other");
+    // a collapsed paste: the hub cannot read what it holds
+    expect(promptState(`❯ [Pasted text #1 +0 lines]\n${rule}`, text)).toBe("unknown");
   });
 
   it("waits for an in-flight paste before closing", async () => {
