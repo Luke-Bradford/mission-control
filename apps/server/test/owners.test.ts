@@ -3,11 +3,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   type BoardItem,
+  CONTROLLER_WAIT_MS,
+  clockHm,
   type Escalation,
   hardRulesBySettingKey,
+  NEW_LOOP,
   noReportNoteKey,
   type PullRequestView,
   type Run,
+  readyHardRuleText,
 } from "@mc/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CcConfig } from "../src/config.ts";
@@ -207,6 +211,53 @@ describe("Needs-you owners", () => {
       expect(store.notes().some((n) => n.key === key)).toBe(true);
     },
   );
+
+  describe("a standard repo's hard-rule-ready PR (#2433)", () => {
+    const key = "ready:r1:abc1234";
+    const ready = (at: number) => {
+      store.upsertRun(
+        run({
+          ticket: "shop-app#42",
+          loop: { ...NEW_LOOP, phase: "review", touches: { sha: "abc1234", paths: ["CLAUDE.md"] } },
+        }),
+      );
+      store.raiseNote({
+        key,
+        kind: "ready",
+        runId: "r1",
+        seatId: "GUIDO-1",
+        repoId: "shop-app",
+        text: readyHardRuleText("shop-app#42", 7, ["CLAUDE.md"]),
+        at,
+      });
+    };
+    const itemOf = () =>
+      attentionItems(base, store, NOW, NO_LOCK, undefined, HUB).find(
+        (i) => i.key === `note:${key}`,
+      );
+
+    it.each(["operator", "controller"])(
+      "is the controller's, not the operator's, while the controller has time (hard_rules_by %s)",
+      (by) => {
+        store.setSetting(hardRulesBySettingKey("shop-app"), by);
+        ready(NOW - 30 * MIN);
+        const item = itemOf();
+        expect(item?.owner).toBe("controller");
+        expect(item?.text).toBe(readyHardRuleText("shop-app#42", 7, ["CLAUDE.md"]));
+      },
+    );
+
+    it("reaches the operator once it has waited for the controller past the set time", () => {
+      store.setSetting(hardRulesBySettingKey("shop-app"), "operator");
+      const at = NOW - CONTROLLER_WAIT_MS - MIN;
+      ready(at);
+      const item = itemOf();
+      expect(item?.owner).toBe("operator");
+      expect(item?.text).toBe(
+        `${readyHardRuleText("shop-app#42", 7, ["CLAUDE.md"])}; it has waited for the controller since ${clockHm(at, "Europe/London")}`,
+      );
+    });
+  });
 
   it("a cleanup note is FLIGHT's (the operator's with no FLIGHT seat), and a review note the operator's", () => {
     note("review:r1:abc", "review");
