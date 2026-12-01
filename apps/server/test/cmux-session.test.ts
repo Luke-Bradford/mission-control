@@ -719,10 +719,83 @@ describe("startCmuxSession", () => {
       const h = start({ cmux, unsent: (t) => unsent.push(t) });
       await h.session.ready;
       h.session.send(text);
-      await new Promise((r) => setTimeout(r, 300));
+      await wait(() => unsent.length === 1);
+      await new Promise((r) => setTimeout(r, 100));
       expect(shown.enters).toBe(1);
+      expect(unsent).toEqual([text]);
+      await h.session.close();
+    });
+
+    it("presses Enter again when a dialog shows on one look, then closes with the line still on the prompt", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const text = "Mission Control sent you a message. Read /tmp/m/1.md and act on it.";
+      const { cmux, shown } = promptCmux((n) => n > 1);
+      const rule = "─".repeat(40);
+      const read = cmux.readScreen;
+      let reads = 0;
+      cmux.readScreen = async (ws, lines) =>
+        ++reads === 1
+          ? `${rule}\n❯ ${text}\n${rule}\n Trust this folder?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n`
+          : read(ws, lines);
+      const logs: string[] = [];
+      const unsent: string[] = [];
+      const h = start({ cmux, log: (m) => logs.push(m), unsent: (t) => unsent.push(t) });
+      await h.session.ready;
+      h.session.send(text);
+      await wait(() => shown.submitted.length === 1);
+      expect(shown.enters).toBe(2);
+      expect(logs).toContain(
+        "writer-1 · repo#1: run unknown: a dialog is open; looking again before any Enter",
+      );
       expect(unsent).toEqual([]);
       await h.session.close();
+    });
+
+    it("logs every early end of the watch with the seat, run and reason", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const text = "hello there, a hub message";
+      const rule = "─".repeat(40);
+      const dialog = `${rule}\n❯ ${text}\n${rule}\n Allow this?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n`;
+      const prefix = "writer-1 · repo#1: run run-9: the watch on the hub's message ended: ";
+
+      // a dialog that stays open
+      const a = promptCmux(() => false);
+      a.cmux.readScreen = async () => dialog;
+      const aLogs: string[] = [];
+      const ha = start({ cmux: a.cmux, runId: "run-9", log: (m) => aLogs.push(m) });
+      await ha.session.ready;
+      ha.session.send(text);
+      await wait(() => aLogs.includes(`${prefix}a dialog is still open`));
+      await ha.session.close();
+
+      // a prompt that no longer shows the line
+      const b = promptCmux(() => false);
+      const bSend = b.cmux.send;
+      b.cmux.send = async (ws, t) => {
+        const r = await bSend(ws, t);
+        b.shown.prompt = "";
+        return r;
+      };
+      const bLogs: string[] = [];
+      const hb = start({ cmux: b.cmux, runId: "run-9", log: (m) => bLogs.push(m) });
+      await hb.session.ready;
+      hb.session.send(text);
+      await wait(() => bLogs.includes(`${prefix}the prompt no longer shows it`));
+      await hb.session.close();
+
+      // a session that ends during the watch
+      const c = promptCmux(() => false);
+      const cLogs: string[] = [];
+      const hc = start({ cmux: c.cmux, runId: "run-9", log: (m) => cLogs.push(m) });
+      await hc.session.ready;
+      hc.session.send(text);
+      await wait(() => c.shown.enters === 1);
+      await hc.session.close();
+      await wait(() => cLogs.includes(`${prefix}the session is closing or ended`));
     });
 
     it("keeps looking when a screen read fails, and tells FLIGHT when it never sees the line go", async () => {
