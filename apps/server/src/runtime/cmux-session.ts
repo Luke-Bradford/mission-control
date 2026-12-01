@@ -1139,7 +1139,11 @@ function createCmuxDriver(
       if (finished || detached) return;
       if (!readyYet) return await starting(agents);
       const here = agents.filter((a) => a.workspaceId === workspace);
-      let seen = here.find((a) => a.sessionId === sessionId);
+      // A resumed run keeps its session id, so cmux can still hold the record of the run's earlier,
+      // exited Claude: a record naming another process that is gone is stale, not a restore.
+      let seen = here.find(
+        (a) => a.sessionId === sessionId && (a.pid === null || a.pid === pid || pidAlive(a.pid)),
+      );
       if (seen === undefined) {
         // /clear: the same process, a new session
         const fresh = here.filter((a) => pid !== null && a.pid === pid).at(-1);

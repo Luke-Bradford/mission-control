@@ -730,7 +730,7 @@ describe("startCmuxSession", () => {
     });
     const h = start();
     await h.session.ready;
-    h.setLifecycle("idle", ALIVE + 1);
+    h.setLifecycle("idle", launched());
     await wait(() => h.events.some((e) => e.kind === "exit"));
     expect(h.events.find((e) => e.kind === "exit")).toMatchObject({ retake: true });
     expect(state().closed).toHaveLength(1);
@@ -770,18 +770,21 @@ describe("startCmuxSession", () => {
     await h.session.close();
   });
 
-  it("ends when the Claude process is gone", async () => {
+  it("keeps a fresh Claude when cmux still holds its session's record from an exited process", async () => {
     patch((s) => {
       s.claudePid = ALIVE;
     });
     const h = start();
     await h.session.ready;
-    h.setLifecycle("idle", 2 ** 22 + 12345);
-    await wait(() => h.events.some((e) => e.kind === "exit"));
-    expect(h.events.find((e) => e.kind === "exit")).toBeDefined();
-    patch((s) => {
-      s.sessions = [];
-    });
+    const polls = () =>
+      (readFileSync(`${stateFile}.log`, "utf8").match(/"sessions"/g) ?? []).length;
+    h.setLifecycle("idle", await deadPid());
+    const before = polls();
+    await wait(() => polls() > before + 2 || h.events.some((e) => e.kind === "exit"));
+    expect(h.events.find((e) => e.kind === "exit")).toBeUndefined();
+    expect(state().closed ?? []).toHaveLength(0);
+    expect(h.session.alive).toBe(true);
+    await h.session.close();
   });
 
   it("keeps the workspace saved when Claude has exited and cmux will not close it", async () => {
