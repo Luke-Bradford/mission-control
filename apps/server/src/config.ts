@@ -287,7 +287,10 @@ export interface CcConfig {
     requiredChecks?: string[];
     /** A repository-owned bot whose verdict replaces the crew review. */
     review?:
-      | { kind: "repo-bot"; check: string; verdict: "check" }
+      // check: the conclusion (failure, action_required: changes; success: approved).
+      // output: the check run's title ("Changes requested", "Approved"), else its conclusion,
+      // so a bot that asks for changes can conclude neutral and show no failed run.
+      | { kind: "repo-bot"; check: string; verdict: "check" | "output" }
       | { kind: "repo-bot"; check: string; verdict: "comment"; actor: string };
     /** What the repo's seats may run: `writer` for writers, `review` for read-only and scratch seats. Loaded: always set. */
     commands?: SeatCommands;
@@ -677,6 +680,11 @@ const fileSchema = z
               kind: z.literal("repo-bot"),
               check: nonEmpty,
               verdict: z.literal("check"),
+            }),
+            z.strictObject({
+              kind: z.literal("repo-bot"),
+              check: nonEmpty,
+              verdict: z.literal("output"),
             }),
             z.strictObject({
               kind: z.literal("repo-bot"),

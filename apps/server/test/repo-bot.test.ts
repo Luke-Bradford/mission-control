@@ -162,4 +162,76 @@ describe("repoBotVerdict", () => {
       ).toBe("pending");
     }
   });
+
+  it("reads an output-verdict check's title, so a neutral run can ask for changes", () => {
+    const output = { ...policy, verdict: "output" as const, check: "review" };
+    const run = (conclusion: string, title?: string) =>
+      pr({
+        checks: [
+          {
+            name: "review",
+            state: conclusion === "NEUTRAL" || conclusion === "SUCCESS" ? "passing" : "failing",
+            kind: "check",
+            conclusion,
+            attempt: 1,
+            url: null,
+            ...(title === undefined ? {} : { title }),
+          },
+        ],
+      });
+    expect(repoBotVerdict(output, run("NEUTRAL", "Changes requested"))).toBe("changes");
+    expect(repoBotVerdict(output, run("NEUTRAL", "Review: changes requested (3)"))).toBe(
+      "changes",
+    );
+    expect(repoBotVerdict(output, run("NEUTRAL", "Approved"))).toBe("approved");
+    expect(repoBotVerdict(output, run("SUCCESS", "Approved"))).toBe("approved");
+    expect(repoBotVerdict(output, run("ACTION_REQUIRED"))).toBe("changes");
+    expect(repoBotVerdict(output, run("FAILURE"))).toBe("changes");
+    expect(repoBotVerdict(output, run("SUCCESS"))).toBe("approved");
+    expect(repoBotVerdict(output, run("NEUTRAL"))).toBe("pending");
+    expect(repoBotVerdict(output, run("NEUTRAL", "Reviewing"))).toBe("pending");
+    expect(repoBotVerdict(output, run("CANCELLED", "Changes requested"))).toBe("pending");
+    expect(repoBotVerdict(output, run("SKIPPED"))).toBe("pending");
+  });
+
+  it("waits on an output-verdict check that has not finished", () => {
+    expect(
+      repoBotVerdict(
+        { ...policy, verdict: "output", check: "review" },
+        pr({
+          checks: [
+            {
+              name: "review",
+              state: "pending",
+              kind: "check",
+              conclusion: "IN_PROGRESS",
+              attempt: 1,
+              url: null,
+              title: "Changes requested",
+            },
+          ],
+        }),
+      ),
+    ).toBe("pending");
+  });
+
+  it("takes an action_required check-verdict run as changes", () => {
+    expect(
+      repoBotVerdict(
+        { ...policy, verdict: "check", check: "review" },
+        pr({
+          checks: [
+            {
+              name: "review",
+              state: "failing",
+              kind: "check",
+              conclusion: "ACTION_REQUIRED",
+              attempt: 1,
+              url: null,
+            },
+          ],
+        }),
+      ),
+    ).toBe("changes");
+  });
 });
