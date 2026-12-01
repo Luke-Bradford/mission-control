@@ -1806,7 +1806,10 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   const refreshBoards = () => {
     boardWanted = true;
     if (triggerTimer !== null) return;
-    const wait = Math.max(BOARD_TRIGGER_DELAY_MS, lastBoardAt + boardRefreshGap(rates.latest()) - now());
+    const wait = Math.max(
+      BOARD_TRIGGER_DELAY_MS,
+      lastBoardAt + boardRefreshGap(rates.latest()) - now(),
+    );
     boardNotBefore = now() + wait;
     triggerTimer = setTimeout(() => {
       triggerTimer = null;

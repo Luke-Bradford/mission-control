@@ -705,14 +705,20 @@ describe("collectFlow failure", () => {
   it("stops retrying split batches at the flow query cap", async () => {
     const items = Array.from({ length: 25 }, (_, k) => board(k + 1));
     store.replaceBoard("shop-app", items);
-    store.upsertPullRequests("shop-app", Array.from({ length: 25 }, (_, k) => pr(k + 1)), 0);
+    store.upsertPullRequests(
+      "shop-app",
+      Array.from({ length: 25 }, (_, k) => pr(k + 1)),
+      0,
+    );
     const calls: number[] = [];
     const gql: Gql = async (q) => {
       calls.push([...q.matchAll(/a\d+: issue\(number:/g)].length);
       const size = [...q.matchAll(/a\d+: (issue|pullRequest)\(number:/g)].length;
       if (size > 6) throw new GqlTransportError("github: HTTP 502", 502);
       return stub(
-        Object.fromEntries(items.map((item) => [item.issueNumber, timeline(ev("Ready", 3), ev("Done", 1))])),
+        Object.fromEntries(
+          items.map((item) => [item.issueNumber, timeline(ev("Ready", 3), ev("Done", 1))]),
+        ),
         Object.fromEntries(Array.from({ length: 25 }, (_, k) => [k + 1, commits("SUCCESS")])),
       ).gql(q, {});
     };
