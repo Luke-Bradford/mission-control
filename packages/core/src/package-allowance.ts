@@ -314,13 +314,95 @@ function recordPackageName(id: string): string {
 const isAllowedRecord = (id: string, allowed: readonly AllowedPackage[]): boolean =>
   allowed.some((p) => p.name === recordPackageName(id));
 
+const recordVersion = (id: string): string => {
+  const peerAt = id.indexOf("(");
+  const bare = peerAt === -1 ? id : id.slice(0, peerAt);
+  return bare.slice(bare.lastIndexOf("@") + 1);
+};
+
+const atVersion = (value: unknown, version: string): boolean =>
+  typeof value === "string" && (value === version || value.startsWith(`${version}(`));
+
+/** Whether a snapshot changes only existing dependencies to allowed versions. */
+function snapshotDependencyUpgrade(
+  was: unknown,
+  now: unknown,
+  allowed: readonly AllowedPackage[],
+): boolean {
+  if (!isObject(was) || !isObject(now)) return false;
+  const rest: Record<string, unknown> = { ...now };
+  for (const field of PEER_FIELDS) {
+    if (!isObject(now[field])) continue;
+    const before = was[field];
+    if (!isObject(before)) continue;
+    const after = now[field];
+    const deps = { ...after };
+    for (const [name, value] of Object.entries(after)) {
+      if (same(before[name], value)) continue;
+      const pkg = allowed.find((p) => p.name === name);
+      if (pkg !== undefined && Object.hasOwn(before, name) && atVersion(value, pkg.version)) {
+        deps[name] = before[name];
+      }
+    }
+    rest[field] = deps;
+  }
+  return same(was, rest);
+}
+
+/** Whether an importer or snapshot in `lock` still resolves the package record `id`. */
+function recordReferenced(id: string, lock: Record<string, unknown>): boolean {
+  const name = recordPackageName(id);
+  const version = recordVersion(id);
+  const refers = (deps: unknown): boolean => {
+    if (!isObject(deps) || !Object.hasOwn(deps, name)) return false;
+    const value = deps[name];
+    return atVersion(isObject(value) ? value.version : value, version);
+  };
+  if (isObject(lock.importers)) {
+    for (const importer of Object.values(lock.importers)) {
+      if (!isObject(importer)) continue;
+      if (DEP_FIELDS.some((field) => refers(importer[field]))) return true;
+    }
+  }
+  if (isObject(lock.snapshots)) {
+    for (const [snapshotId, snapshot] of Object.entries(lock.snapshots)) {
+      const peerAt = snapshotId.indexOf("(");
+      if ((peerAt === -1 ? snapshotId : snapshotId.slice(0, peerAt)) === id) return true;
+      if (!isObject(snapshot)) continue;
+      if (PEER_FIELDS.some((field) => refers(snapshot[field]))) return true;
+    }
+  }
+  return false;
+}
+
+/** Whether an allowed package's replaced snapshot was the old record's only parent. */
+function orphanedByAllowedUpgrade(
+  id: string,
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+  allowed: readonly AllowedPackage[],
+): boolean {
+  if (!isObject(before.snapshots) || !isObject(after.snapshots)) return false;
+  const name = recordPackageName(id);
+  const version = recordVersion(id);
+  for (const [snapshotId, snapshot] of Object.entries(before.snapshots)) {
+    if (!isObject(snapshot) || !isAllowedRecord(snapshotId, allowed)) continue;
+    const refers = PEER_FIELDS.some((field) => {
+      const deps = snapshot[field];
+      return isObject(deps) && Object.hasOwn(deps, name) && atVersion(deps[name], version);
+    });
+    if (refers && !Object.hasOwn(after.snapshots, snapshotId)) return true;
+  }
+  return false;
+}
+
 /**
  * What goes beyond the named packages in a parsed pnpm lockfile: each importer may only gain
  * direct entries for them, resolved at the named version (a peer suffix allowed). `packages` and
  * `snapshots` may only gain records (their dependencies, shown in the PR's lockfile diff): a
- * record already there keeps its resolution, integrity and the rest exactly. One exception: a
- * named package that is an optional peer of an installed one re-keys it, so an existing importer
- * entry or snapshot may gain the named packages in its peer suffix, and nothing else.
+ * record already there keeps its resolution, integrity and the rest exactly, except that a
+ * snapshot may move an existing dependency to an allowed version. A named package that is an
+ * optional peer of an installed one may also re-key an existing importer entry or snapshot.
  */
 export function lockfileProblems(
   before: unknown,
@@ -347,11 +429,17 @@ export function lockfileProblems(
       if (!Object.hasOwn(now, id)) {
         if (
           !isAllowedRecord(id, allowed) &&
+          (recordReferenced(id, after) || !orphanedByAllowedUpgrade(id, b, after, allowed)) &&
           (key !== "snapshots" || !rekeyed(id, record, was, now, allowed))
         ) {
           problems.push(`removes ${key} ${id}`);
         }
-      } else if (!same(record, now[id])) problems.push(`changes ${key} ${id}`);
+      } else if (
+        !same(record, now[id]) &&
+        !(key === "snapshots" && snapshotDependencyUpgrade(record, now[id], allowed))
+      ) {
+        problems.push(`changes ${key} ${id}`);
+      }
     }
     if (key === "packages") {
       for (const [id, record] of Object.entries(now)) {

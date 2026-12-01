@@ -1231,10 +1231,11 @@ accepts an allowed file only when its change affects just the named packages:
   version. Removing an entry or changing another field (`scripts`, for one) is refused.
 - **A lockfile** may gain or update direct entries for named packages in its `importers`, each
   resolved at the named version. New transitive `packages` and `snapshots` entries are allowed.
-  Records for a named package may be removed when its prescribed upgrade replaces them. An existing
-  record for another package must stay exactly as it was. Its `overrides` entries may change only
-  for named packages at their exact allowed versions. Any change to another top-level key, such as
-  `settings`, is refused.
+  Records for a named package, or orphaned records left by a named package's replaced snapshot,
+  may be removed. An existing snapshot may update an existing dependency only to a named package's
+  allowed version. Other records must stay exactly as they were. Its `overrides` entries may change
+  only for named packages at their exact allowed versions. Any change to another top-level key,
+  such as `settings`, is refused.
 
 The push's stray check counts the allowed files as granted. The PR body gets an `## Added
 dependencies` section, with each added package's version and licence as allowed when its commit
