@@ -746,7 +746,8 @@ describe("startCmuxSession", () => {
     });
     const h = start({ seatWorkspace: seat });
     await h.session.ready;
-    const polls = () => (readFileSync(`${stateFile}.log`, "utf8").match(/"sessions"/g) ?? []).length;
+    const polls = () =>
+      (readFileSync(`${stateFile}.log`, "utf8").match(/"sessions"/g) ?? []).length;
     const before = polls();
     patch((s) => {
       s.sessions = [

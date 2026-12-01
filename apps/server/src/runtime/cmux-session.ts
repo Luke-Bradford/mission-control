@@ -1146,8 +1146,8 @@ function createCmuxDriver(
         if (fresh !== undefined) {
           seen = fresh;
           cleared(fresh.sessionId);
-        // A seat start can follow the supervisor stopping an earlier Claude before cmux drops
-        // its record. A stopped agent is not a restored version of this run's Claude.
+          // A seat start can follow the supervisor stopping an earlier Claude before cmux drops
+          // its record. A stopped agent is not a restored version of this run's Claude.
         } else seen = here.filter((a) => a.pid === null || pidAlive(a.pid)).at(-1);
       }
       if (seen !== undefined && seen.pid !== null && pid !== null && seen.pid !== pid) {
