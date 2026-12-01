@@ -5821,6 +5821,34 @@ describe("routine pipeline steps stay in the digest (#1239)", () => {
     expect(sendCalls[0]?.text.split("\n")[0]).toContain("items");
   });
 
+  it("an awaiting-FLIGHT head wakes within the minimum gap and clears from the wake facts", async () => {
+    liveCrew();
+    holdPr({ ci: "passing" });
+    ask();
+    await watch.check();
+    expect(sendCalls).toHaveLength(1);
+
+    store.setRunLoop("r-pr", { ...NEW_LOOP, phase: "review", prNumber: 7, awaitingFlight: "head" });
+    nowMs += FLIGHT_MIN_WAKE_GAP_MS;
+    await watch.check();
+
+    expect(sendCalls).toHaveLength(2);
+    expect(sendCalls[1]?.text.split("\n")[0]).toContain("prs (1)");
+    expect(wakeFacts(signalState())).toContain('"prs":["mc#176:7:false:open:head:"]');
+
+    store.setRunLoop("r-pr", {
+      ...NEW_LOOP,
+      phase: "review",
+      prNumber: 7,
+      awaitingFlight: "new-head",
+    });
+    expect(wakeFacts(signalState())).not.toContain('"prs":["mc#176:7:false:open:head:"]');
+    expect(wakeFacts(signalState())).toContain('"prs":["mc#176:7:false:open:new-head:"]');
+
+    store.setRunLoop("r-pr", { ...NEW_LOOP, phase: "review", prNumber: 7, awaitingFlight: null });
+    expect(wakeFacts(signalState())).not.toContain('"prs":["mc#176:7:false:open:new-head:"]');
+  });
+
   it("a failed run wakes FLIGHT within one tick", async () => {
     liveCrew();
     await watch.check();

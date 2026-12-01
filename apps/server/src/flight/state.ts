@@ -2028,11 +2028,12 @@ const URGENT_CATEGORIES: readonly string[] = [
   "audit",
   "unheld",
   "update",
+  "prs",
 ];
 
 /**
  * Signals that wake FLIGHT at once: a seat's call, a message an idle seat never took (#2342), and
- * a blocking review whose rework never reached its author.
+ * a blocking review whose rework never reached its author, and a PR that needs FLIGHT clearance.
  */
 const URGENT_SIGNALS: readonly (typeof FLIGHT_SIGNAL_KINDS)[number][] = [
   "seat_call",
