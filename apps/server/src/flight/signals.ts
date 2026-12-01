@@ -43,11 +43,12 @@ import {
   WAITING_OPERATOR_LABEL,
   WAKE_STUCK_KEY_SUFFIX,
 } from "@mc/core";
-import type { CcConfig, CrewSessionConfig } from "../config.ts";
+import type { CcConfig, CrewSeatConfig, CrewSessionConfig } from "../config.ts";
 import { overrunText, tickLogOf } from "../engine/ticks.ts";
 import { storedSeatWaiting } from "../hud/seat-waiting.ts";
 import { parseJson } from "../json.ts";
 import type { Store } from "../store.ts";
+import { crewRepoIds, crewSeats } from "./seat.ts";
 
 /** A check run's conclusion when it was cancelled, not failed. */
 const CANCELLED = "CANCELLED";
@@ -314,15 +315,16 @@ export function flightLoopHeartbeat(
 
 /**
  * The messages, sent at or before `before`, that each seat idle on its open run has not taken: the
- * `message_undelivered` signal's facts, and the watch's next deadlines.
+ * `message_undelivered` signal's facts, and the watch's next deadlines. `seats` is every crew
+ * session's (`crewSeats`): FLIGHT runs them all from its own session (#2418).
  */
 export function idleSeatsOwed(
   store: Store,
-  session: CrewSessionConfig,
+  seats: readonly CrewSeatConfig[],
   before: number,
 ): { seat: string; run: Run; owed: { id: string; at: number; from: string }[] }[] {
   const out: { seat: string; run: Run; owed: { id: string; at: number; from: string }[] }[] = [];
-  for (const seat of session.seats) {
+  for (const seat of seats) {
     const row = store.seatSession(seat.id);
     if (row?.state !== "idle" || row.runId === null) continue;
     const run = store.run(row.runId);
@@ -335,11 +337,12 @@ export function idleSeatsOwed(
 
 /**
  * Each live run in review whose current blocking review, reported at `at`, has had no fix line sent
- * to its seat and no reply from it: the `rework_unsent` signal's facts, and the watch's next deadlines.
+ * to its seat and no reply from it: the `rework_unsent` signal's facts, and the watch's next
+ * deadlines. `repos` is every crew session's (`crewRepoIds`), as FLIGHT runs them all (#2418).
  */
 export function reworkOwed(
   store: Store,
-  repo: string,
+  repos: readonly string[],
   since: number,
   now: number,
 ): { run: Run; review: ReviewRow; at: number }[] {
@@ -347,7 +350,8 @@ export function reworkOwed(
   for (const run of store.runsOverlapping(since, now + 1)) {
     const loop = run.loop;
     const sha = store.runPush(run.id)?.sha;
-    if (run.repoId !== repo || run.endedAt !== null || loop?.phase !== "review" || !sha) continue;
+    if (!repos.includes(run.repoId) || run.endedAt !== null || loop?.phase !== "review" || !sha)
+      continue;
     if (loop.reviewWaivedSha === sha) continue;
     const review = store
       .reviewsOfRun(run.id)
@@ -625,7 +629,7 @@ export function flightSignals(i: {
   // a message a seat idle on its run has not taken in 5 minutes: it may never reach it, told once
   for (const { seat, run, owed } of idleSeatsOwed(
     store,
-    session,
+    crewSeats(config),
     now - FLIGHT_MESSAGE_UNDELIVERED_MS,
   )) {
     const oldest = owed[0];
@@ -718,7 +722,7 @@ export function flightSignals(i: {
   }
 
   // a run still in review whose blocking review's fix line never reached its seat: told once
-  for (const { run, review, at } of reworkOwed(store, repo, cutoff, now)) {
+  for (const { run, review, at } of reworkOwed(store, crewRepoIds(config), cutoff, now)) {
     if (now - at < FLIGHT_REWORK_UNSENT_MS) continue;
     raise(
       "rework_unsent",

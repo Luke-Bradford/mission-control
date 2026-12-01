@@ -100,7 +100,12 @@ import { pendingAudit } from "../audit/wake.ts";
 import { activeAway } from "../away.ts";
 import { flightQuestion } from "../comms/index.ts";
 import { pausedSeat, readCrewPause } from "../config/crew-pause.ts";
-import { type CcConfig, configuredAgents, seatUnavailable } from "../config.ts";
+import {
+  type CcConfig,
+  type CrewSeatConfig,
+  configuredAgents,
+  seatUnavailable,
+} from "../config.ts";
 import { accountAtStop } from "../engine/queue.ts";
 import {
   attentionItems,
@@ -142,7 +147,7 @@ import { linkedMemory } from "./memory.ts";
 import { readFlightMode } from "./mode.ts";
 import { pendingRetrospective } from "./retrospective.ts";
 import { runawayTrip } from "./runaway.ts";
-import { crewSeatIds, flightSeat } from "./seat.ts";
+import { crewRepoIds, crewSeatIds, flightSeat } from "./seat.ts";
 import { flightSignals } from "./signals.ts";
 import { cut, seatFree } from "./tools.ts";
 
@@ -766,39 +771,65 @@ export function unreadOperatorComms(store: Store, flightId: string): string[] {
     .sort((a, b) => Number(a) - Number(b));
 }
 
+/** A crew session's seats and open tickets, for the idle-seat check. */
+type CrewIdleInputs = {
+  repo: string;
+  seats: FlightSeatState[];
+  /** Every open ticket on the session repo's board. */
+  tickets: FlightState["tickets"];
+  areas: Record<string, string[]> | undefined;
+};
+
+type AreaRules = { areas: Record<string, string[]> } | null;
+const areaRules = (areas: Record<string, string[]> | undefined): AreaRules =>
+  areas === undefined ? null : { areas };
+
 function wakeInputs(i: {
   /** The slow pace's check while it is on: tickets it refuses are not startable, so wake no one. */
   pace?: PaceCheck | undefined;
   store: Store;
+  /** FLIGHT's own session's repo. */
+  repo: string;
   seats: FlightSeatState[];
   tickets: FlightState["tickets"];
   /** Every open ticket, past the digest's cap: the idle-seat check counts them all. */
   allTickets: FlightState["tickets"];
+  /** The other crew sessions: FLIGHT runs every repo's crew, so their idle seats wake it too (#2418). */
+  crew: CrewIdleInputs[];
   items: FlightState["items"];
   areas: Record<string, string[]> | undefined;
   hubLogin: string | null;
   flightId: string | null;
   now: number;
 }): FlightWakeInputs {
-  const rules = i.areas === undefined ? null : { areas: i.areas };
-  const fits = (seat: FlightSeatState, t: FlightState["tickets"][number]): boolean => {
-    if (rules === null || Object.keys(rules.areas).length === 0) return true;
-    const label = areaLabelsOf(rules, t);
-    return (
-      label.length === 1 &&
-      areaLabelsFor(rules, seat.area).includes(label[0] ?? "") &&
-      !claimedByOther(t, i.hubLogin)
-    );
-  };
+  const rules = areaRules(i.areas);
   const pace = i.pace;
-  const ready = i.tickets.filter(
-    (t) => t.ready && (pace === undefined || paceRefusal(pace, t.ref, t.labels) === null),
-  );
-  const fit: Record<string, string[]> = {};
-  for (const seat of i.seats) {
-    if (seat.loop !== "build") continue;
-    fit[seat.id] = ready.filter((t) => fits(seat, t)).map((t) => t.ref);
-  }
+  /** Each build seat's Ready tickets that fit its area. */
+  const fitOf = (
+    seats: readonly FlightSeatState[],
+    tickets: FlightState["tickets"],
+    rules: AreaRules,
+  ): Record<string, string[]> => {
+    const fits = (seat: FlightSeatState, t: FlightState["tickets"][number]): boolean => {
+      if (rules === null || Object.keys(rules.areas).length === 0) return true;
+      const label = areaLabelsOf(rules, t);
+      return (
+        label.length === 1 &&
+        areaLabelsFor(rules, seat.area).includes(label[0] ?? "") &&
+        !claimedByOther(t, i.hubLogin)
+      );
+    };
+    const ready = tickets.filter(
+      (t) => t.ready && (pace === undefined || paceRefusal(pace, t.ref, t.labels) === null),
+    );
+    const fit: Record<string, string[]> = {};
+    for (const seat of seats) {
+      if (seat.loop !== "build") continue;
+      fit[seat.id] = ready.filter((t) => fits(seat, t)).map((t) => t.ref);
+    }
+    return fit;
+  };
+  const fit = fitOf(i.seats, i.tickets, rules);
   const seen = seenItems(i.store);
   const fresh = wakeItems({ items: i.items })
     .filter((x) => seen[itemFactId(x)] !== itemHash(i.store, x))
@@ -813,7 +844,21 @@ function wakeInputs(i: {
           .flatMap((from) => i.store.owedCommsFrom(from, flightId, i.now - FLIGHT_OWED_MS))
           .sort((a, b) => Number(a) - Number(b));
   // a seat left idle by the slow pace is the operator's wish, not a fault to wake FLIGHT about
-  const idle = i.pace ? undefined : idleSeats(i, rules, fit);
+  const idle = i.pace
+    ? undefined
+    : idleSeats(i, [
+        { repo: i.repo, seats: i.seats, open: i.allTickets, rules, fit },
+        ...i.crew.map((c) => {
+          const r = areaRules(c.areas);
+          return {
+            repo: c.repo,
+            seats: c.seats,
+            open: c.tickets,
+            rules: r,
+            fit: fitOf(c.seats, c.tickets, r),
+          };
+        }),
+      ]);
   return idle === undefined ? { fit, fresh, operator, owed } : { fit, fresh, operator, owed, idle };
 }
 
@@ -856,33 +901,48 @@ const readIdleState = (
 const idleKey = (seat: { id: string; since: number }): string => `${seat.id}:${seat.since}`;
 
 /**
- * The free build seats that have open tickets near their area (Backlog, Refinement or Ready), read from the board with no FLIGHT tokens. A ticket is near a
+ * The free build seats, in every crew session, that have open tickets near their area (Backlog,
+ * Refinement or Ready) on their session repo's board, read with no FLIGHT tokens. A ticket is near a
  * seat when its one area label is the seat's, or it has none or several (it needs triage). Each
  * seat's spell is timed on its own.
  */
 function idleSeats(
   i: Parameters<typeof wakeInputs>[0],
-  rules: { areas: Record<string, string[]> } | null,
-  fit: Record<string, string[]>,
+  groups: {
+    repo: string;
+    seats: readonly FlightSeatState[];
+    open: FlightState["tickets"];
+    rules: AreaRules;
+    fit: Record<string, string[]>;
+  }[],
 ): FlightIdleSeats | undefined {
-  const open = i.allTickets;
-  const near = (seat: FlightSeatState, t: FlightState["tickets"][number]): boolean => {
-    if (rules === null || Object.keys(rules.areas).length === 0) return true;
-    if (claimedByOther(t, i.hubLogin)) return false;
-    const label = areaLabelsOf(rules, t);
-    return label.length !== 1 || areaLabelsFor(rules, seat.area).includes(label[0] ?? "");
-  };
-  const seats = i.seats
-    .filter((x) => x.loop === "build" && x.free)
-    .map((x) => ({ id: x.id, atStop: x.atStop, near: open.filter((t) => near(x, t)) }))
-    .filter((x) => x.near.length > 0);
+  const near =
+    (rules: AreaRules) =>
+    (seat: FlightSeatState, t: FlightState["tickets"][number]): boolean => {
+      if (rules === null || Object.keys(rules.areas).length === 0) return true;
+      if (claimedByOther(t, i.hubLogin)) return false;
+      const label = areaLabelsOf(rules, t);
+      return label.length !== 1 || areaLabelsFor(rules, seat.area).includes(label[0] ?? "");
+    };
+  const seats = groups.flatMap((g) =>
+    g.seats
+      .filter((x) => x.loop === "build" && x.free)
+      .map((x) => ({
+        id: x.id,
+        repo: g.repo,
+        atStop: x.atStop,
+        near: g.open.filter((t) => near(g.rules)(x, t)),
+        fit: g.fit[x.id] ?? [],
+      }))
+      .filter((x) => x.near.length > 0),
+  );
   if (seats.length === 0) return undefined;
   const tickets = [...new Map(seats.flatMap((x) => x.near).map((t) => [t.ref, t])).values()];
   const stored = readIdleState(i.store);
   const timed = seats
     .map((x) => {
       const since = stored.seats[x.id] ?? i.now;
-      return { id: x.id, since, ms: Math.max(0, i.now - since) };
+      return { id: x.id, repo: x.repo, since, ms: Math.max(0, i.now - since) };
     })
     .sort((a, b) => a.id.localeCompare(b.id));
   // told again by the time since FLIGHT was last told, not by a seat's spell: a seat that starts
@@ -903,7 +963,7 @@ function idleSeats(
       .filter((t) => t.noStatus === true)
       .map((t) => t.ref)
       .sort(),
-    ready: [...new Set(seats.flatMap((x) => fit[x.id] ?? []))].sort(),
+    ready: [...new Set(seats.flatMap((x) => x.fit))].sort(),
     delivered: stored.delivered,
     tickets: tickets
       .map((t) => ({ ref: t.ref, title: t.title, untrustedAuthor: t.untrustedAuthor === true }))
@@ -962,13 +1022,28 @@ export function markIdleSeatsShown(store: Store, s: Pick<FlightState, "wake">, n
   );
 }
 
+/**
+ * The area rules of every crew session's repo but FLIGHT's own, for `flightState`'s `crewAreas`:
+ * the idle-seat check reads each session's seats against its own repo's areas (#2418).
+ */
+export async function crewAreas(
+  config: CcConfig,
+  areas: ((repoId: string) => Promise<Record<string, string[]> | undefined>) | undefined,
+): Promise<Record<string, Record<string, string[]> | undefined>> {
+  const own = flightSeat(config)?.session.repoId;
+  const out: Record<string, Record<string, string[]> | undefined> = {};
+  if (areas === undefined) return out;
+  for (const repo of crewRepoIds(config)) if (repo !== own) out[repo] = await areas(repo);
+  return out;
+}
+
 /** The log line for the seats idle past a 30-minute period: each one's time, and why nothing started. */
 export function idleSeatLine(idle: FlightIdleSeats, seats: FlightIdleSeats["seats"]): string {
   const why =
     idle.ready.length > 0 ? `Ready ${idle.ready.join(", ")} not started` : "no Ready ticket fits";
   const triage =
     idle.untriaged.length > 0 ? ` (${idle.untriaged.length} with no board status)` : "";
-  const named = seats.map((x) => `${x.id} ${Math.floor(x.ms / 60_000)} min`).join(", ");
+  const named = seats.map((x) => `${x.id} (${x.repo}) ${Math.floor(x.ms / 60_000)} min`).join(", ");
   return `flight watch: seat idle: ${named} with ${idle.open.length} open ticket${idle.open.length === 1 ? "" : "s"}${triage}; why: ${why}`;
 }
 
@@ -982,6 +1057,8 @@ export function flightState(i: {
   lock?: TestLockState;
   /** The repo's area labels and their globs; absent: any Ready ticket fits any build seat. */
   areas?: Record<string, string[]>;
+  /** The other crew sessions' repos' area labels, by repo (`crewAreas`); a repo absent: any ticket fits. */
+  crewAreas?: Readonly<Record<string, Record<string, string[]> | undefined>>;
   /** Files whose merge conflicts between open PRs (see flightConflicts); absent: none known. */
   conflicts?: readonly { file: string; prs: number[] }[];
 }): FlightState & TeamsDigestState {
@@ -1061,7 +1138,7 @@ export function flightState(i: {
   const open = store.openQuestions();
   const briefs = store.briefs();
 
-  const seats = mine.map((s): FlightSeatState => {
+  const seatState = (s: CrewSeatConfig, board: readonly BoardItem[]): FlightSeatState => {
     const row = store.seatSession(s.id);
     const pause = pausedSeat(store, s.id);
     const run = unended(s.id);
@@ -1098,7 +1175,8 @@ export function flightState(i: {
       openQuestion: open.some((q) => q.agentId === s.id),
       atStop: accountAtStop(config, store, runAccountId(store, run?.id ?? null, s.accountId), now),
     };
-  });
+  };
+  const seats = mine.map((s) => seatState(s, board));
 
   const questions = open
     .filter(
@@ -1163,43 +1241,60 @@ export function flightState(i: {
   };
 
   const active = store.activeTickets();
-  const waitsOf = waitReader(store, session.repoId);
-  const openTickets = board
-    .filter(
-      (b) =>
-        !b.closed &&
-        !b.labels.includes(WAITING_OPERATOR_LABEL) &&
-        inLane(b.labels, config.crew?.lane, config.crew?.laneDefault ?? false) &&
-        FLIGHT_STARTABLE.includes(hudColumnOf(b)) &&
-        !active.has(`${b.repoId}#${b.issueNumber}`) &&
-        waitsOf(b).length === 0,
-    )
-    .sort(
-      (a, b) =>
-        priorityRank(a.priority) - priorityRank(b.priority) ||
-        a.createdAt - b.createdAt ||
-        a.issueNumber - b.issueNumber,
-    )
-    .map((b) => {
-      const column = hudColumnOf(b);
+  /** A repo's open tickets FLIGHT may start, highest priority first. */
+  const openTicketsOf = (repoId: string, board: readonly BoardItem[]) => {
+    const waitsOf = waitReader(store, repoId);
+    const github = config.repos.find((r) => r.id === repoId)?.github ?? "";
+    return board
+      .filter(
+        (b) =>
+          !b.closed &&
+          !b.labels.includes(WAITING_OPERATOR_LABEL) &&
+          inLane(b.labels, config.crew?.lane, config.crew?.laneDefault ?? false) &&
+          FLIGHT_STARTABLE.includes(hudColumnOf(b)) &&
+          !active.has(`${b.repoId}#${b.issueNumber}`) &&
+          waitsOf(b).length === 0,
+      )
+      .sort(
+        (a, b) =>
+          priorityRank(a.priority) - priorityRank(b.priority) ||
+          a.createdAt - b.createdAt ||
+          a.issueNumber - b.issueNumber,
+      )
+      .map((b) => {
+        const column = hudColumnOf(b);
+        return {
+          ref: `${b.repoId}#${b.issueNumber}`,
+          arrival: {
+            source: "Board" as const,
+            arrivalId: `${b.repoId}#${b.issueNumber}`,
+            version: String(b.createdAt),
+            arrivedAt: b.createdAt,
+          },
+          title: b.title,
+          untrustedAuthor: !trustedAuthor(store, github, b.author, now),
+          column,
+          priority: b.priority,
+          labels: b.labels,
+          ready: column === "Ready" || b.labels.includes(READY_LABEL),
+          ...(b.status.trim() === "" ? { noStatus: true } : {}),
+          blockedBy: b.blockedBy.filter((x) => x.closed).map((x) => x.ref),
+          laneLabel: b.labels.find((l) => l.startsWith(LANE_LABEL_PREFIX)) ?? null,
+          assignees: b.assignees ?? [],
+        };
+      });
+  };
+  const openTickets = openTicketsOf(session.repoId, board);
+  // FLIGHT runs every crew session: the others' build seats and boards feed the idle-seat check (#2418)
+  const otherCrew = (config.crew?.sessions ?? [])
+    .filter((x) => x.id !== session.id)
+    .map((x) => {
+      const board = store.board(x.repoId);
       return {
-        ref: `${b.repoId}#${b.issueNumber}`,
-        arrival: {
-          source: "Board" as const,
-          arrivalId: `${b.repoId}#${b.issueNumber}`,
-          version: String(b.createdAt),
-          arrivedAt: b.createdAt,
-        },
-        title: b.title,
-        untrustedAuthor: !trustedAuthor(store, repo?.github ?? "", b.author, now),
-        column,
-        priority: b.priority,
-        labels: b.labels,
-        ready: column === "Ready" || b.labels.includes(READY_LABEL),
-        ...(b.status.trim() === "" ? { noStatus: true } : {}),
-        blockedBy: b.blockedBy.filter((x) => x.closed).map((x) => x.ref),
-        laneLabel: b.labels.find((l) => l.startsWith(LANE_LABEL_PREFIX)) ?? null,
-        assignees: b.assignees ?? [],
+        repo: x.repoId,
+        seats: x.seats.filter((s) => !s.retiring).map((s) => seatState(s, board)),
+        tickets: openTicketsOf(x.repoId, board),
+        areas: i.crewAreas?.[x.repoId],
       };
     });
   // the digest lists the first FLIGHT_TICKETS_LISTED; the idle-seat check reads all of them
@@ -1545,9 +1640,11 @@ export function flightState(i: {
       wakeInputs({
         pace: paceStartCheck(store, config, now),
         store,
+        repo: session.repoId,
         seats,
         tickets,
         allTickets: openTickets,
+        crew: otherCrew,
         items,
         areas: i.areas,
         hubLogin: i.hubLogin ?? null,
