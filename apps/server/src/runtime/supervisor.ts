@@ -288,15 +288,18 @@ import {
   CMUX_DIALOG_REPORT_MS,
   CMUX_NOT_ANSWERING,
   CMUX_RESTORED_WITHOUT_SETTINGS,
+  CMUX_STOPPED_BY_HUB,
   CMUX_WORKSPACE_PREFIX,
   type CmuxDialog,
   type CmuxSaved,
   claudeConfigDir,
   claudeTranscript,
   cmuxDialogReason,
+  cmuxHubStopKey,
   cmuxKeeperKey,
   cmuxSourceKey,
   cmuxWorkspaceKey,
+  type HubStop,
   startCmuxSession,
   stopSeatClaude,
   withKeeperFallback,
@@ -1175,7 +1178,37 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     store.setSetting(cmuxWorkspaceKey(runId), JSON.stringify(state));
     if (state.source !== undefined)
       store.setSetting(cmuxSourceKey(runId), JSON.stringify(state.source));
+    // a resume's new Claude: a kept stop of the run's earlier one no longer ends it
+    if (state.pid !== null && savedHubStop(runId)?.pid !== state.pid)
+      store.deleteSetting(cmuxHubStopKey(runId));
   }
+  /**
+   * A stop the hub made of an open run's Claude outside its session, kept from its start until the
+   * run ends (removeRunFiles): a hub that goes down meanwhile still ends it as the hub's stop (#2441).
+   */
+  function keepHubStop(runId: string, stop: HubStop | null): void {
+    if (stop === null) store.deleteSetting(cmuxHubStopKey(runId));
+    else if (store.run(runId)?.endedAt === null)
+      store.setSetting(cmuxHubStopKey(runId), JSON.stringify(stop));
+  }
+  /** A stop the hub made of an open run's Claude, kept until the run ends (#2441). */
+  const savedHubStop = (runId: string): HubStop | null => {
+    const v = parseJson<unknown>(store.getSetting(cmuxHubStopKey(runId)), null) as {
+      workspace?: unknown;
+      pid?: unknown;
+      pidStart?: unknown;
+      at?: unknown;
+    } | null;
+    if (typeof v?.workspace !== "string" || typeof v.pid !== "number" || typeof v.at !== "number")
+      return null;
+    return {
+      runId,
+      workspace: v.workspace,
+      pid: v.pid,
+      ...(typeof v.pidStart === "number" ? { pidStart: v.pidStart } : {}),
+      at: v.at,
+    };
+  };
   /**
    * Closes the cmux workspace a run holds, and forgets it. False when cmux would not close it and
    * its Claude may still run, or cmux still lists it: a dead Claude does not close its workspace,
@@ -1705,7 +1738,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
 
   function onExit(
     l: Live,
-    e: { code: number | null; signal: string | null; reason?: string; retake?: true },
+    e: { code: number | null; signal: string | null; reason?: string; retake?: true; at?: number },
   ): void {
     const seatId = l.info.seat.id;
     const transferPending = transferState(l.run.id)?.pending === true;
@@ -1716,8 +1749,10 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       e.reason ?? null,
     ].filter((p) => p !== null);
     if (how.length === 0) how.push("unknown");
+    // the hub stopped its Claude, through this session or another of the run's (#2441): no crash
+    const hubEnded = l.ending !== null || e.reason === CMUX_STOPPED_BY_HUB;
     log(
-      `${seatId}: run ${l.run.id}'s CLI exited, ${transferPending ? "as part of its pending account transfer" : e.reason === CMUX_RESTORED_WITHOUT_SETTINGS ? "ended by the hub's cmux restore" : l.ending !== null ? `ended by ${l.endedBy ?? "the hub"}` : stopping ? "as the hub stops" : "on its own"} (${how.join(", ")})`,
+      `${seatId}: run ${l.run.id}'s CLI exited, ${transferPending ? "as part of its pending account transfer" : e.reason === CMUX_RESTORED_WITHOUT_SETTINGS ? "ended by the hub's cmux restore" : hubEnded ? `ended by ${l.endedBy ?? "the hub"}` : stopping ? "as the hub stops" : "on its own"} (${how.join(", ")})`,
     );
     if (transferPending) return;
     if (e.reason === CMUX_NOT_ANSWERING) {
@@ -1778,7 +1813,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     const resumeWindowMs = deps.resumeWindowMs ?? RESUME_WINDOW_MS;
     if (
       !reportedExit &&
-      l.ending === null &&
+      !hubEnded &&
       l.endedBy === null &&
       !(l.spawnedAt !== null && Date.now() - l.spawnedAt < resumeWindowMs) &&
       freshEligible(l) &&
@@ -1816,8 +1851,8 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     const byEngine = l.endedBy === "engine";
     l.run = {
       ...l.run,
-      endedAt: byEngine ? (l.run.endedAt ?? now()) : now(),
-      status: l.ending !== null || reportedExit ? "ok" : "failed",
+      endedAt: byEngine ? (l.run.endedAt ?? now()) : (e.at ?? now()),
+      status: hubEnded || reportedExit ? "ok" : "failed",
     };
     fold(l, true);
     const fresh = store.run(l.run.id);
@@ -1827,7 +1862,10 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     const isCheck = checkRuns.has(l.run.id);
     if (
       !isCheck &&
-      (l.endedBy === null || parked === "silent" || parked === "budget" || failedReview)
+      ((l.endedBy === null && e.reason !== CMUX_STOPPED_BY_HUB) ||
+        parked === "silent" ||
+        parked === "budget" ||
+        failedReview)
     )
       noteMissingReport(
         l.info,
@@ -1851,7 +1889,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     // read before the seat row changes
     const worktree = store.seatSession(seatId)?.worktree ?? null;
     void dropScratch(l.info, l.run.id, l.run.seq, worktree);
-    if (l.ending !== null) {
+    if (hubEnded) {
       setSeat(seatId, { state: l.hold ? "stopped" : "idle", reason: null, runId: null });
     } else if (isCheck || reportedExit) {
       // a check that died is the check's answer, not an error on the seat
@@ -3010,6 +3048,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
               ? {}
               : { seatWorkspace: store.getSetting(cmuxSeatWorkspaceKey(info.seat.id)) as string }),
             save: (saved) => keepWorkspace(run.id, saved),
+            keepHubStop: (stop) => keepHubStop(run.id, stop),
             log,
             unsent: unsentToFlight(info.seat.id, run.id, run.ticket),
             ...(deps.cmuxSubmitCheckMs === undefined
@@ -3154,6 +3193,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     pendingPromptVersions.delete(runId);
     store.deleteSetting(cmuxSourceKey(runId));
     store.deleteSetting(cmuxKeeperKey(runId));
+    store.deleteSetting(cmuxHubStopKey(runId));
     void deps.reviewPreviews?.close(runId);
     try {
       if (keeperAlive(crewKeeperDir(deps.dbPath, runId))) return;
@@ -4095,8 +4135,48 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     | { kind: "gone"; version: null }
   > {
     const gone = { kind: "gone", version: null } as const;
-    const saved = savedWorkspace(runId);
     const run = store.run(runId);
+    // the hub was stopping the run's Claude when it went down, and that Claude is gone: the run
+    // ends as that stop, at its time, through a session over it (#2441)
+    const stop = savedHubStop(runId);
+    if (
+      stop !== null &&
+      !pidAlive(stop.pid) &&
+      cmux !== null &&
+      run !== null &&
+      row.cliSessionId !== null
+    ) {
+      const durable = store.getSetting(cmuxSeatWorkspaceKey(row.seatId)) === stop.workspace;
+      log(
+        `${row.seatId}: run ${runId}'s Claude (pid ${stop.pid}) is gone; the hub had stopped it at ${new Date(stop.at).toISOString()}`,
+      );
+      return {
+        kind: "attached",
+        session: attachCmuxSession({
+          cmux,
+          name: `${row.seatId} · ${run.ticket ?? ""}`,
+          cwd: row.worktree ?? "",
+          command: deps.command ?? CLAUDE_COMMAND,
+          args: [],
+          env: {},
+          dir: crewKeeperDir(deps.dbPath, runId),
+          transcriptPath: run.transcriptPath,
+          cliSessionId: row.cliSessionId,
+          runId,
+          messageDir: join(seatTmp(runId), "mc-messages"),
+          save: (state) => keepWorkspace(runId, state),
+          log,
+          workspace: stop.workspace,
+          ...(durable ? { seatWorkspace: stop.workspace } : {}),
+          pid: stop.pid,
+          ...(stop.pidStart === undefined ? {} : { pidStart: stop.pidStart }),
+          source: null,
+          hubStop: stop,
+        }),
+        hello: { spawn: runId, lines: 0, awaiting: false },
+      };
+    }
+    const saved = savedWorkspace(runId);
     if (
       cmux === null ||
       saved === null ||
@@ -4146,6 +4226,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       messageDir,
       claudeConfigDir: claudeConfigDir(process.env),
       save: (state) => keepWorkspace(runId, state),
+      keepHubStop: (stop) => keepHubStop(runId, stop),
       log,
       unsent: unsentToFlight(row.seatId, runId, run.ticket),
       ...(deps.cmuxSubmitCheckMs === undefined ? {} : { submitCheckMs: deps.cmuxSubmitCheckMs }),
