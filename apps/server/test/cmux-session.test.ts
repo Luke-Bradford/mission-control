@@ -677,6 +677,51 @@ describe("startCmuxSession", () => {
       await h.session.close();
     });
 
+    it("presses no Enter on a permission dialog that opens once the line is taken", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const text = "Mission Control sent you a message. Read /tmp/m/1.md and act on it.";
+      const { cmux, shown } = promptCmux(() => true);
+      const rule = "─".repeat(40);
+      // Claude echoes the line in its history and asks to read the message file
+      const dialog = `❯ ${text}\n\n⏺ Read(/tmp/m/1.md)\n${rule}\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, allow reading from m/\n   3. No, and tell Claude what to do differently (esc)\n\n Esc to cancel\n`;
+      const read = cmux.readScreen;
+      cmux.readScreen = async (ws, lines) =>
+        shown.submitted.length > 0 ? dialog : read(ws, lines);
+      const unsent: string[] = [];
+      const h = start({ cmux, unsent: (t) => unsent.push(t) });
+      await h.session.ready;
+      h.session.send(text);
+      await wait(() => shown.submitted.length === 1);
+      await new Promise((r) => setTimeout(r, 300));
+      expect(shown.enters).toBe(1);
+      expect(unsent).toEqual([]);
+      await h.session.close();
+    });
+
+    it("presses no Enter while a dialog is open, even with the hub's line still showing as the input box", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const text = "hello there, a hub message";
+      const { cmux, shown } = promptCmux(() => false);
+      const rule = "─".repeat(40);
+      const read = cmux.readScreen;
+      cmux.readScreen = async (ws, lines) =>
+        shown.enters > 0
+          ? `${rule}\n❯ ${text}\n${rule}\n Allow this?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n`
+          : read(ws, lines);
+      const unsent: string[] = [];
+      const h = start({ cmux, unsent: (t) => unsent.push(t) });
+      await h.session.ready;
+      h.session.send(text);
+      await new Promise((r) => setTimeout(r, 300));
+      expect(shown.enters).toBe(1);
+      expect(unsent).toEqual([]);
+      await h.session.close();
+    });
+
     it("keeps looking when a screen read fails, and tells FLIGHT when it never sees the line go", async () => {
       patch((s) => {
         s.claudePid = ALIVE;
@@ -782,6 +827,16 @@ describe("startCmuxSession", () => {
     expect(promptState(`❯ ${text.slice(0, 50)}\n    ${text.slice(50)}\n${rule}`, text)).toBe(
       "other",
     );
+    // the hub's line echoed in history above a permission dialog is not the input box
+    expect(
+      promptState(
+        `❯ ${text}\n\n⏺ Read(/tmp/mdx/abc/mc-messages/1.md)\n${rule}\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, allow reading from mc-messages/\n   3. No, and tell Claude what to do differently (esc)\n`,
+        text,
+      ),
+    ).toBe("other");
+    // nor is a line with nothing below it that closes the input box
+    expect(promptState(`❯ ${text}`, text)).toBe("other");
+    expect(promptState(`❯ ${text}\n\n⏺ Working…`, text)).toBe("other");
     // a collapsed paste: the hub cannot read what it holds
     expect(promptState(`❯ [Pasted text #1 +0 lines]\n${rule}`, text)).toBe("unknown");
   });

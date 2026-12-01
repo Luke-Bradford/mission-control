@@ -288,13 +288,21 @@ export function promptState(screen: string, text: string): "ours" | "unknown" | 
   const boxed = /[│|]/.test(indent);
   const trimRow = (r: string) => (boxed ? r.replace(/[│|]\s*$/, "") : r).replace(/\s+$/, "");
   const parts = [trimRow(content)];
-  // a wrapped prompt goes on below until the rule, the box's bottom, a blank row or the footer
+  // a wrapped prompt goes on below until the rule, the box's bottom or the footer. Only those close
+  // the live input box: a blank row or the screen's end means the row is a line in the history,
+  // such as the hub's own line echoed above a dialog (#2425).
+  let closed = false;
   for (const r of rows.slice(at + 1)) {
+    if (RULE.test(r) || /^\s*╰/.test(r) || /\? for shortcuts/.test(r)) {
+      closed = true;
+      break;
+    }
     const bare = r.replace(/^\s*[│|]/, "").replace(/[│|]\s*$/, "");
-    if (RULE.test(r) || /^\s*╰/.test(r) || /\? for shortcuts/.test(r) || bare.trim() === "") break;
+    if (bare.trim() === "") break;
     if (!r.startsWith(indent)) return "other";
     parts.push(trimRow(r.slice(indent.length)));
   }
+  if (!closed) return "other";
   if (COLLAPSED_PASTE.test(parts.join(" "))) return "unknown";
   const want = text.replace(/\s+$/, "");
   if (want === "" || parts[0] === "") return "other";
@@ -1522,7 +1530,8 @@ function createCmuxDriver(
   /**
    * A Claude still drawing its first screen can drop the Enter after a paste (#2425): while the
    * prompt still shows the hub's own message, whole, Enter is pressed again, a few times at most.
-   * A screen that cannot be read, or a collapsed paste, is looked at again but gets no Enter. Not
+   * An open dialog ends the watch with no Enter: the line was taken, and the dialog path answers
+   * it. A screen that cannot be read, or a collapsed paste, is looked at again but gets no Enter. Not
    * seen gone by the last look, it is logged and FLIGHT is told, so a stuck seat is never silent.
    */
   async function submitted(text: string): Promise<void> {
@@ -1533,7 +1542,10 @@ function createCmuxDriver(
       if (!alive || closing) return;
       let seen: ReturnType<typeof promptState>;
       try {
-        seen = promptState(await i.cmux.readScreen(workspace), text);
+        const screen = await i.cmux.readScreen(workspace);
+        // a dialog open means Claude took the line and is asking: an Enter would answer it
+        if (dialogOpen(screen)) return;
+        seen = promptState(screen, text);
       } catch (e) {
         log(
           `${i.name}: could not read the prompt after a send: ${e instanceof Error ? e.message : e}`,
