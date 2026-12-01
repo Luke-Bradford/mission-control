@@ -8,7 +8,7 @@ import {
 } from "@mc/core";
 import { beforeEach, describe, expect, it } from "vitest";
 import { collectFlow } from "../src/collectors/flow.ts";
-import { type Gql, GqlError, makeGql } from "../src/collectors/github.ts";
+import { type Gql, GqlError, GqlTransportError, makeGql } from "../src/collectors/github.ts";
 import type { CcConfig } from "../src/config.ts";
 import { Store } from "../src/store.ts";
 import { telemetry } from "../src/telemetry/telemetry.ts";
@@ -662,6 +662,56 @@ describe("collectFlow failure", () => {
     await run(stub({}, {}, () => true).gql);
     expect(store.flowIssues(since)).toHaveLength(1);
     expect(status()?.ok).toBe(false);
+  });
+
+  it("splits a batch GitHub answers with 502 until the pieces succeed", async () => {
+    const items = Array.from({ length: 25 }, (_, k) => board(k + 1));
+    store.replaceBoard("shop-app", items);
+    store.upsertPullRequests("shop-app", [pr(10), pr(11), pr(12)], 0);
+    const issues = Object.fromEntries(
+      items.map((i) => [i.issueNumber, timeline(ev("Ready", 3), ev("Done", 1))]),
+    );
+    const prs = { 10: commits("SUCCESS"), 11: commits("SUCCESS"), 12: commits("SUCCESS") };
+    const ok = stub(issues, prs).gql;
+    const calls: number[] = [];
+    // GitHub times out a query with more than 6 aliased lookups.
+    const gql: Gql = async (q, v) => {
+      const size = [...q.matchAll(/a\d+: (issue|pullRequest)\(number:/g)].length;
+      calls.push(size);
+      if (size > 6) throw new GqlTransportError("github: HTTP 502", 502);
+      return ok(q, v);
+    };
+    await run(gql);
+    expect(status()).toMatchObject({ ok: true, error: null });
+    expect(store.flowIssues(since)).toHaveLength(25);
+    expect(store.flowPrs(since)).toHaveLength(3);
+    expect(calls.every((size) => size <= FLOW_BATCH)).toBe(true);
+  });
+
+  it("fails when even one lookup gets a 5xx, without trying the rest", async () => {
+    const items = Array.from({ length: 40 }, (_, k) => board(k + 1));
+    store.replaceBoard("shop-app", items);
+    const calls: number[] = [];
+    const gql: Gql = async (q) => {
+      calls.push([...q.matchAll(/a\d+: issue\(number:/g)].length);
+      throw new GqlTransportError("github: HTTP 502", 502);
+    };
+    await run(gql);
+    expect(status()).toMatchObject({ ok: false });
+    expect(status()?.error).toContain("github: HTTP 502");
+    expect(calls).toEqual([20, 10, 5, 2, 1]);
+  });
+
+  it("does not split a batch on a rate-limited answer", async () => {
+    store.replaceBoard("shop-app", [board(1), board(2)]);
+    const calls: number[] = [];
+    const gql: Gql = async (q) => {
+      calls.push(1);
+      throw new GqlTransportError("github: HTTP 403", 403, null, true);
+    };
+    await run(gql);
+    expect(status()).toMatchObject({ ok: false });
+    expect(calls).toHaveLength(1);
   });
 
   it("records a failure from the next successful run as ok again", async () => {

@@ -19,7 +19,9 @@ import {
   errMsg,
   type Gql,
   GqlError,
+  GqlTransportError,
   isObj,
+  isTransient,
   ms,
   parseChecks,
   path,
@@ -96,6 +98,31 @@ async function batch(
   return out;
 }
 
+/**
+ * A batch GitHub answers with a 5xx (a query too heavy to finish in time, as with a long issue
+ * history) is read again as two halves, down to one lookup. A single lookup that still fails
+ * throws, so an outage stops after a few calls rather than trying every item alone.
+ */
+async function splitBatch(
+  gql: Gql,
+  repo: Repo,
+  field: "issue" | "pullRequest",
+  fields: string,
+  numbers: number[],
+): Promise<Map<number, unknown>> {
+  try {
+    return await batch(gql, repo, field, fields, numbers);
+  } catch (e) {
+    // A 5xx only: a dropped connection (status null) says nothing about the query's size.
+    const serverError = e instanceof GqlTransportError && e.status !== null && isTransient(e);
+    if (numbers.length <= 1 || !serverError) throw e;
+    const half = Math.floor(numbers.length / 2);
+    const first = await splitBatch(gql, repo, field, fields, numbers.slice(0, half));
+    const second = await splitBatch(gql, repo, field, fields, numbers.slice(half));
+    return new Map([...first, ...second]);
+  }
+}
+
 async function readAll(
   gql: Gql,
   repo: Repo,
@@ -105,7 +132,7 @@ async function readAll(
 ): Promise<Map<number, unknown>> {
   const out = new Map<number, unknown>();
   for (let i = 0; i < numbers.length; i += FLOW_BATCH) {
-    const got = await batch(gql, repo, field, fields, numbers.slice(i, i + FLOW_BATCH));
+    const got = await splitBatch(gql, repo, field, fields, numbers.slice(i, i + FLOW_BATCH));
     for (const [n, v] of got) out.set(n, v);
   }
   return out;
