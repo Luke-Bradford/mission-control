@@ -81,10 +81,12 @@ import { collaborator } from "../src/flight/collaborators.ts";
 import * as retrospective from "../src/flight/retrospective.ts";
 import {
   flightLoopHeartbeat,
+  idleSeatWake,
   markFlightSignalsShown,
   observeFlightChecks,
   observeFlightMain,
   recordSeatCall,
+  recordSeatCallForFlight,
 } from "../src/flight/signals.ts";
 import {
   deliveredFacts,
@@ -5104,6 +5106,51 @@ describe("the pace of FLIGHT's re-wake", () => {
 });
 
 describe("a seat's call to FLIGHT", () => {
+  it("wakes FLIGHT within one tick for a freed seat in another repo", async () => {
+    watch.stop();
+    makeWatch({ config: multi });
+    liveCrew();
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    sendCalls = [];
+    recordSeatCallForFlight(multi, store, "eb", {
+      seat: "guido-eb",
+      reason: "Free after #5, but no Ready ticket fits: eb#6 is in area:web, not GUIDO-EB's area.",
+      ref: "eb#5",
+      at: nowMs,
+    });
+    bus.emit("attention");
+    nowMs += FLIGHT_DEBOUNCE_MS;
+    await vi.advanceTimersByTimeAsync(FLIGHT_DEBOUNCE_MS);
+    expect(sendCalls).toHaveLength(1);
+    expect(sendCalls[0]?.text).toContain("guido-eb calls FLIGHT about eb#5");
+  });
+
+  it("wakes FLIGHT once naming the idle seat after another repo's close leaves Ready empty", async () => {
+    watch.stop();
+    makeWatch({ config: multi });
+    liveCrew();
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    sendCalls = [];
+    // main.ts hands this exact callback to the engine as wakeFlightIfIdle
+    const wakeFlightIfIdle = idleSeatWake(
+      multi,
+      store,
+      () => nowMs,
+      () => bus.emit("attention"),
+    );
+    wakeFlightIfIdle("guido-eb", "eb", 5);
+    // a second pass over the same merged close is the same call
+    wakeFlightIfIdle("guido-eb", "eb", 5);
+    nowMs += FLIGHT_DEBOUNCE_MS;
+    await vi.advanceTimersByTimeAsync(FLIGHT_DEBOUNCE_MS);
+    expect(sendCalls).toHaveLength(1);
+    expect(sendCalls[0]?.text).toContain(
+      "guido-eb calls FLIGHT about eb#5: No Ready ticket after closing #5; promote the next ticket.",
+    );
+  });
+
   it("wakes FLIGHT within one tick with the seat's reason", async () => {
     liveCrew();
     watch.start();
