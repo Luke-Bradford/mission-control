@@ -987,6 +987,46 @@ describe("a Claude run in cmux", () => {
     );
   });
 
+  // #2449: the Claude was still running when the restarted hub attached, and went later
+  it("a hub restarted while the Claude it was stopping still runs ends the run as that stop when it goes", async () => {
+    const claude = spawn("sleep", ["60"], { stdio: "ignore" });
+    fakeCmux({ claudePid: claude.pid });
+    const first = make({ cmuxState: stateFile() });
+    first.sup.start();
+    const { runId } = await first.sup.startRun("guido-1", 42);
+    await untilStarted(() => expect(briefs()).toHaveLength(1));
+    lifecycle("running");
+    await until(() => expect(seatState("guido-1")).toBe("running"));
+    const saved = JSON.parse(store.getSetting(cmuxWorkspaceKey(runId)) as string);
+    // the stop the old hub kept as it began; its /exit has not taken effect when the hub goes down
+    const at = Date.now() - 1000;
+    store.setSetting(
+      cmuxHubStopKey(runId),
+      JSON.stringify({
+        runId,
+        workspace: saved.workspace,
+        pid: claude.pid,
+        pidStart: processInfo(claude.pid as number)?.startedAt,
+        at,
+      }),
+    );
+    await first.sup.stopAll();
+    reopenStore();
+
+    const second = make({ cmuxState: stateFile() });
+    second.sup.start();
+    await until(() => expect(second.sup.sessionAlive?.("guido-1")).toBe(true));
+    expect(store.run(runId)?.endedAt).toBeNull();
+    claude.kill("SIGKILL");
+
+    await until(() => expect(store.run(runId)?.endedAt).not.toBeNull());
+    expect(store.run(runId)?.endedAt).toBe(at);
+    expect(store.run(runId)?.status).toBe("ok");
+    expect(second.log).not.toHaveBeenCalledWith(
+      expect.stringContaining("the Claude process in cmux ended"),
+    );
+  });
+
   // #2371: a loop run's Claude gone just after its push left its draft PR with no run
   it("a loop run whose Claude exits just after its report and push stays open on its seat, for the engine to set aside", async () => {
     const claude = spawn("sleep", ["60"], { stdio: "ignore" });

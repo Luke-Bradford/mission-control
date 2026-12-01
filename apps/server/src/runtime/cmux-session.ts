@@ -243,7 +243,6 @@ export async function stopSeatClaude(
         ? `by signal only: another Claude (pid ${others.join(", ")}) is in the workspace`
         : "by signal only: cmux does not list it in the workspace";
   }
-  log(`stopping ${whose} (${opts.reason ?? "no reason given"}), ${how}`);
   let stop: HubStop | null = null;
   if (opts.runId !== undefined) {
     const pidStart = opts.pidStart ?? processInfo(pid)?.startedAt;
@@ -257,6 +256,8 @@ export async function stopSeatClaude(
     stopsUnderway.add(`${stop.runId}:${pid}`);
     tellHubStop(stop, "stopping");
   }
+  // logged after the stop is kept: a restart after this line always finds the record (#2449)
+  log(`stopping ${whose} (${opts.reason ?? "no reason given"}), ${how}`);
   let stopped = false;
   try {
     if (typed) {
