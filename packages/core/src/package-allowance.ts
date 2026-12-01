@@ -375,27 +375,6 @@ function recordReferenced(id: string, lock: Record<string, unknown>): boolean {
   return false;
 }
 
-/** Whether an allowed package's replaced snapshot was the old record's only parent. */
-function orphanedByAllowedUpgrade(
-  id: string,
-  before: Record<string, unknown>,
-  after: Record<string, unknown>,
-  allowed: readonly AllowedPackage[],
-): boolean {
-  if (!isObject(before.snapshots) || !isObject(after.snapshots)) return false;
-  const name = recordPackageName(id);
-  const version = recordVersion(id);
-  for (const [snapshotId, snapshot] of Object.entries(before.snapshots)) {
-    if (!isObject(snapshot) || !isAllowedRecord(snapshotId, allowed)) continue;
-    const refers = PEER_FIELDS.some((field) => {
-      const deps = snapshot[field];
-      return isObject(deps) && Object.hasOwn(deps, name) && atVersion(deps[name], version);
-    });
-    if (refers && !Object.hasOwn(after.snapshots, snapshotId)) return true;
-  }
-  return false;
-}
-
 /**
  * What goes beyond the named packages in a parsed pnpm lockfile: each importer may only gain
  * direct entries for them, resolved at the named version (a peer suffix allowed). `packages` and
@@ -429,7 +408,7 @@ export function lockfileProblems(
       if (!Object.hasOwn(now, id)) {
         if (
           !isAllowedRecord(id, allowed) &&
-          (recordReferenced(id, after) || !orphanedByAllowedUpgrade(id, b, after, allowed)) &&
+          recordReferenced(id, after) &&
           (key !== "snapshots" || !rekeyed(id, record, was, now, allowed))
         ) {
           problems.push(`removes ${key} ${id}`);

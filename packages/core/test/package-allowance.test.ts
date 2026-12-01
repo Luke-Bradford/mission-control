@@ -230,6 +230,40 @@ describe("lockfileProblems", () => {
     ).toEqual(["removes packages cookie@1.0.1"]);
   });
 
+  it("accepts orphaned records below the first transitive dependency", () => {
+    const before = {
+      ...lock(
+        { "react-router": { specifier: "7.5.0", version: "7.5.0" } },
+        {
+          "react-router@7.5.0": { resolution: { integrity: "sha512-router-old" } },
+          "middleware@1.0.0": { resolution: { integrity: "sha512-middleware-old" } },
+          "cookie@1.0.1": { resolution: { integrity: "sha512-cookie-old" } },
+        },
+      ),
+      snapshots: {
+        "react-router@7.5.0": { dependencies: { middleware: "1.0.0" } },
+        "middleware@1.0.0": { dependencies: { cookie: "1.0.1" } },
+        "cookie@1.0.1": {},
+      },
+    };
+    const after = {
+      ...lock(
+        { "react-router": { specifier: "7.5.2", version: "7.5.2" } },
+        {
+          "react-router@7.5.2": { resolution: { integrity: "sha512-router-new" } },
+          "middleware@1.1.0": { resolution: { integrity: "sha512-middleware-new" } },
+          "cookie@1.0.2": { resolution: { integrity: "sha512-cookie-new" } },
+        },
+      ),
+      snapshots: {
+        "react-router@7.5.2": { dependencies: { middleware: "1.1.0" } },
+        "middleware@1.1.0": { dependencies: { cookie: "1.0.2" } },
+        "cookie@1.0.2": {},
+      },
+    };
+    expect(lockfileProblems(before, after, [ROUTER])).toEqual([]);
+  });
+
   it("accepts importer entries added for named packages, with new transitive packages", () => {
     const before = lock({ zod: { specifier: "^4.0.0", version: "4.1.0" } });
     const after = lock(
@@ -274,17 +308,13 @@ describe("lockfileProblems", () => {
     ).toEqual([]);
   });
 
-  it("refuses removal of Object prototype-shaped importers and lock records", () => {
+  it("accepts unreferenced prototype-shaped lock records but refuses an importer", () => {
     const before = {
       ...lock({}, { constructor: {} }),
       importers: { constructor: {} },
       snapshots: { constructor: {} },
     };
-    expect(lockfileProblems(before, lock({}), [])).toEqual([
-      "removes packages constructor",
-      "removes snapshots constructor",
-      "removes importer constructor",
-    ]);
+    expect(lockfileProblems(before, lock({}), [])).toEqual(["removes importer constructor"]);
   });
 
   it("refuses a named package resolved at another version", () => {
@@ -331,9 +361,7 @@ describe("lockfileProblems", () => {
         [HYP],
       ),
     ).toEqual(["changes snapshots zod@4.1.0"]);
-    expect(lockfileProblems(before, { ...grown, snapshots: {} }, [HYP])).toEqual([
-      "removes snapshots zod@4.1.0",
-    ]);
+    expect(lockfileProblems(before, { ...grown, snapshots: {} }, [HYP])).toEqual([]);
   });
 
   it("refuses a new snapshot without its package record", () => {
@@ -418,7 +446,7 @@ describe("lockfileProblems", () => {
             [MYSQL2],
           ),
         ).toEqual([
-          `removes snapshots drizzle-orm@${OLD_DRIZZLE}`,
+          ...(version === rebased ? [] : [`removes snapshots drizzle-orm@${OLD_DRIZZLE}`]),
           ...(version === rebased
             ? [`adds snapshots drizzle-orm@${version} without a packages record`]
             : []),
