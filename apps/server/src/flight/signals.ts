@@ -48,7 +48,7 @@ import { overrunText, tickLogOf } from "../engine/ticks.ts";
 import { storedSeatWaiting } from "../hud/seat-waiting.ts";
 import { parseJson } from "../json.ts";
 import type { Store } from "../store.ts";
-import { crewRepoIds, crewSeats } from "./seat.ts";
+import { crewRepoIds, crewSeats, flightSeat } from "./seat.ts";
 
 /** A check run's conclusion when it was cancelled, not failed. */
 const CANCELLED = "CANCELLED";
@@ -907,4 +907,17 @@ export function recordSeatCall(store: Store, repo: string, call: SeatCall): bool
   );
   save(store, repo, state);
   return true;
+}
+
+/**
+ * Records a seat's call where FLIGHT reads its wake facts. Calls from another crew session must
+ * not stay in that session's repository signal record, because FLIGHT watches its own session.
+ */
+export function recordSeatCallForFlight(
+  config: CcConfig,
+  store: Store,
+  repo: string,
+  call: SeatCall,
+): boolean {
+  return recordSeatCall(store, flightSeat(config)?.session.repoId ?? repo, call);
 }

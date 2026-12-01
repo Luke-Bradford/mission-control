@@ -84,6 +84,7 @@ import {
   markFlightSignalsShown,
   observeFlightChecks,
   observeFlightMain,
+  recordSeatCallForFlight,
   recordSeatCall,
 } from "../src/flight/signals.ts";
 import {
@@ -5104,6 +5105,26 @@ describe("the pace of FLIGHT's re-wake", () => {
 });
 
 describe("a seat's call to FLIGHT", () => {
+  it("wakes FLIGHT within one tick for a freed seat in another repo", async () => {
+    watch.stop();
+    makeWatch({ config: multi });
+    liveCrew();
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    sendCalls = [];
+    recordSeatCallForFlight(multi, store, "eb", {
+      seat: "guido-eb",
+      reason: "Free after #5, but no Ready ticket fits: eb#6 is in area:web, not GUIDO-EB's area.",
+      ref: "eb#5",
+      at: nowMs,
+    });
+    bus.emit("attention");
+    nowMs += FLIGHT_DEBOUNCE_MS;
+    await vi.advanceTimersByTimeAsync(FLIGHT_DEBOUNCE_MS);
+    expect(sendCalls).toHaveLength(1);
+    expect(sendCalls[0]?.text).toContain("guido-eb calls FLIGHT about eb#5");
+  });
+
   it("wakes FLIGHT within one tick with the seat's reason", async () => {
     liveCrew();
     watch.start();

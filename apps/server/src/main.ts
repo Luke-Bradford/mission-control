@@ -105,7 +105,7 @@ import { MergeConflicts } from "./flight/merge-conflicts.ts";
 import { deliversToFlight, readFlightMode } from "./flight/mode.ts";
 import { operatorCall } from "./flight/operator-call.ts";
 import { flightSeat } from "./flight/seat.ts";
-import { recordSeatCall } from "./flight/signals.ts";
+import { recordSeatCallForFlight } from "./flight/signals.ts";
 import { createCrewTidy } from "./flight/tidy.ts";
 import { createFlightTools } from "./flight/tools.ts";
 import { createFlightWatch } from "./flight/watch.ts";
@@ -1105,7 +1105,7 @@ export async function main(): Promise<void> {
         issue,
       ),
     wakeFlightIfIdle: (seatId, repoId, issue) => {
-      recordSeatCall(store, repoId, {
+      recordSeatCallForFlight(config, store, repoId, {
         seat: seatId,
         reason: `No Ready ticket after closing #${issue}; promote the next ticket.`,
         ref: `${repoId}#${issue}`,
@@ -1122,7 +1122,7 @@ export async function main(): Promise<void> {
       if (skipped.length === 0) return;
       const shown = skipped.slice(0, NOTHING_FITS_SHOWN);
       const more = skipped.length - shown.length;
-      recordSeatCall(store, repoId, {
+      recordSeatCallForFlight(config, store, repoId, {
         seat: seatId,
         reason: `Free after #${issue}, but no Ready ticket fits: ${shown.join(" ")}${more > 0 ? ` And ${more} more.` : ""}`,
         ref: `${repoId}#${issue}`,
