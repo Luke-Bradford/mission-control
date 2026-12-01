@@ -47,7 +47,7 @@ export interface CrewTidyDeps {
   /** The supervisor's starting set: a worktree a run is starting in, from install until its seat points at it. */
   isStarting?: (path: string) => boolean;
   /** Stops app panes only when they still run from this worktree. */
-  stopApp?: (seatId: string, worktree: string) => Promise<void>;
+  stopApp?: (worktree: string) => Promise<void>;
   orphanGraceMs?: number;
   git?: typeof crewGit;
   remove?: typeof removeCheckout;
@@ -123,6 +123,11 @@ export function createCrewTidy(deps: CrewTidyDeps): CrewTidyCycle {
         const worktree = deps.store.seatSession(seat.id)?.worktree;
         if (worktree !== null && worktree !== undefined) protectedPaths.add(resolve(worktree));
       }
+    for (const run of deps.store.runsActiveSince(0)) {
+      const worktree = run.loop?.hold?.worktree;
+      if (isAside(run) && worktree !== null && worktree !== undefined)
+        protectedPaths.add(resolve(worktree));
+    }
     const removed: string[] = [];
     for (const session of deps.config.crew?.sessions ?? []) {
       const directory = join(root, session.id);
@@ -157,6 +162,7 @@ export function createCrewTidy(deps: CrewTidyDeps): CrewTidyCycle {
           continue;
         try {
           if ((await stat(path)).mtimeMs > now - orphanGraceMs) continue;
+          await deps.stopApp?.(path);
           await rm(path, { recursive: true, force: true });
           removed.push(path);
         } catch {
@@ -182,7 +188,7 @@ export function createCrewTidy(deps: CrewTidyDeps): CrewTidyCycle {
         const found = await locate(run);
         if (typeof found === "string") return no(found);
         const { session, path } = found;
-        await deps.stopApp?.(run.agentId, path);
+        await deps.stopApp?.(path);
         await remove(session.checkout, path);
         return {
           ok: true,

@@ -1177,7 +1177,7 @@ export async function main(): Promise<void> {
     pruneLocal: () => branchTidy.pruneLocal(),
     inClone: (checkout, fn) => supervisor.inClone(checkout, fn),
     isStarting: (path) => supervisor.isStartingWorktree(path),
-    stopApp: (seatId, worktree) => crewApps?.stopWorktree(seatId, worktree) ?? Promise.resolve(),
+    stopApp: (worktree) => crewApps?.stopWorktree(worktree) ?? Promise.resolve(),
   });
   // set once the app exists: `mc operator` calls its routes in process
   let hubApp: ReturnType<typeof buildApp> | null = null;

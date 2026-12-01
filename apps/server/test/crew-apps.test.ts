@@ -74,6 +74,24 @@ describe("crew apps", () => {
       "http://127.0.0.1:5173 starting · http://127.0.0.1:5182 starting",
     );
   });
+  it("closes panes only when their worktree is removed", async () => {
+    const pane = cmux();
+    const apps = createCrewApps({
+      cmux: pane,
+      repos: () => [{ id: "ebull", commands: CREW_APP_DEFAULTS.ebull ?? [] }],
+      seats: () => [seat],
+    });
+    await apps.start(seat.id);
+    pane.closePane.mockClear();
+
+    await apps.stopWorktree("/crew/other");
+    expect(pane.closePane).not.toHaveBeenCalled();
+    expect(apps.view()[0]?.running).toBe(true);
+
+    await apps.stopWorktree(seat.worktree);
+    expect(pane.closePane).toHaveBeenCalledTimes(2);
+    expect(apps.view()[0]?.running).toBe(false);
+  });
   it("uses the stored seat workspace instead of a same-named operator workspace", async () => {
     const pane = cmux();
     pane.workspaces.mockResolvedValue([

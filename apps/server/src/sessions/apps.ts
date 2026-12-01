@@ -75,7 +75,7 @@ export interface CrewApps {
   restart(seatId: string): Promise<void>;
   stop(seatId: string): Promise<void>;
   /** Stops panes only if they still belong to this worktree. */
-  stopWorktree(seatId: string, worktree: string): Promise<void>;
+  stopWorktree(worktree: string): Promise<void>;
   status(seatId: string): Promise<string>;
   tick(): Promise<void>;
   view(): {
@@ -305,8 +305,8 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
       await start(seatId);
     },
     stop,
-    async stopWorktree(seatId, worktree) {
-      if (running.get(seatId)?.worktree === worktree) await close(seatId);
+    async stopWorktree(worktree) {
+      for (const [seatId, app] of running) if (app.worktree === worktree) await close(seatId);
     },
     async status(seatId) {
       const app = running.get(seatId);

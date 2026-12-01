@@ -123,8 +123,7 @@ it("stops a finished run's app panes before removing its worktree", async () => 
   prs("merged", "mc/app", 12);
   let stopped = false;
   const tidy = tidyOf({
-    stopApp: async (seatId, path) => {
-      expect(seatId).toBe("guido-1");
+    stopApp: async (path) => {
       expect(path).toBe(wt);
       stopped = true;
     },
@@ -177,6 +176,51 @@ it("removes an old unregistered folder but keeps folders named by a live run or 
   expect(existsSync(orphan)).toBe(false);
   expect(existsSync(live)).toBe(true);
   expect(existsSync(held)).toBe(true);
+});
+
+it("keeps an old unregistered folder named only by a set-aside run", async () => {
+  const aside = join(root, "wt", "s1", "guido-1-aside");
+  mkdirSync(aside, { recursive: true });
+  const old = new Date(NOW - 2 * 60 * 60_000);
+  utimesSync(aside, old, old);
+  store.upsertRun({ ...run("raside", "mc/aside"), endedAt: null, status: "running" });
+  store.setRunLoop("raside", {
+    ...NEW_LOOP,
+    phase: "review",
+    hold: { kind: null, reason: null, ended: false, worktree: aside, wake: false },
+  });
+
+  await tidyOf({ orphanGraceMs: 60 * 60_000 }).tidyFinished(NOW);
+  expect(existsSync(aside)).toBe(true);
+});
+
+it("waits for app panes to stop before removing an old unregistered folder", async () => {
+  const orphan = join(root, "wt", "s1", "guido-1-orphan");
+  mkdirSync(orphan, { recursive: true });
+  const old = new Date(NOW - 2 * 60 * 60_000);
+  utimesSync(orphan, old, old);
+  let arrived: () => void = () => {};
+  const stopping = new Promise<void>((resolve) => {
+    arrived = resolve;
+  });
+  let release: () => void = () => {};
+  const stopped = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const cycle = tidyOf({
+    orphanGraceMs: 60 * 60_000,
+    stopApp: async (path) => {
+      expect(path).toBe(orphan);
+      arrived();
+      await stopped;
+    },
+  }).tidyFinished(NOW);
+
+  await stopping;
+  expect(existsSync(orphan)).toBe(true);
+  release();
+  await cycle;
+  expect(existsSync(orphan)).toBe(false);
 });
 
 it("removes the worktree of an ended run whose ticket is closed and that has no PR", async () => {
