@@ -37,6 +37,7 @@ import {
   REFUSAL_TRIES,
   type RepoId,
   type RepoRules,
+  type Run,
   seatCallSign,
   seatDef,
   type TicketView,
@@ -77,6 +78,64 @@ export const TAKE_STUCK_TEXT =
   "{call} has failed to take a ticket {tries} times in a row: {reason}. It keeps trying each tick; this clears when a take succeeds.";
 /** The longest reason a take-failed note carries. */
 const REASON_MAX = 300;
+/** Setting key, per ticket ref: FLIGHT ended its run while its PR was open. */
+export const FLIGHT_ENDED_KEY_PREFIX = "flight-ended:";
+export const flightEndedText = (ref: string): string =>
+  `${ref} was ended by FLIGHT with its PR open; FLIGHT restarts it with start_seat.`;
+
+/** The open PR a run's ticket has: the run's own, else one naming or closing the ticket. */
+function openPrOf(store: Store, run: Run): number | null {
+  const parsed = run.ticket === null ? null : /^(.+)#(\d+)$/.exec(run.ticket);
+  if (parsed === null) return null;
+  const [, repoId = "", n = ""] = parsed;
+  const own = run.loop?.prNumber ?? null;
+  if (own !== null && store.pullRequest(repoId, own)?.state === "open") return own;
+  return (
+    store.pullRequestsClosingTicket(repoId, Number(n)).find((p) => p.state === "open")?.number ??
+    null
+  );
+}
+
+/**
+ * FLIGHT ended this run: while its ticket's PR stays open, the queue neither deals nor starts the
+ * ticket again (its card can stay in Ready on a board FLIGHT cannot move). FLIGHT's start_seat is
+ * the way back. A run with no open PR holds nothing.
+ */
+export function holdAfterFlightEnd(store: Store, run: Run, at: number): void {
+  if (run.ticket === null) return;
+  const pr = openPrOf(store, run);
+  if (pr === null) return;
+  store.setSetting(
+    `${FLIGHT_ENDED_KEY_PREFIX}${run.ticket}`,
+    JSON.stringify({ runId: run.id, pr, at }),
+  );
+}
+
+/** Lets the queue take the ticket again; start_seat calls it when FLIGHT restarts the ticket. */
+export function clearFlightEndHold(store: Store, repoId: RepoId, issue: number): void {
+  store.deleteSetting(`${FLIGHT_ENDED_KEY_PREFIX}${refOf(repoId, issue)}`);
+}
+
+/**
+ * Whether FLIGHT's end holds the ticket out of the queue. The hold goes once its PR's stored row
+ * shows it closed or merged; a row gone from the cache (an old PR the sweep evicted) is no proof
+ * of a close, so the hold stays until start_seat lifts it.
+ */
+export function flightEndHolds(store: Store, repoId: RepoId, issue: number): boolean {
+  const key = `${FLIGHT_ENDED_KEY_PREFIX}${refOf(repoId, issue)}`;
+  const raw = store.getSetting(key);
+  if (raw === null) return false;
+  let pr: unknown = null;
+  try {
+    pr = (JSON.parse(raw) as { pr?: unknown }).pr;
+  } catch {
+    // an unreadable hold holds nothing
+  }
+  const row = typeof pr === "number" ? store.pullRequest(repoId, pr) : null;
+  const ended = typeof pr !== "number" || (row !== null && row.state !== "open");
+  if (ended) store.deleteSetting(key);
+  return !ended;
+}
 
 export interface QueueDeps {
   config: CcConfig;
@@ -280,6 +339,7 @@ export async function refillQueues(deps: QueueDeps): Promise<void> {
       const ref = refOf(repoId, card.issueNumber);
       readyRefs.add(ref);
       if (failed.has(`${TAKE_FAILED_KEY_PREFIX}${ref}`)) continue;
+      if (flightEndHolds(store, repoId, card.issueNumber)) continue;
       // a plan the operator has not signed off holds the card out of every queue
       if (planHolds(rules.planSignoff, store.plans.get(repoId, card.issueNumber))) continue;
       // the card's template profile says whether it needs a plan; fails closed like an unreadable
@@ -520,7 +580,8 @@ export async function takeNext(deps: TakeDeps, seatId: string, continuing = fals
     card === undefined ||
     !matchesConfiguredFocus(config, store, found.seat.id, card) ||
     !takeable(card) ||
-    store.activeTickets(agentIds(config)).has(ref)
+    store.activeTickets(agentIds(config)).has(ref) ||
+    flightEndHolds(store, repoId, issue)
   ) {
     store.dropQueued(seatId, repoId, issue);
     return;
@@ -767,6 +828,7 @@ export async function skippedReady(
     const failedAt = openAt.get(`${TAKE_FAILED_KEY_PREFIX}${ref}`);
     if (failedAt !== undefined && card.updatedAt <= failedAt)
       return `${ref} failed to start before; its note is open.`;
+    if (flightEndHolds(store, repoId, card.issueNumber)) return flightEndedText(ref);
     if (planHolds(rules.planSignoff, store.plans.get(repoId, card.issueNumber)))
       return `${ref} waits for its plan to be signed off.`;
     if (!matchesConfiguredFocus(config, store, seatId, card))
