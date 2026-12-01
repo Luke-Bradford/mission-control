@@ -341,6 +341,12 @@ export interface LoopReviewFacts {
 export const fixKey = (runId: string, epoch: number, reviewId: number): string =>
   `fix:${runId}:${epoch}:${reviewId}`;
 export const readyNoteKey = (runId: string, sha: string): string => `ready:${runId}:${sha}`;
+/** The ready note of a PR held only by its hard-rule files: a person merges it (#2433). */
+export const READY_HARD_RULE_SUFFIX = ":hard-rules";
+export const readyHardRuleNoteKey = (runId: string, sha: string): string =>
+  `${readyNoteKey(runId, sha)}${READY_HARD_RULE_SUFFIX}`;
+export const isReadyHardRuleNoteKey = (key: string): boolean =>
+  key.startsWith("ready:") && key.endsWith(READY_HARD_RULE_SUFFIX);
 export const headMovedNoteKey = (runId: string, head: string): string =>
   `headmoved:${runId}:${head}`;
 

@@ -510,6 +510,14 @@ export const OPERATOR_CALL_KINDS: readonly AttentionKind[] = [
   "ratelimit",
 ];
 export const OWNER_CONTROLLER = "controller" satisfies AttentionOwner;
+/**
+ * How long a standard repo's hard-rule-ready PR waits in the controller's queue before it reaches
+ * the operator (#2433): two of the controller's hourly checks.
+ */
+export const CONTROLLER_WAIT_MS = 2 * 60 * 60_000;
+/** The ready note once it has outwaited the controller: the operator sees how long it sat. */
+export const controllerWaitedText = (text: string, since: number, timeZone: string): string =>
+  `${text}; it has waited for the controller since ${clockHm(since, timeZone)}`;
 export const OWNER_LOOP = "loop" satisfies AttentionOwner;
 export const laneOwner = (login: string): AttentionOwner => `lane:${login}`;
 

@@ -19,6 +19,7 @@ import {
   REVIEW_ATTEMPTS,
   REVIEW_ROUNDS,
   REVIEW_STATUS_CONTEXT,
+  readyHardRuleNoteKey,
   readyHardRuleText,
   readyNoteKey,
   readyRuledText,
@@ -1736,12 +1737,15 @@ function desiredNotes(s: LoopSnapshot, loop: RunLoop): Map<string, DesiredNote> 
               gv.gate?.hubOnly === true &&
               gv.gate.strays.every((p) => hardPaths.includes(p));
             if ((gv.awaiting || hardOnly) && gv.touches !== null) {
-              notes.set(readyNoteKey(runId, rv.P), {
-                noteKind: "ready",
-                text: gv.awaiting
-                  ? `${ticket.ref}: PR #${n} awaiting-flight on ${rv.P}`
-                  : readyHardRuleText(ticket.ref, n, hardPaths),
-              });
+              notes.set(
+                gv.awaiting ? readyNoteKey(runId, rv.P) : readyHardRuleNoteKey(runId, rv.P),
+                {
+                  noteKind: "ready",
+                  text: gv.awaiting
+                    ? `${ticket.ref}: PR #${n} awaiting-flight on ${rv.P}`
+                    : readyHardRuleText(ticket.ref, n, hardPaths),
+                },
+              );
             } else if (s.hardRulesSet !== true && s.pr?.mergeable !== "CONFLICTING") {
               notes.set(readyNoteKey(runId, rv.P), {
                 noteKind: "ready",

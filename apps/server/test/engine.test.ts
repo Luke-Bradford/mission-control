@@ -93,6 +93,7 @@ import {
   type ReviewRow,
   type Run,
   type RunLoop,
+  readyHardRuleNoteKey,
   readyHardRuleText,
   readyMarkedText,
   readyRuledText,
@@ -8165,9 +8166,9 @@ describe("the engine runs reviews", () => {
       h.touches = [".github/ci.yml"];
       h.gate = { ...need(h.gate), strays: [".github/ci.yml"] };
       await gateOpen();
-      await vi.waitFor(() => expect(noteKeys()).toContain(`ready:${RUN}:${SHA}`));
+      await vi.waitFor(() => expect(noteKeys()).toContain(readyHardRuleNoteKey(RUN, SHA)));
       expect(h.steps).toEqual([]);
-      expect(store.notes().find((n) => n.key === `ready:${RUN}:${SHA}`)?.text).toBe(
+      expect(store.notes().find((n) => n.key === readyHardRuleNoteKey(RUN, SHA))?.text).toBe(
         readyHardRuleText(`${REPO}#7`, 12, [".github/ci.yml"]),
       );
     });

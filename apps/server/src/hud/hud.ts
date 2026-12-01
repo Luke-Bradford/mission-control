@@ -20,12 +20,14 @@ import {
   COMMS_FLIGHT_ESCALATION_MS,
   COMMS_OPEN_ITEM_ROLLOUT_CUTOFF_AT,
   COMMS_OPEN_PREFIX,
+  CONTROLLER_WAIT_MS,
   type Crew,
   type CrewLoop,
   type CrewOffSeatRun,
   type CrewQueueItem,
   type CrewRow,
   clockHm,
+  controllerWaitedText,
   crewHudState,
   currentReview,
   DEFAULT_LOCALE,
@@ -43,6 +45,7 @@ import {
   type FlightNotTriagingCause,
   fixesSent,
   flightNotTriagingText,
+  HARD_RULES_BY,
   hardRulesBySettingKey,
   hudState,
   isChatterNoteKey,
@@ -51,6 +54,7 @@ import {
   isForTheController,
   isHardRulesFlagKey,
   isNoReportNoteKey,
+  isReadyHardRuleNoteKey,
   LOCK_WAITING_TEXT,
   type LoopWait,
   laneOwner,
@@ -2042,6 +2046,20 @@ export function endedWorkOver(
 }
 
 /**
+ * Whether a note is a standard repo's PR ready but for its hard-rule files: a person merges it, and
+ * the controller has standing authority to (#2433). Superuser repos ("flight") route it below.
+ */
+function controllerReady(
+  store: Store,
+  n: Pick<AttentionNote, "key" | "repoId" | "runId">,
+): boolean {
+  if (n.repoId === null || n.runId === null || !isReadyHardRuleNoteKey(n.key)) return false;
+  const by = store.getSetting(hardRulesBySettingKey(n.repoId));
+  if (!HARD_RULES_BY.some((b) => b === by)) return false;
+  return (store.run(n.runId)?.loop?.touches?.paths.length ?? 0) > 0;
+}
+
+/**
  * Who an engine note waits on: housekeeping is the controller's. A chatter note and a hard-rule
  * flag are FLIGHT's (#1510): hub-internal, they reach the operator only through FLIGHT's brief. The
  * rest stay the operator's raw, and go through FLIGHT's triage like any raw item. With no FLIGHT
@@ -2049,10 +2067,15 @@ export function endedWorkOver(
  */
 function noteOwner(
   store: Store,
-  n: Pick<AttentionNote, "key" | "repoId" | "runId">,
+  n: Pick<AttentionNote, "key" | "repoId" | "runId" | "at">,
   flightSeated: boolean,
   flightRuns: boolean,
+  now: number,
 ): AttentionOwner {
+  // a standard repo's hard-rule-ready PR is the controller's to merge, and the operator's only
+  // once it has outwaited the controller (#2433)
+  if (controllerReady(store, n))
+    return now - n.at < CONTROLLER_WAIT_MS ? OWNER_CONTROLLER : OWNER_OPERATOR;
   // a held Update FLIGHT can run is FLIGHT's; route() gives it the window (#1834)
   if (n.key === HUB_UPDATE_HELD_KEY) return flightRuns ? OWNER_FLIGHT : OWNER_OPERATOR;
   if (
@@ -2136,10 +2159,10 @@ function crewItems(
   // goes when the engine clears it.
   // these notes are about ended runs by nature: they stay until someone clears them (a flake
   // note is information, skipped below)
-  const outlivesRun = (n: Pick<AttentionNote, "key" | "repoId" | "runId">): boolean =>
+  const outlivesRun = (n: Pick<AttentionNote, "key" | "repoId" | "runId" | "at">): boolean =>
     isCleanupNoteKey(n.key) ||
     isNoReportNoteKey(n.key) ||
-    noteOwner(store, n, flightSeated, flightRuns) === OWNER_CONTROLLER;
+    noteOwner(store, n, flightSeated, flightRuns, now) === OWNER_CONTROLLER;
   for (const n of store.notes()) {
     if (n.dismissedAt !== null) continue;
     if (isHardRulesFlagKey(n.key) || isFlakeNoteKey(n.key)) continue;
@@ -2163,13 +2186,17 @@ function crewItems(
       run?.loop?.prNumber === undefined || run.loop.prNumber === null
         ? undefined
         : (store.pullRequest(run.repoId, run.loop.prNumber) ?? undefined);
+    const owner = noteOwner(store, n, flightSeated, flightRuns, now);
     const noteItem: OwnedItem = {
-      owner: noteOwner(store, n, flightSeated, flightRuns),
+      owner,
       key: `${NOTE_KEY}${n.key}`,
       kind: n.kind,
       agentId: n.seatId,
       repoId: n.repoId,
-      text: n.text,
+      text:
+        owner === OWNER_OPERATOR && controllerReady(store, n)
+          ? controllerWaitedText(n.text, n.at, config.operator.timezone)
+          : n.text,
       tool: null,
       at: n.at,
       url: pr?.url ?? null,
