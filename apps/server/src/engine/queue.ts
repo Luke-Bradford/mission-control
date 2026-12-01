@@ -88,11 +88,12 @@ function openPrOf(store: Store, run: Run): number | null {
   const parsed = run.ticket === null ? null : /^(.+)#(\d+)$/.exec(run.ticket);
   if (parsed === null) return null;
   const [, repoId = "", n = ""] = parsed;
-  const open = store.pullRequests(repoId).filter((p) => p.state === "open");
   const own = run.loop?.prNumber ?? null;
-  if (own !== null && open.some((p) => p.number === own)) return own;
-  const ref = refOf(repoId, Number(n));
-  return open.find((p) => p.ticket === ref || p.closingIssues?.includes(Number(n)))?.number ?? null;
+  if (own !== null && store.pullRequest(repoId, own)?.state === "open") return own;
+  return (
+    store.pullRequestsClosingTicket(repoId, Number(n)).find((p) => p.state === "open")?.number ??
+    null
+  );
 }
 
 /**
@@ -130,9 +131,8 @@ export function flightEndHolds(store: Store, repoId: RepoId, issue: number): boo
   } catch {
     // an unreadable hold holds nothing
   }
-  const row =
-    typeof pr === "number" ? store.pullRequests(repoId).find((p) => p.number === pr) : undefined;
-  const ended = typeof pr !== "number" || (row !== undefined && row.state !== "open");
+  const row = typeof pr === "number" ? store.pullRequest(repoId, pr) : null;
+  const ended = typeof pr !== "number" || (row !== null && row.state !== "open");
   if (ended) store.deleteSetting(key);
   return !ended;
 }
