@@ -705,7 +705,7 @@ describe("collectFlow failure", () => {
   it("does not split a batch on a rate-limited answer", async () => {
     store.replaceBoard("shop-app", [board(1), board(2)]);
     const calls: number[] = [];
-    const gql: Gql = async (q) => {
+    const gql: Gql = async () => {
       calls.push(1);
       throw new GqlTransportError("github: HTTP 403", 403, null, true);
     };
