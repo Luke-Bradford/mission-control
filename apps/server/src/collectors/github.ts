@@ -259,11 +259,12 @@ const MAIN_SELECTION = `defaultBranchRef {
     }`;
 const prsQuery = (
   observe: boolean,
+  size: number,
 ) => `query PullRequests($owner: String!, $name: String!, $after: String) {
   ${RATE_LIMIT_SELECTION}
   repository(owner: $owner, name: $name) {
     ${observe ? MAIN_SELECTION : ""}
-    pullRequests(first: ${PR_PAGE_SIZE}, after: $after, orderBy: {field: UPDATED_AT, direction: DESC}) {
+    pullRequests(first: ${size}, after: $after, orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage endCursor }
       nodes {${PR_FIELDS}}
     }
@@ -1510,7 +1511,8 @@ async function completePrFiles(
 
 /**
  * Pull requests, newest update first. `all: false` reads page 1 only (every poll); `all: true`
- * pages until a node is older than PR_KEEP_MS or PR_MAX_PAGES, returning only nodes within it.
+ * pages until a node is older than PR_KEEP_MS or PR_MAX_PAGES pages of PR_PAGE_SIZE (more, smaller
+ * pages after a 5xx shrinks them), returning only nodes within it.
  * `nodes` is how many nodes GitHub returned, before that filter: 0 means it returned none.
  */
 async function fetchPrs(
@@ -1530,8 +1532,22 @@ async function fetchPrs(
   let main: Parameters<typeof observeFlightMain>[2] | undefined;
   let nodes = 0;
   let after: string | null = null;
-  for (let p = 0; p < (all ? PR_MAX_PAGES : 1); p++) {
-    const data = await call(gql, prsQuery(observe && p === 0), { owner, name, after });
+  let size = PR_PAGE_SIZE;
+  for (let p = 0; p < (all ? (PR_MAX_PAGES * PR_PAGE_SIZE) / size : 1); p++) {
+    let data: unknown;
+    for (;;) {
+      try {
+        data = await call(gql, prsQuery(observe && p === 0, size), { owner, name, after });
+        break;
+      } catch (e) {
+        // A 5xx on a page (too heavy to finish in time, as on a busy repo): read it again at half
+        // the size, and keep that size, with more pages for the same budget. A dropped connection
+        // (status null) says nothing about the page's size; a one-PR page that still fails throws.
+        const serverError = e instanceof GqlTransportError && e.status !== null && isTransient(e);
+        if (size <= 1 || !serverError) throw e;
+        size = Math.floor(size / 2);
+      }
+    }
     if (observe && p === 0) {
       const head = path(data, "repository", "defaultBranchRef", "target");
       const sha = path(head, "oid");

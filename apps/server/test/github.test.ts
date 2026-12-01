@@ -2556,6 +2556,76 @@ describe("sweepPullRequests", () => {
     expect(queries[0]).toContain(`pullRequests(first: ${PR_PAGE_SIZE},`);
   });
 
+  it("reads a page GitHub answers with a 5xx again at half the size, and keeps that size", async () => {
+    const asked: { size: number; after: unknown }[] = [];
+    const gql: Gql = async (query, vars) => {
+      const size = Number(/pullRequests\(first: (\d+),/.exec(query)?.[1]);
+      asked.push({ size, after: vars.after });
+      if (size > 12) throw new GqlTransportError("github: HTTP 504", 504);
+      return vars.after === null ? prPage([recent(1)], "C1") : prPage([recent(2)], null);
+    };
+    await sweepPullRequests(repo, store, gql, NOW);
+    expect(asked).toEqual([
+      { size: 50, after: null },
+      { size: 25, after: null },
+      { size: 12, after: null },
+      { size: 12, after: "C1" },
+    ]);
+    expect(store.pullRequests("shop-app").map((p) => p.number)).toEqual([2, 1]);
+    expect(sweepStatus()).toMatchObject({ ok: true, error: null });
+  });
+
+  it("reads as many pull requests at a shrunk size: more pages, same node budget", async () => {
+    let n = 0;
+    const gql: Gql = async (query) => {
+      if (query.includes(`first: ${PR_PAGE_SIZE},`))
+        throw new GqlTransportError("github: HTTP 502", 502);
+      return prPage([recent(++n)], `C${n}`);
+    };
+    await sweepPullRequests(repo, store, gql, NOW);
+    expect(n).toBe(PR_MAX_PAGES * 2);
+  });
+
+  it("fails the sweep when a one-PR page still gets a 5xx, and keeps the old rows", async () => {
+    store.upsertPullRequests(repo.id, [await one(pull(7))], 0);
+    const sizes: number[] = [];
+    const gql: Gql = async (query) => {
+      sizes.push(Number(/pullRequests\(first: (\d+),/.exec(query)?.[1]));
+      throw new GqlTransportError("github: HTTP 504", 504);
+    };
+    vi.useFakeTimers();
+    try {
+      const pending = sweepPullRequests(repo, store, gql, NOW);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await pending;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(sizes).toEqual([50, 25, 12, 6, 3, 1, 50, 25, 12, 6, 3, 1]);
+    expect(store.pullRequests(repo.id).map((p) => p.number)).toEqual([7]);
+    expect(sweepStatus()).toMatchObject({
+      ok: false,
+      error: `github: HTTP 504 at ${new Date(NOW).toISOString()}`,
+    });
+  });
+
+  it("does not shrink the page for a dropped connection (no status)", async () => {
+    const sizes: number[] = [];
+    const gql: Gql = async (query) => {
+      sizes.push(Number(/pullRequests\(first: (\d+),/.exec(query)?.[1]));
+      throw new GqlTransportError("github: request failed", null);
+    };
+    vi.useFakeTimers();
+    try {
+      const pending = sweepPullRequests(repo, store, gql, NOW);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await pending;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(sizes).toEqual([50, 50]);
+  });
+
   it("stops at PR_MAX_PAGES on a source that never ends", async () => {
     let n = 0;
     const calls: number[] = [];
