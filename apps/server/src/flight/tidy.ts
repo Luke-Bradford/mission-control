@@ -115,59 +115,58 @@ export function createCrewTidy(deps: CrewTidyDeps): CrewTidyCycle {
   async function removeOrphans(now: number): Promise<string[]> {
     const root = deps.config.crew?.worktrees;
     if (root === undefined) return [];
-    const protectedPaths = new Set<string>();
-    for (const { worktree } of deps.store.liveSeatRuns())
-      if (worktree !== null) protectedPaths.add(resolve(worktree));
-    for (const session of deps.config.crew?.sessions ?? [])
-      for (const seat of session.seats) {
-        const worktree = deps.store.seatSession(seat.id)?.worktree;
-        if (worktree !== null && worktree !== undefined) protectedPaths.add(resolve(worktree));
+    const protectedPaths = () => {
+      const paths = new Set<string>();
+      for (const { worktree } of deps.store.liveSeatRuns())
+        if (worktree !== null) paths.add(resolve(worktree));
+      for (const session of deps.config.crew?.sessions ?? [])
+        for (const seat of session.seats) {
+          const worktree = deps.store.seatSession(seat.id)?.worktree;
+          if (worktree !== null && worktree !== undefined) paths.add(resolve(worktree));
+        }
+      for (const run of deps.store.runsActiveSince(0)) {
+        const worktree = run.loop?.hold?.worktree;
+        if (isAside(run) && worktree !== null && worktree !== undefined)
+          paths.add(resolve(worktree));
       }
-    for (const run of deps.store.runsActiveSince(0)) {
-      const worktree = run.loop?.hold?.worktree;
-      if (isAside(run) && worktree !== null && worktree !== undefined)
-        protectedPaths.add(resolve(worktree));
-    }
+      return paths;
+    };
+    const registeredPaths = async (session: SessionRef): Promise<Set<string>> => {
+      const common = await realpath(join(session.checkout, ".git"));
+      const listed = await git(session.checkout, ["worktree", "list", "--porcelain"], common, {
+        gitDir: common,
+      });
+      return new Set(
+        listed
+          .split("\n")
+          .filter((line) => line.startsWith("worktree "))
+          .map((line) => resolve(line.slice("worktree ".length))),
+      );
+    };
+    const claimed = (path: string, registered: ReadonlySet<string>) =>
+      registered.has(resolve(path)) ||
+      protectedPaths().has(resolve(path)) ||
+      deps.store.checkoutPending(path) ||
+      deps.isStarting?.(path) === true;
     const removed: string[] = [];
     for (const session of deps.config.crew?.sessions ?? []) {
       const directory = join(root, session.id);
-      let entries: Dirent<string>[];
-      let registered: Set<string>;
       try {
-        const common = await realpath(join(session.checkout, ".git"));
-        const listed = await git(session.checkout, ["worktree", "list", "--porcelain"], common, {
-          gitDir: common,
+        await inClone(session.checkout, async () => {
+          const entries: Dirent<string>[] = await readdir(directory, { withFileTypes: true });
+          for (const entry of entries) {
+            if (!entry.isDirectory()) continue;
+            const path = join(directory, entry.name);
+            if ((await stat(path)).mtimeMs > now - orphanGraceMs) continue;
+            if (claimed(path, await registeredPaths(session))) continue;
+            await deps.stopApp?.(path);
+            if (claimed(path, await registeredPaths(session))) continue;
+            await rm(path, { recursive: true, force: true });
+            removed.push(path);
+          }
         });
-        registered = new Set(
-          listed
-            .split("\n")
-            .filter((line) => line.startsWith("worktree "))
-            .map((line) => resolve(line.slice("worktree ".length))),
-        );
-        entries = await readdir(directory, { withFileTypes: true });
       } catch {
-        // A failed clone read is not enough evidence to remove a folder.
-        continue;
-      }
-      for (const entry of entries) {
-        if (!entry.isDirectory()) continue;
-        const path = join(directory, entry.name);
-        const absolute = resolve(path);
-        if (
-          registered.has(absolute) ||
-          protectedPaths.has(absolute) ||
-          deps.store.checkoutPending(path) ||
-          deps.isStarting?.(path) === true
-        )
-          continue;
-        try {
-          if ((await stat(path)).mtimeMs > now - orphanGraceMs) continue;
-          await deps.stopApp?.(path);
-          await rm(path, { recursive: true, force: true });
-          removed.push(path);
-        } catch {
-          // A concurrent change gets another chance next hour.
-        }
+        // A failed clone read, app shutdown or concurrent change gets another chance next hour.
       }
     }
     return removed;

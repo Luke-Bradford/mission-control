@@ -223,6 +223,60 @@ it("waits for app panes to stop before removing an old unregistered folder", asy
   expect(existsSync(orphan)).toBe(false);
 });
 
+it("keeps an orphan claimed during its clone-locked scan", async () => {
+  const orphan = join(root, "wt", "s1", "guido-1-orphan");
+  mkdirSync(orphan, { recursive: true });
+  const old = new Date(NOW - 2 * 60 * 60_000);
+  utimesSync(orphan, old, old);
+  let inClone = false;
+  let claimed = false;
+  const tidy = tidyOf({
+    orphanGraceMs: 60 * 60_000,
+    inClone: async (_checkout, fn) => {
+      inClone = true;
+      try {
+        return await fn();
+      } finally {
+        inClone = false;
+      }
+    },
+    isStarting: (path) => {
+      expect(inClone).toBe(true);
+      if (!claimed && path === orphan) {
+        claimed = true;
+        store.setSeatSession({
+          seatId: "guido-1",
+          runId: "rclaimed",
+          cliSessionId: "claimed",
+          state: "running",
+          reason: null,
+          worktree: orphan,
+          updatedAt: NOW,
+        });
+      }
+      return false;
+    },
+  });
+
+  await tidy.tidyFinished(NOW);
+  expect(existsSync(orphan)).toBe(true);
+});
+
+it("keeps an orphan when its app panes cannot stop", async () => {
+  const orphan = join(root, "wt", "s1", "guido-1-orphan");
+  mkdirSync(orphan, { recursive: true });
+  const old = new Date(NOW - 2 * 60 * 60_000);
+  utimesSync(orphan, old, old);
+
+  await tidyOf({
+    orphanGraceMs: 60 * 60_000,
+    stopApp: async () => {
+      throw new Error("pane stayed open");
+    },
+  }).tidyFinished(NOW);
+  expect(existsSync(orphan)).toBe(true);
+});
+
 it("removes the worktree of an ended run whose ticket is closed and that has no PR", async () => {
   const wt = worktree("guido-1-3", "mc/3");
   store.upsertRun({ ...run("r3", "mc/3"), ticket: "mc#3" });

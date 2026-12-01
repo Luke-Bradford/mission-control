@@ -92,6 +92,19 @@ describe("crew apps", () => {
     expect(pane.closePane).toHaveBeenCalledTimes(2);
     expect(apps.view()[0]?.running).toBe(false);
   });
+  it("keeps failed worktree panes tracked so cleanup can retry", async () => {
+    const pane = cmux();
+    const apps = createCrewApps({
+      cmux: pane,
+      repos: () => [{ id: "ebull", commands: CREW_APP_DEFAULTS.ebull ?? [] }],
+      seats: () => [seat],
+    });
+    await apps.start(seat.id);
+    pane.closePane.mockRejectedValue(new Error("cmux close failed"));
+
+    await expect(apps.stopWorktree(seat.worktree)).rejects.toThrow("cmux close failed");
+    expect(apps.view()[0]?.running).toBe(true);
+  });
   it("uses the stored seat workspace instead of a same-named operator workspace", async () => {
     const pane = cmux();
     pane.workspaces.mockResolvedValue([
