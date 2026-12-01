@@ -30,6 +30,10 @@ import {
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Four displayed weeks plus up to six days before their Thursday boundary need Ready evidence. */
 const REPOSITORY_TELEMETRY_DAYS = (4 + 1) * 7;
+/** A flow run may retry this many split batch queries before keeping its cached figures for the hour. */
+export const FLOW_SPLIT_RETRY_CAP = 10;
+/** Do not start the optional hourly flow read unless this much shared GitHub budget remains. */
+export const FLOW_MIN_REMAINING_POINTS = 250;
 
 /** The timeline field; a later page continues from the query's `$after` variable. */
 const timelineFields = (paged: boolean) => `timelineItems(first: ${FLOW_TIMELINE_PAGE_SIZE}${
@@ -109,7 +113,14 @@ async function splitBatch(
   field: "issue" | "pullRequest",
   fields: string,
   numbers: number[],
+  retries: { used: number },
+  isRetry = false,
 ): Promise<Map<number, unknown>> {
+  if (isRetry) {
+    if (retries.used >= FLOW_SPLIT_RETRY_CAP)
+      throw new Error(`flow split retry cap (${FLOW_SPLIT_RETRY_CAP}) reached`);
+    retries.used += 1;
+  }
   try {
     return await batch(gql, repo, field, fields, numbers);
   } catch (e) {
@@ -117,8 +128,8 @@ async function splitBatch(
     const serverError = e instanceof GqlTransportError && e.status !== null && isTransient(e);
     if (numbers.length <= 1 || !serverError) throw e;
     const half = Math.floor(numbers.length / 2);
-    const first = await splitBatch(gql, repo, field, fields, numbers.slice(0, half));
-    const second = await splitBatch(gql, repo, field, fields, numbers.slice(half));
+    const first = await splitBatch(gql, repo, field, fields, numbers.slice(0, half), retries, true);
+    const second = await splitBatch(gql, repo, field, fields, numbers.slice(half), retries, true);
     return new Map([...first, ...second]);
   }
 }
@@ -129,10 +140,18 @@ async function readAll(
   field: "issue" | "pullRequest",
   fields: string,
   numbers: number[],
+  retries: { used: number },
 ): Promise<Map<number, unknown>> {
   const out = new Map<number, unknown>();
   for (let i = 0; i < numbers.length; i += FLOW_BATCH) {
-    const got = await splitBatch(gql, repo, field, fields, numbers.slice(i, i + FLOW_BATCH));
+    const got = await splitBatch(
+      gql,
+      repo,
+      field,
+      fields,
+      numbers.slice(i, i + FLOW_BATCH),
+      retries,
+    );
     for (const [n, v] of got) out.set(n, v);
   }
   return out;
@@ -242,6 +261,7 @@ function firstPushCi(node: unknown, required: readonly string[]): FlowPr["firstP
 export async function collectFlow(repo: Repo, store: Store, gql: Gql, now: number): Promise<void> {
   const since = now - Math.max(FLOW_DAYS, REPOSITORY_TELEMETRY_DAYS) * DAY_MS;
   try {
+    const retries = { used: 0 };
     const board = store.board(repo.id);
     const done = board.filter((i) => hudColumnOf(i) === "Done" && i.updatedAt >= since);
     const open = board.filter(
@@ -289,10 +309,14 @@ export async function collectFlow(repo: Repo, store: Store, gql: Gql, now: numbe
           kept.title == null &&
           !onBoard.has(kept.number),
       );
-    const timelines = await readAll(gql, repo, "issue", ISSUE_FIELDS, [
-      ...flowIssues.map((i) => i.issueNumber),
-      ...untitled.map((kept) => kept.number),
-    ]);
+    const timelines = await readAll(
+      gql,
+      repo,
+      "issue",
+      ISSUE_FIELDS,
+      [...flowIssues.map((i) => i.issueNumber), ...untitled.map((kept) => kept.number)],
+      retries,
+    );
     const truncated = await pageTimelines(gql, repo, timelines);
     const checks = await readAll(
       gql,
@@ -300,6 +324,7 @@ export async function collectFlow(repo: Repo, store: Store, gql: Gql, now: numbe
       "pullRequest",
       PR_FIELDS,
       merged.map((p) => p.number),
+      retries,
     );
 
     const retainedNumbers = new Set(flowIssues.map((issue) => issue.issueNumber));
