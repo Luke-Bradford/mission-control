@@ -30,6 +30,10 @@ import {
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Four displayed weeks plus up to six days before their Thursday boundary need Ready evidence. */
 const REPOSITORY_TELEMETRY_DAYS = (4 + 1) * 7;
+/** A flow run may send this many GraphQL queries before keeping its cached figures for the hour. */
+export const FLOW_QUERY_CAP = 10;
+/** Do not start the optional hourly flow read unless this much shared GitHub budget remains. */
+export const FLOW_MIN_REMAINING_POINTS = 250;
 
 /** The timeline field; a later page continues from the query's `$after` variable. */
 const timelineFields = (paged: boolean) => `timelineItems(first: ${FLOW_TIMELINE_PAGE_SIZE}${
@@ -242,6 +246,12 @@ function firstPushCi(node: unknown, required: readonly string[]): FlowPr["firstP
 export async function collectFlow(repo: Repo, store: Store, gql: Gql, now: number): Promise<void> {
   const since = now - Math.max(FLOW_DAYS, REPOSITORY_TELEMETRY_DAYS) * DAY_MS;
   try {
+    let queries = 0;
+    const cappedGql: Gql = async (query, variables) => {
+      if (queries >= FLOW_QUERY_CAP) throw new Error(`flow query cap (${FLOW_QUERY_CAP}) reached`);
+      queries += 1;
+      return gql(query, variables);
+    };
     const board = store.board(repo.id);
     const done = board.filter((i) => hudColumnOf(i) === "Done" && i.updatedAt >= since);
     const open = board.filter(
@@ -289,13 +299,13 @@ export async function collectFlow(repo: Repo, store: Store, gql: Gql, now: numbe
           kept.title == null &&
           !onBoard.has(kept.number),
       );
-    const timelines = await readAll(gql, repo, "issue", ISSUE_FIELDS, [
+    const timelines = await readAll(cappedGql, repo, "issue", ISSUE_FIELDS, [
       ...flowIssues.map((i) => i.issueNumber),
       ...untitled.map((kept) => kept.number),
     ]);
-    const truncated = await pageTimelines(gql, repo, timelines);
+    const truncated = await pageTimelines(cappedGql, repo, timelines);
     const checks = await readAll(
-      gql,
+      cappedGql,
       repo,
       "pullRequest",
       PR_FIELDS,

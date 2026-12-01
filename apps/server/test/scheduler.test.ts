@@ -9,6 +9,7 @@ import {
   ENGINE_TICK_MS,
   FLIGHT_LOOPS_SETTING,
   freezeRules,
+  GITHUB_RATE_SETTING,
   GITHUB_SLOWED_PREFIX,
   type HudState,
   MACHINE_COLLECTOR,
@@ -52,6 +53,7 @@ import {
   BACKFILL_FIRST_DELAY_MS,
   BACKFILL_INTERVAL_MS,
   type Collectors,
+  boardRefreshGap,
   createScheduler,
   DIGEST_RETENTION_MS,
   EMIT_COALESCE_MS,
@@ -3013,8 +3015,30 @@ describe("scheduler", () => {
       expect(row("flow:shop-app")).toMatchObject({ ok: false, error: "gh: no token" });
     });
 
-    it("first runs 7 minutes after start(), after the first PR sweep, then hourly", async () => {
-      expect(FLOW_FIRST_DELAY_MS).toBe(7 * 60_000);
+    it("keeps cached flow figures when the shared GitHub budget cannot fund the run", async () => {
+      store.setSetting(
+        GITHUB_RATE_SETTING,
+        JSON.stringify({
+          queries: {
+            Board: { cost: 53, limit: 5000, remaining: 249, resetAt: NOW + 60_000, at: NOW },
+          },
+          pollCost: 53,
+        }),
+      );
+      const c = stubs();
+      const s = createScheduler({ config, store, bus, now: () => NOW, collectors: c });
+
+      await s.tick("flow");
+
+      expect(c.flow).not.toHaveBeenCalled();
+      expect(row("flow:shop-app")).toMatchObject({
+        ok: true,
+        error: expect.stringContaining("budget low"),
+      });
+    });
+
+    it("first runs 10 minutes after start(), after the first PR sweep, then hourly", async () => {
+      expect(FLOW_FIRST_DELAY_MS).toBe(10 * 60_000);
       expect(FLOW_FIRST_DELAY_MS).toBeGreaterThan(PR_SWEEP_FIRST_DELAY_MS);
       vi.useFakeTimers();
       const c = stubs();
@@ -3665,6 +3689,39 @@ describe("board and PR cadence", () => {
     expect(github).toHaveBeenCalledTimes(1);
     expect(prs).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1000);
+    expect(github).toHaveBeenCalledTimes(2);
+    await s.stop();
+  });
+
+  it("spaces triggered board reads by the remaining GraphQL budget", async () => {
+    vi.useFakeTimers({ now: NOW });
+    config.poll = { usageMinutes: 30, githubSeconds: 60, boardMinutes: 15 };
+    const reading = (remaining: number) => ({
+      cost: 53,
+      limit: 5000,
+      remaining,
+      resetAt: NOW + 60 * MIN,
+      at: NOW,
+    });
+    expect(boardRefreshGap(reading(2500))).toBeGreaterThan(boardRefreshGap(reading(5000)));
+    store.setSetting(
+      GITHUB_RATE_SETTING,
+      JSON.stringify({ queries: { Board: reading(5000) }, pollCost: 53 }),
+    );
+    const github = vi.fn<Collectors["github"]>(async () => ({ boards: false, escalations: false }));
+    const s = createScheduler({
+      config,
+      store,
+      bus,
+      now: Date.now,
+      collectors: stubs({ github }),
+    });
+    await s.tick("github");
+    expect(github).toHaveBeenCalledTimes(1);
+    s.refreshBoards();
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(github).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(3000);
     expect(github).toHaveBeenCalledTimes(2);
     await s.stop();
   });
