@@ -1,7 +1,7 @@
 /**
  * A ticket that needs a new package: FLIGHT allows named packages, at exact versions, in named
  * manifest and lockfile paths, for one run (`allow_dependency`). The commit tool then accepts those
- * files when their change adds just the named packages; the PR lists what was added.
+ * files when their change adds or upgrades just the named packages; the PR lists what was added.
  */
 import { unclosedMarkdown } from "./guard.ts";
 import { NESTED_PROTECTED_PROBLEM, pathGrantProblem } from "./path-grants.ts";
@@ -77,8 +77,8 @@ const otherVersionText = (name: string, got: string, allowed: string): string =>
 
 /**
  * Compares one group of direct dependencies. `ok` says whether an added entry's value fits the
- * named version; `kept` whether a changed existing entry is still acceptable. Each new named
- * package goes into `added`.
+ * named version. Each new named package goes into `added`; an existing named package can move to
+ * its allowed version without becoming an added dependency.
  */
 function compareDeps(
   before: Record<string, unknown>,
@@ -92,8 +92,11 @@ function compareDeps(
 ): void {
   for (const [name, value] of Object.entries(after)) {
     if (Object.hasOwn(before, name)) {
-      if (!same(before[name], value) && !kept(before[name], value)) {
-        problems.push(`changes ${name} in ${where}`);
+      if (!same(before[name], value)) {
+        const pkg = allowed.find((p) => p.name === name);
+        if ((pkg === undefined || ok(value, pkg.version) !== null) && !kept(before[name], value)) {
+          problems.push(`changes ${name} in ${where}`);
+        }
       }
       continue;
     }
@@ -110,6 +113,19 @@ function compareDeps(
     if (!Object.hasOwn(after, name)) problems.push(`removes ${name} from ${where}`);
   }
 }
+
+const overridesOf = (manifest: Record<string, unknown>, field: "overrides" | "pnpm") => {
+  const value = field === "overrides" ? manifest.overrides : manifest.pnpm;
+  if (!isObject(value)) return {};
+  return field === "overrides" ? value : isObject(value.overrides) ? value.overrides : {};
+};
+
+const withoutDependencyChanges = (manifest: Record<string, unknown>): Record<string, unknown> => {
+  const result = withoutKeys(manifest, new Set<string>([...DEP_FIELDS, "overrides"]));
+  if (!isObject(result.pnpm)) return result;
+  result.pnpm = withoutKeys(result.pnpm, new Set(["overrides"]));
+  return result;
+};
 
 const parseObject = (text: string): Record<string, unknown> | null => {
   try {
@@ -134,8 +150,7 @@ export function manifestChange(
   if (a === null || b === null) return { problems: ["is not a JSON object"], added: [] };
   const problems: string[] = [];
   const added: string[] = [];
-  const fields = new Set<string>(DEP_FIELDS);
-  if (!same(withoutKeys(b, fields), withoutKeys(a, fields))) {
+  if (!same(withoutDependencyChanges(b), withoutDependencyChanges(a))) {
     problems.push("changes something besides the added dependencies");
   }
   const spec = (value: unknown, version: string): string | null =>
@@ -149,6 +164,26 @@ export function manifestChange(
     }
     compareDeps(bf, af, field, allowed, spec, problems, added);
   }
+  const override = (value: unknown, version: string): string | null =>
+    value === version ? null : String(value);
+  compareDeps(
+    overridesOf(b, "overrides"),
+    overridesOf(a, "overrides"),
+    "overrides",
+    allowed,
+    override,
+    problems,
+    added,
+  );
+  compareDeps(
+    overridesOf(b, "pnpm"),
+    overridesOf(a, "pnpm"),
+    "pnpm overrides",
+    allowed,
+    override,
+    problems,
+    added,
+  );
   return { problems, added };
 }
 
@@ -269,6 +304,16 @@ function rekeyed(
   });
 }
 
+/** The package name at the start of a pnpm package or snapshot record key. */
+function recordPackageName(id: string): string {
+  const peerAt = id.indexOf("(");
+  const bare = peerAt === -1 ? id : id.slice(0, peerAt);
+  return bare.slice(0, bare.lastIndexOf("@"));
+}
+
+const isAllowedRecord = (id: string, allowed: readonly AllowedPackage[]): boolean =>
+  allowed.some((p) => p.name === recordPackageName(id));
+
 /**
  * What goes beyond the named packages in a parsed pnpm lockfile: each importer may only gain
  * direct entries for them, resolved at the named version (a peer suffix allowed). `packages` and
@@ -288,6 +333,7 @@ export function lockfileProblems(
   }
   const problems: string[] = [];
   for (const key of new Set([...Object.keys(b), ...Object.keys(after)])) {
+    if (key === "overrides") continue;
     if (!LOCK_GROWS.has(key) && !same(b[key], after[key])) problems.push(`changes ${key}`);
   }
   for (const key of LOCK_RECORDS) {
@@ -299,7 +345,10 @@ export function lockfileProblems(
     }
     for (const [id, record] of Object.entries(was)) {
       if (!Object.hasOwn(now, id)) {
-        if (key !== "snapshots" || !rekeyed(id, record, was, now, allowed)) {
+        if (
+          !isAllowedRecord(id, allowed) &&
+          (key !== "snapshots" || !rekeyed(id, record, was, now, allowed))
+        ) {
           problems.push(`removes ${key} ${id}`);
         }
       } else if (!same(record, now[id])) problems.push(`changes ${key} ${id}`);
@@ -378,6 +427,11 @@ export function lockfileProblems(
   for (const id of Object.keys(b.importers)) {
     if (!Object.hasOwn(after.importers, id)) problems.push(`removes importer ${id}`);
   }
+  const override = (value: unknown, version: string): string | null =>
+    value === version ? null : String(value);
+  const beforeOverrides = isObject(b.overrides) ? b.overrides : {};
+  const afterOverrides = isObject(after.overrides) ? after.overrides : {};
+  compareDeps(beforeOverrides, afterOverrides, "overrides", allowed, override, problems, added);
   return problems;
 }
 
@@ -441,4 +495,4 @@ export const dependencyFileRefusedText = (path: string, why: string): string =>
 
 /** The commit tool's refusal of an allowed file whose change goes beyond the allowance. */
 export const dependencyChangeText = (path: string, problems: readonly string[]): string =>
-  `Not committed: ${path} ${problems.join("; ")}. Only the packages FLIGHT allowed may be added; ask FLIGHT to allow more with mc ask_flight.`;
+  `Not committed: ${path} ${problems.join("; ")}. Only the packages FLIGHT allowed may be added or upgraded; ask FLIGHT to allow more with mc ask_flight.`;

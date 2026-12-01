@@ -1208,9 +1208,9 @@ the start cannot prove it stays inside the area (for example `apps/**/server/**`
   operator's, on a repo that keeps it) before merge, and the hub still won't install from a branch
   that changes an install input.
 
-### A ticket that needs a new package: a dependency allowance
+### A ticket that needs a package added or upgraded: a dependency allowance
 
-A seat that needs a new package asks FLIGHT with `mc ask_flight`. The commit tool's refusal of
+A seat that needs a package added or upgraded asks FLIGHT with `mc ask_flight`. The commit tool's refusal of
 `package.json` or `pnpm-lock.yaml` names this route. FLIGHT decides, then calls
 `mc allow_dependency { runId, files, packages, basis }`:
 - `files` lists the manifest and lockfile paths. Only files named `package.json` or `pnpm-lock.yaml`
@@ -1224,16 +1224,17 @@ package.json, pnpm-lock.yaml"). The allowance is for that run only. A second cal
 The packages are installed in the seat's worktree with `pnpm add <name>@<version>`. If the seat's
 sandbox cannot reach the registry, FLIGHT runs it there. The seat then commits with `mc commit`.
 Never use `git commit`: the push refuses any commit the commit tool did not make. The commit tool
-accepts an allowed file only when its change adds just the named packages:
-- **A manifest** may only gain new entries in `dependencies`, `devDependencies`,
-  `optionalDependencies` or `peerDependencies`. Each entry must be a named package, at its version
-  exactly or with `^` or `~`. Changing or removing an entry is refused, and so is any change to another
-  field (`scripts`, for one).
-- **A lockfile** may only gain direct entries for the named packages in its `importers`, each
-  resolved at the named version. New transitive `packages` and `snapshots` entries are allowed; the
-  PR shows them in the lockfile diff. An entry already there must stay exactly as it was: changing
-  or removing its resolution, integrity or anything else is refused. Any change to another
-  top-level key, such as `overrides` or `settings`, is refused.
+accepts an allowed file only when its change affects just the named packages:
+- **A manifest** may gain or update entries in `dependencies`, `devDependencies`,
+  `optionalDependencies` or `peerDependencies` for named packages. A dependency may use its version
+  exactly or with `^` or `~`; an `overrides` or `pnpm.overrides` entry must use the exact named
+  version. Removing an entry or changing another field (`scripts`, for one) is refused.
+- **A lockfile** may gain or update direct entries for named packages in its `importers`, each
+  resolved at the named version. New transitive `packages` and `snapshots` entries are allowed.
+  Records for a named package may be removed when its prescribed upgrade replaces them. An existing
+  record for another package must stay exactly as it was. Its `overrides` entries may change only
+  for named packages at their exact allowed versions. Any change to another top-level key, such as
+  `settings`, is refused.
 
 The push's stray check counts the allowed files as granted. The PR body gets an `## Added
 dependencies` section, with each added package's version and licence as allowed when its commit

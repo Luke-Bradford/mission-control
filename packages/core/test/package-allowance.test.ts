@@ -76,6 +76,23 @@ describe("manifestChange", () => {
     ).toEqual(["changes something besides the added dependencies"]);
   });
 
+  it("accepts an allowed dependency upgrade and override at its named version", () => {
+    expect(
+      manifestChange(
+        manifest({ hyparquet: "1.32.0" }, { pnpm: { overrides: { hyparquet: "1.32.0" } } }),
+        manifest({ hyparquet: "1.33.2" }, { pnpm: { overrides: { hyparquet: "1.33.2" } } }),
+        [HYP],
+      ),
+    ).toEqual({ problems: [], added: [] });
+    expect(
+      manifestChange(
+        manifest({ hyparquet: "1.32.0" }, { pnpm: { overrides: { hyparquet: "1.32.0" } } }),
+        manifest({ hyparquet: "1.33.2" }, { pnpm: { overrides: { hyparquet: "1.33.3" } } }),
+        [HYP],
+      ).problems,
+    ).toEqual(["changes hyparquet in pnpm overrides"]);
+  });
+
   it("refuses an added field that uses an inherited prototype-shaped key", () => {
     expect(
       manifestChange(
