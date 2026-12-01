@@ -180,9 +180,7 @@ describe("repoBotVerdict", () => {
         ],
       });
     expect(repoBotVerdict(output, run("NEUTRAL", "Changes requested"))).toBe("changes");
-    expect(repoBotVerdict(output, run("NEUTRAL", "Review: changes requested (3)"))).toBe(
-      "changes",
-    );
+    expect(repoBotVerdict(output, run("NEUTRAL", "Review: changes requested (3)"))).toBe("changes");
     expect(repoBotVerdict(output, run("NEUTRAL", "Approved"))).toBe("approved");
     expect(repoBotVerdict(output, run("SUCCESS", "Approved"))).toBe("approved");
     expect(repoBotVerdict(output, run("ACTION_REQUIRED"))).toBe("changes");

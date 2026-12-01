@@ -285,11 +285,13 @@ export interface CcConfig {
     terminalCommands?: string[];
     /** The checks that decide CI on a PR head, by name. [] = the branch protection's, else every check but mc/review. Loaded: always set. */
     requiredChecks?: string[];
-    /** A repository-owned bot whose verdict replaces the crew review. */
+    /**
+     * A repository-owned bot whose verdict replaces the crew review. `check`: the check's conclusion
+     * (failure, action_required: changes; success: approved). `output`: the check run's title
+     * ("Changes requested", "Approved"), else its conclusion, so a bot that asks for changes can
+     * conclude neutral and show no failed run. `comment`: a review or comment from `actor`.
+     */
     review?:
-      // check: the conclusion (failure, action_required: changes; success: approved).
-      // output: the check run's title ("Changes requested", "Approved"), else its conclusion,
-      // so a bot that asks for changes can conclude neutral and show no failed run.
       | { kind: "repo-bot"; check: string; verdict: "check" | "output" }
       | { kind: "repo-bot"; check: string; verdict: "comment"; actor: string };
     /** What the repo's seats may run: `writer` for writers, `review` for read-only and scratch seats. Loaded: always set. */

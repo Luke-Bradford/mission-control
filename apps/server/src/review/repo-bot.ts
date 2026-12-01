@@ -1,9 +1,4 @@
-import {
-  checkState,
-  type PrCheck,
-  type PullRequestView,
-  REVIEW_STATUS_CONTEXT,
-} from "@mc/core";
+import { checkState, type PrCheck, type PullRequestView, REVIEW_STATUS_CONTEXT } from "@mc/core";
 import type { CcConfig } from "../config.ts";
 
 export const REPO_BOT_SEAT = "repo-bot";
@@ -16,7 +11,13 @@ export type RepoBotVerdict = "approved" | "changes" | "pending";
 type RepoBotPolicy = NonNullable<CcConfig["repos"][number]["review"]>;
 
 /** Conclusions an output-verdict check reaches without a verdict: it did not run to the end. */
-const NO_VERDICT_CONCLUSIONS = new Set(["CANCELLED", "SKIPPED", "STALE", "TIMED_OUT", "STARTUP_FAILURE"]);
+const NO_VERDICT_CONCLUSIONS = new Set([
+  "CANCELLED",
+  "SKIPPED",
+  "STALE",
+  "TIMED_OUT",
+  "STARTUP_FAILURE",
+]);
 const CHANGES_TITLE = /\bchanges requested\b/i;
 const APPROVED_TITLE = /\bapproved\b/i;
 
@@ -57,7 +58,7 @@ export function repoBotVerdict(
       candidate.conclusion.toLowerCase() !== "neutral",
   );
   if (!completed) return "pending";
-  if (review.verdict === "check") return "approved";
+  if (review.verdict !== "comment") return "approved";
   const bot = pr.repoBotReview;
   if (bot?.actor !== review.actor || bot.sha !== pr.headSha) return "pending";
   return bot.verdict;
