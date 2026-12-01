@@ -54,6 +54,7 @@ import {
   isForTheController,
   isHardRulesFlagKey,
   isNoReportNoteKey,
+  isReadyHardRuleNoteKey,
   LOCK_WAITING_TEXT,
   type LoopWait,
   laneOwner,
@@ -2052,7 +2053,7 @@ function controllerReady(
   store: Store,
   n: Pick<AttentionNote, "key" | "repoId" | "runId">,
 ): boolean {
-  if (n.repoId === null || n.runId === null || !n.key.startsWith("ready:")) return false;
+  if (n.repoId === null || n.runId === null || !isReadyHardRuleNoteKey(n.key)) return false;
   const by = store.getSetting(hardRulesBySettingKey(n.repoId));
   if (!HARD_RULES_BY.some((b) => b === by)) return false;
   return (store.run(n.runId)?.loop?.touches?.paths.length ?? 0) > 0;

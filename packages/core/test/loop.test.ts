@@ -55,6 +55,7 @@ import {
   type LoopReviewFacts,
   type ReviewFact,
   type ReviewFinding,
+  readyHardRuleNoteKey,
   readyHardRuleText,
   readyRuledText,
   readyText,
@@ -3266,7 +3267,7 @@ describe("merge workspace", () => {
     expect(kindsOf(reconcile(changed).actions)).not.toContain("merge");
     expect(reconcile(changed).actions).toContainEqual({
       kind: "note",
-      key: readyKey,
+      key: readyHardRuleNoteKey("r1", SHA),
       noteKind: "ready",
       text: readyHardRuleText(REF, 12, ["CLAUDE.md"]),
     });
@@ -3706,7 +3707,7 @@ describe("merge workspace", () => {
     expect(r.loop.phase).toBe("review");
     expect(r.actions).toContainEqual({
       kind: "note",
-      key: readyKey,
+      key: readyHardRuleNoteKey("r1", SHA),
       noteKind: "ready",
       text: readyHardRuleText(REF, 12, ["CLAUDE.md"]),
     });
@@ -3729,7 +3730,7 @@ describe("merge workspace", () => {
     expect(r.actions).not.toContainEqual(expect.objectContaining({ key: `behind:r1:${SHA}` }));
     expect(r.actions).toContainEqual({
       kind: "note",
-      key: readyKey,
+      key: readyHardRuleNoteKey("r1", SHA),
       noteKind: "ready",
       text: readyHardRuleText(REF, 12, ["CLAUDE.md"]),
     });

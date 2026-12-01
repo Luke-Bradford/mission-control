@@ -11,7 +11,11 @@ import {
   noReportNoteKey,
   type PullRequestView,
   type Run,
+  readyHardRuleNoteKey,
   readyHardRuleText,
+  readyNoteKey,
+  readyRuledText,
+  readyWaivedText,
 } from "@mc/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CcConfig } from "../src/config.ts";
@@ -213,8 +217,12 @@ describe("Needs-you owners", () => {
   );
 
   describe("a standard repo's hard-rule-ready PR (#2433)", () => {
-    const key = "ready:r1:abc1234";
-    const ready = (at: number) => {
+    const key = readyHardRuleNoteKey("r1", "abc1234");
+    const ready = (
+      at: number,
+      k = key,
+      text = readyHardRuleText("shop-app#42", 7, ["CLAUDE.md"]),
+    ) => {
       store.upsertRun(
         run({
           ticket: "shop-app#42",
@@ -222,19 +230,28 @@ describe("Needs-you owners", () => {
         }),
       );
       store.raiseNote({
-        key,
+        key: k,
         kind: "ready",
         runId: "r1",
         seatId: "GUIDO-1",
         repoId: "shop-app",
-        text: readyHardRuleText("shop-app#42", 7, ["CLAUDE.md"]),
+        text,
         at,
       });
     };
-    const itemOf = () =>
-      attentionItems(base, store, NOW, NO_LOCK, undefined, HUB).find(
-        (i) => i.key === `note:${key}`,
-      );
+    const itemOf = (k = key) =>
+      attentionItems(base, store, NOW, NO_LOCK, undefined, HUB).find((i) => i.key === `note:${k}`);
+
+    it.each([
+      ["a CI ruling", readyRuledText("shop-app#42", 7, "RETRO", "abc1234")],
+      ["a review waiver", readyWaivedText("shop-app#42", 7, "abc1234")],
+    ])("keeps %s's ready note the operator's, even with hard-rule paths recorded", (_, text) => {
+      store.setSetting(hardRulesBySettingKey("shop-app"), "controller");
+      const plain = readyNoteKey("r1", "abc1234");
+      ready(NOW - 30 * MIN, plain, text);
+      expect(itemOf(plain)?.owner).toBe("operator");
+      expect(itemOf(plain)?.text).toBe(text);
+    });
 
     it.each(["operator", "controller"])(
       "is the controller's, not the operator's, while the controller has time (hard_rules_by %s)",
