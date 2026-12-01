@@ -1531,7 +1531,7 @@ function buildAttentionItems(
   );
   for (const ticket of store.activeTickets()) working.add(ticket);
   // a run the hub set aside for not reporting left its PR with nobody: it needs a run at once
-  const silentHeld = new Set(silentHeldRuns(store, now).map((x) => x.run.ticket));
+  const silentHeld = new Set(silentHeldRuns(store).map((x) => x.run.ticket));
   for (const repo of config.repos) {
     // a paused, parked or stopped loop's PRs wait on nobody: they stay on its card
     const loopRow = rows.find((r) => r.kind === "loop" && r.repoId === repo.id);

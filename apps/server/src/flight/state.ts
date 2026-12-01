@@ -1436,7 +1436,7 @@ export function flightState(i: {
     }))
     // a run set aside for not reporting has ended: its PR is still open and has no run
     .concat(
-      silentHeldRuns(store, now)
+      silentHeldRuns(store)
         .filter(({ run: r }) => r.repoId === session.repoId && mine.some((s) => s.id === r.agentId))
         .map(({ run: r }) => ({
           runId: r.id,

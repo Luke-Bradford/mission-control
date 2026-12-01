@@ -235,6 +235,10 @@ describe("a run set aside for not reporting", () => {
     );
     const state = flightState({ config, store, busy: [], now: T0 });
     expect(pending(quiet)).toBe(false);
+    // the hold still stands two days on: the PR keeps needing a run
+    const later = flightState({ config, store, busy: [], now: T0 + 2 * 24 * 3_600_000 });
+    expect(pending(later)).toBe(true);
+    expect(later.aside).toHaveLength(1);
     expect(pending(state)).toBe(true);
     expect(wakeFacts(state)).not.toBe(wakeFacts(quiet));
     expect(state.aside).toEqual([
