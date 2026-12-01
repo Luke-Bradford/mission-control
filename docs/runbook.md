@@ -1075,7 +1075,25 @@ Setup's board action also creates the board's fields and the repo's type labels,
   run waits. A title that says nothing of a verdict falls back to the conclusion: `success` approves.
   A cancelled, skipped or timed-out run gives no verdict.
   The workflow sets the title by creating its own check run through the Checks API with that
-  name, since an Actions job's own run cannot conclude `neutral`. `verdict: comment` needs a review from `actor`, or a comment from
+  name, since an Actions job's own run cannot conclude `neutral`. The job itself ends with
+  success, and its last step posts the verdict (the job needs `permissions: checks: write`):
+
+  ```yaml
+  - name: Post the review verdict
+    env:
+      GH_TOKEN: ${{ github.token }}
+      APPROVED: ${{ steps.review.outputs.approved }} # "true" when the bot approves
+    run: |
+      if [ "$APPROVED" = "true" ]; then conclusion=success title=Approved
+      else conclusion=neutral title="Changes requested"; fi
+      gh api "repos/${{ github.repository }}/check-runs" \
+        -f name=review -f head_sha="${{ github.event.pull_request.head.sha }}" \
+        -f status=completed -f conclusion="$conclusion" \
+        -f "output[title]=$title" -f "output[summary]=$title"
+  ```
+
+  If the job's own check is also named `review`, its success does not hide the verdict: the hub
+  reads every check of that name, and one asking for changes wins. `verdict: comment` needs a review from `actor`, or a comment from
   `actor` that contains the full head commit SHA and a verdict ("approved", "changes requested"
   and the like). The GraphQL API the hub reads reports bot logins without the `[bot]` suffix
   (`github-actions`). The bot check is not also a CI gate: a failed check becomes an Important
