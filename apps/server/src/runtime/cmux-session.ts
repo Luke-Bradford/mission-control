@@ -51,6 +51,12 @@ const POLL_MS = 1000;
 const START_WAIT_MS = 60_000;
 /** How often a message that met an open dialog is tried again. */
 const BUSY_RETRY_MS = 2000;
+/** How long after its Enter a typed message is looked for again on the prompt line (#2425). */
+const SUBMIT_CHECK_MS = 3000;
+/** How many more Enters a message still on the prompt line gets before FLIGHT hears of it. */
+const SUBMIT_RETRIES = 3;
+/** How many of a message's first characters must show on the prompt line to call it the hub's own. */
+const SUBMIT_MATCH_CHARS = 40;
 /** A result is made for a turn the poll never saw running once the transcript has been quiet this long. */
 const QUIET_POLLS = 2;
 /** The words of Claude's folder-trust prompt. */
@@ -250,6 +256,26 @@ function samePath(a: string, b: string): boolean {
 /** Claude's config folder for an environment: its CLAUDE_CONFIG_DIR, or `.claude` in its home. */
 export const claudeConfigDir = (env: Record<string, string | undefined>) =>
   env.CLAUDE_CONFIG_DIR ?? join(env.HOME ?? homedir(), ".claude");
+
+/** Claude's prompt line: `❯ text`, in a box (`│ ❯ text │`) or not. */
+const PROMPT_LINE = /^\s*[│|]?\s*❯ ?(.*?)\s*[│|]?\s*$/;
+
+/**
+ * Whether Claude's prompt line still holds `text`, typed and not submitted (#2425). The line must
+ * show the message's own start: text the operator typed there is never taken for the hub's.
+ */
+export function promptHolds(screen: string, text: string): boolean {
+  const flat = (t: string) => t.replace(/\s+/g, " ").trim();
+  const want = flat(text);
+  let shown: string | null = null;
+  for (const row of screen.split("\n")) {
+    const m = PROMPT_LINE.exec(row);
+    if (m !== null && !MENU_OPTION.test(row)) shown = flat(m[1] as string);
+  }
+  if (shown === null || shown === "") return false;
+  const head = shown.slice(0, SUBMIT_MATCH_CHARS);
+  return head.length >= Math.min(SUBMIT_MATCH_CHARS, want.length) && want.startsWith(head);
+}
 
 /** A dialog waits on an answer: numbered options under the last rule, with the footer to cancel it. */
 export function dialogOpen(screen: string): boolean {
@@ -615,6 +641,10 @@ export interface CmuxSessionInput {
   pollMs?: number;
   /** Default 60000. */
   startWaitMs?: number;
+  /** How long after an Enter the prompt line is read again (default SUBMIT_CHECK_MS). */
+  submitCheckMs?: number;
+  /** A typed message stayed on the prompt line through every Enter: FLIGHT hears of it (#2425). */
+  unsent?: (text: string) => void;
   /** How long Claude in the seat's own workspace has to quit at `/exit` (default CMUX_EXIT_GRACE_MS). */
   exitGraceMs?: number;
   /** How long a start's own Claude has to show (default CMUX_ANSWER_MS). */
@@ -1454,8 +1484,41 @@ function createCmuxDriver(
         sentAt = Date.now();
         growth = 0;
         quiet = 0;
+        await submitted(next.text);
       } else await sleep(BUSY_RETRY_MS);
     }
+  }
+
+  /**
+   * A Claude still drawing its first screen can drop the Enter after a paste (#2425): while the
+   * prompt line still shows the hub's own message, Enter is pressed again, a few times at most.
+   * Still there after that, it is logged and FLIGHT is told, so a stuck seat is never silent.
+   */
+  async function submitted(text: string): Promise<void> {
+    const gap = i.submitCheckMs ?? SUBMIT_CHECK_MS;
+    for (let tries = 0; ; tries++) {
+      await sleep(gap);
+      if (!alive || closing) return;
+      let screen: string;
+      try {
+        screen = await i.cmux.readScreen(workspace);
+      } catch (e) {
+        log(`${i.name}: could not read the prompt after a send: ${e instanceof Error ? e.message : e}`);
+        return;
+      }
+      if (!promptHolds(screen, text)) return;
+      if (tries === SUBMIT_RETRIES) break;
+      log(`${i.name}: the message is still on the prompt line; pressing Enter again`);
+      try {
+        await i.cmux.sendKey(workspace, "enter");
+      } catch (e) {
+        log(`${i.name}: send-key failed: ${e instanceof Error ? e.message : e}`);
+      }
+    }
+    log(
+      `${i.name}: run ${i.runId ?? "unknown"}: the hub's message is still unsent on the prompt line after ${SUBMIT_RETRIES + 1} Enters`,
+    );
+    i.unsent?.(text);
   }
 
   /** cmux owns its send child until its paste has settled; close waits for it. */

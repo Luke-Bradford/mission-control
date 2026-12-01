@@ -1648,6 +1648,23 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     return now() - reported <= REPORTED_EXIT_WINDOW_MS;
   }
 
+  /** A hub message stayed unsent on a seat's prompt line through every Enter: FLIGHT hears of it (#2425). */
+  function unsentToFlight(seatId: string, runId: string, ticket: string | null) {
+    return () => {
+      const flight = flightSeat(config)?.seat;
+      if (flight === undefined) return;
+      store.addComms({
+        at: now(),
+        from: COMMS_MC,
+        senderKind: "hub",
+        to: flight.id,
+        ticket,
+        ref: ticket,
+        text: `${seatId}: run ${runId}'s Claude has the hub's message typed on its prompt line, unsent after several Enters. The seat waits until someone presses Enter in its workspace.`,
+      });
+    };
+  }
+
   function onExit(
     l: Live,
     e: { code: number | null; signal: string | null; reason?: string; retake?: true },
@@ -2976,6 +2993,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
               : { seatWorkspace: store.getSetting(cmuxSeatWorkspaceKey(info.seat.id)) as string }),
             save: (saved) => keepWorkspace(run.id, saved),
             log,
+            unsent: unsentToFlight(info.seat.id, run.id, run.ticket),
             ...(deps.cmuxPollMs === undefined ? {} : { pollMs: deps.cmuxPollMs }),
             ...(deps.cmuxStaleRunningMs === undefined
               ? {}
@@ -4108,6 +4126,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       claudeConfigDir: claudeConfigDir(process.env),
       save: (state) => keepWorkspace(runId, state),
       log,
+      unsent: unsentToFlight(row.seatId, runId, run.ticket),
       ...(deps.cmuxPollMs === undefined ? {} : { pollMs: deps.cmuxPollMs }),
       ...(deps.cmuxStaleRunningMs === undefined ? {} : { staleRunningMs: deps.cmuxStaleRunningMs }),
       ...exitGrace,
