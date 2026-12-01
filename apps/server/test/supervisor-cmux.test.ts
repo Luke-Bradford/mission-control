@@ -19,6 +19,7 @@ import type { Cmux } from "../src/runtime/cmux.ts";
 import { cmuxSeatWorkspaceKey } from "../src/runtime/cmux-seat-workspaces.ts";
 import {
   CMUX_PID_FILE,
+  cmuxHubStopKey,
   cmuxKeeperKey,
   cmuxSourceKey,
   cmuxWorkspaceKey,
@@ -919,31 +920,69 @@ describe("a Claude run in cmux", () => {
   });
 
   // #2441: another session of the run stopped its Claude, and the run's own session then found it gone
-  it("a run whose Claude the hub stopped outside its session ends as the hub's stop, not a crash", async () => {
-    const claude = spawn("sleep", ["60"], { stdio: "ignore" });
+  /** A Claude that ignores SIGTERM: its stop by signal takes STOP_WAIT_MS (3 s) before SIGKILL. */
+  const stubbornClaude = () =>
+    spawn("sh", ["-c", "trap '' TERM; exec sleep 60"], { stdio: "ignore" });
+  const stopFromOutside = (runId: string, pid: number) =>
+    stopSeatClaude({ agents: async () => [] } as unknown as Cmux, "seat-ws", pid, {
+      runId,
+      pidStart: processInfo(pid)?.startedAt as number,
+      reason: "its session closed",
+      graceMs: 100,
+    });
+
+  it("a run whose Claude the hub stopped outside its session ends as the hub's stop, at the stop's start", async () => {
+    const claude = stubbornClaude();
     fakeCmux({ claudePid: claude.pid });
     const { sup, log } = make({ cmuxState: stateFile() });
     sup.start();
     const { runId } = await sup.startRun("guido-1", 42);
     await untilStarted(() => expect(briefs()).toHaveLength(1));
-    const pid = claude.pid as number;
-    const unlisted = { agents: async () => [] } as unknown as Cmux;
-    expect(
-      await stopSeatClaude(unlisted, "seat-ws", pid, {
-        runId,
-        pidStart: processInfo(pid)?.startedAt as number,
-        reason: "its session closed",
-        graceMs: 100,
-      }),
-    ).toBe(true);
+    const before = Date.now();
+    expect(await stopFromOutside(runId, claude.pid as number)).toBe(true);
+    // the stop took its 3 s: the run ended when it began, not when a poll found the Claude gone
+    expect(Date.now() - before).toBeGreaterThan(2000);
 
     await until(() => expect(store.run(runId)?.endedAt).not.toBeNull());
+    expect(store.run(runId)?.endedAt).toBeGreaterThanOrEqual(before);
+    expect(store.run(runId)?.endedAt).toBeLessThan(before + 1000);
     expect(store.run(runId)?.status).toBe("ok");
+    expect(store.getSetting(cmuxHubStopKey(runId))).toBeNull();
     expect(seatState("guido-1")).toBe("idle");
     expect(log).toHaveBeenCalledWith(
       expect.stringContaining(`run ${runId}'s CLI exited, ended by the hub`),
     );
     expect(log).not.toHaveBeenCalledWith(
+      expect.stringContaining("the Claude process in cmux ended"),
+    );
+  });
+
+  it("a hub restarted during its stop of a run's Claude ends the run as that stop, at its time", async () => {
+    const claude = stubbornClaude();
+    fakeCmux({ claudePid: claude.pid });
+    const first = make({ cmuxState: stateFile() });
+    first.sup.start();
+    const { runId } = await first.sup.startRun("guido-1", 42);
+    await untilStarted(() => expect(briefs()).toHaveLength(1));
+    const stopping = stopFromOutside(runId, claude.pid as number);
+    // the stop is kept as it begins; the hub goes down before the Claude is gone
+    await until(() => expect(store.getSetting(cmuxHubStopKey(runId))).not.toBeNull());
+    const kept = JSON.parse(store.getSetting(cmuxHubStopKey(runId)) as string);
+    await first.sup.stopAll();
+    expect(await stopping).toBe(true);
+    expect(store.run(runId)?.endedAt).toBeNull();
+    reopenStore();
+
+    const second = make({ cmuxState: stateFile() });
+    second.sup.start();
+    await untilStarted(() => expect(store.run(runId)?.endedAt).not.toBeNull());
+    expect(store.run(runId)?.endedAt).toBe(kept.at);
+    expect(store.run(runId)?.status).toBe("ok");
+    expect(store.getSetting(cmuxHubStopKey(runId))).toBeNull();
+    await until(() => expect(seatState("guido-1")).toBe("idle"));
+    // the run was not resumed: one launch, the first
+    expect(launches()).toHaveLength(1);
+    expect(second.log).not.toHaveBeenCalledWith(
       expect.stringContaining("the Claude process in cmux ended"),
     );
   });
