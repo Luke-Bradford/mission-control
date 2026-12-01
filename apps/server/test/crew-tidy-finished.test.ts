@@ -1,5 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NEW_LOOP, type Run } from "@mc/core";
@@ -27,7 +35,10 @@ const config = (): CcConfig =>
           id: "s1",
           repoId: "mc",
           checkout: join(root, "clone"),
-          seats: [{ id: "guido-1", role: "GUIDO", accountId: "a", model: "opus", area: [] }],
+          seats: [
+            { id: "guido-1", role: "GUIDO", accountId: "a", model: "opus", area: [] },
+            { id: "guido-hold", role: "GUIDO", accountId: "a", model: "opus", area: [] },
+          ],
         },
       ],
     },
@@ -104,6 +115,68 @@ it("removes the worktree of a closed (not merged) PR", async () => {
   prs("closed", "mc/4", 4);
   expect((await tidyOf().tidyFinished(NOW)).removed).toEqual(["r4"]);
   expect(existsSync(wt)).toBe(false);
+});
+
+it("stops a finished run's app panes before removing its worktree", async () => {
+  const wt = worktree("guido-1-app", "mc/app");
+  store.upsertRun(run("rapp", "mc/app"));
+  prs("merged", "mc/app", 12);
+  let stopped = false;
+  const tidy = tidyOf({
+    stopApp: async (seatId, path) => {
+      expect(seatId).toBe("guido-1");
+      expect(path).toBe(wt);
+      stopped = true;
+    },
+    remove: async (checkout, path) => {
+      expect(checkout).toBe(join(root, "clone"));
+      expect(path).toBe(wt);
+      expect(stopped).toBe(true);
+      rmSync(path, { recursive: true, force: true });
+    },
+  });
+
+  expect((await tidy.tidyFinished(NOW)).removed).toEqual(["rapp"]);
+  expect(existsSync(wt)).toBe(false);
+});
+
+it("removes an old unregistered folder but keeps folders named by a live run or seat", async () => {
+  const sessionRoot = join(root, "wt", "s1");
+  const orphan = join(sessionRoot, "guido-1-orphan");
+  const live = join(sessionRoot, "guido-1-live");
+  const held = join(sessionRoot, "guido-1-held");
+  mkdirSync(orphan, { recursive: true });
+  mkdirSync(live);
+  mkdirSync(held);
+  const old = new Date(NOW - 2 * 60 * 60_000);
+  utimesSync(orphan, old, old);
+  utimesSync(live, old, old);
+  utimesSync(held, old, old);
+  store.upsertRun({ ...run("rlive", "mc/live"), endedAt: null, status: "running" });
+  store.setSeatSession({
+    seatId: "guido-1",
+    runId: "rlive",
+    cliSessionId: "cli",
+    state: "running",
+    reason: null,
+    worktree: live,
+    updatedAt: NOW,
+  });
+  store.setSeatSession({
+    seatId: "guido-hold",
+    runId: null,
+    cliSessionId: "hold",
+    state: "idle",
+    reason: null,
+    worktree: held,
+    updatedAt: NOW,
+  });
+
+  const tidy = tidyOf({ orphanGraceMs: 60 * 60_000 });
+  await tidy.tidyFinished(NOW);
+  expect(existsSync(orphan)).toBe(false);
+  expect(existsSync(live)).toBe(true);
+  expect(existsSync(held)).toBe(true);
 });
 
 it("removes the worktree of an ended run whose ticket is closed and that has no PR", async () => {

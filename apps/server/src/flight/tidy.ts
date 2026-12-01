@@ -4,7 +4,8 @@
  * branches. A clean worktree only: a dirty one, a live run's, or one outside the crew's worktree
  * folder is refused.
  */
-import { realpath, rm, stat } from "node:fs/promises";
+import type { Dirent } from "node:fs";
+import { readdir, realpath, rm, stat } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import type { Run } from "@mc/core";
 import type { CcConfig } from "../config.ts";
@@ -33,6 +34,9 @@ export interface CrewTidyCycle extends CrewTidy {
   tidyFinished(now: number): Promise<{ removed: string[]; trimmed: string[] }>;
 }
 
+/** An unregistered worktree gets one hourly pass to settle before cleanup. */
+export const ORPHAN_WORKTREE_GRACE_MS = 60 * 60_000;
+
 export interface CrewTidyDeps {
   config: CcConfig;
   store: Store;
@@ -42,6 +46,9 @@ export interface CrewTidyDeps {
   inClone?: <T>(checkout: string, fn: () => Promise<T>) => Promise<T>;
   /** The supervisor's starting set: a worktree a run is starting in, from install until its seat points at it. */
   isStarting?: (path: string) => boolean;
+  /** Stops app panes only when they still run from this worktree. */
+  stopApp?: (seatId: string, worktree: string) => Promise<void>;
+  orphanGraceMs?: number;
   git?: typeof crewGit;
   remove?: typeof removeCheckout;
 }
@@ -54,6 +61,7 @@ export function createCrewTidy(deps: CrewTidyDeps): CrewTidyCycle {
   const remove = deps.remove ?? removeCheckout;
 
   const inClone: NonNullable<CrewTidyDeps["inClone"]> = deps.inClone ?? ((_c, fn) => fn());
+  const orphanGraceMs = deps.orphanGraceMs ?? ORPHAN_WORKTREE_GRACE_MS;
   const sessionOf = (run: Run): SessionRef | undefined => {
     const sessions = (deps.config.crew?.sessions ?? []).filter((s) => s.repoId === run.repoId);
     return sessions.find((s) => s.seats.some((x) => x.id === run.agentId)) ?? sessions[0];
@@ -103,6 +111,62 @@ export function createCrewTidy(deps: CrewTidyDeps): CrewTidyCycle {
     return { session, path };
   }
 
+  /** Removes old folders the clone no longer recognises, without touching active or starting work. */
+  async function removeOrphans(now: number): Promise<string[]> {
+    const root = deps.config.crew?.worktrees;
+    if (root === undefined) return [];
+    const protectedPaths = new Set<string>();
+    for (const { worktree } of deps.store.liveSeatRuns())
+      if (worktree !== null) protectedPaths.add(resolve(worktree));
+    for (const session of deps.config.crew?.sessions ?? [])
+      for (const seat of session.seats) {
+        const worktree = deps.store.seatSession(seat.id)?.worktree;
+        if (worktree !== null && worktree !== undefined) protectedPaths.add(resolve(worktree));
+      }
+    const removed: string[] = [];
+    for (const session of deps.config.crew?.sessions ?? []) {
+      const directory = join(root, session.id);
+      let entries: Dirent<string>[];
+      let registered: Set<string>;
+      try {
+        const common = await realpath(join(session.checkout, ".git"));
+        const listed = await git(session.checkout, ["worktree", "list", "--porcelain"], common, {
+          gitDir: common,
+        });
+        registered = new Set(
+          listed
+            .split("\n")
+            .filter((line) => line.startsWith("worktree "))
+            .map((line) => resolve(line.slice("worktree ".length))),
+        );
+        entries = await readdir(directory, { withFileTypes: true });
+      } catch {
+        // A failed clone read is not enough evidence to remove a folder.
+        continue;
+      }
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const path = join(directory, entry.name);
+        const absolute = resolve(path);
+        if (
+          registered.has(absolute) ||
+          protectedPaths.has(absolute) ||
+          deps.store.checkoutPending(path) ||
+          deps.isStarting?.(path) === true
+        )
+          continue;
+        try {
+          if ((await stat(path)).mtimeMs > now - orphanGraceMs) continue;
+          await rm(path, { recursive: true, force: true });
+          removed.push(path);
+        } catch {
+          // A concurrent change gets another chance next hour.
+        }
+      }
+    }
+    return removed;
+  }
+
   return {
     async removeWorktree(runId) {
       const run = deps.store.run(runId);
@@ -118,6 +182,7 @@ export function createCrewTidy(deps: CrewTidyDeps): CrewTidyCycle {
         const found = await locate(run);
         if (typeof found === "string") return no(found);
         const { session, path } = found;
+        await deps.stopApp?.(run.agentId, path);
         await remove(session.checkout, path);
         return {
           ok: true,
@@ -176,6 +241,7 @@ export function createCrewTidy(deps: CrewTidyDeps): CrewTidyCycle {
           }
         });
       }
+      await removeOrphans(_now);
       return out;
     },
 
