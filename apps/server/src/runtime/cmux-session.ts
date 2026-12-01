@@ -810,6 +810,7 @@ function createCmuxDriver(
    * then the exit. `found` says which check found it gone; it is logged on every exit (#2371).
    */
   async function gone(reason: string, found: string): Promise<void> {
+    if (closing) return;
     // the seat's shell stays: what Claude printed last says why it quit
     let tail: string[] = [];
     if (i.seatWorkspace !== undefined && workspace !== "") {
@@ -1120,7 +1121,7 @@ function createCmuxDriver(
   }
 
   async function poll(): Promise<void> {
-    if (finished || detached || polling || workspace === "") return;
+    if (finished || closing || detached || polling || workspace === "") return;
     polling = true;
     try {
       let agents: CmuxAgent[];

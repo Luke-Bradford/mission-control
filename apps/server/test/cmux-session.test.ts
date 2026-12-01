@@ -1994,6 +1994,40 @@ describe("with no cmux record of the session", () => {
     expect(h.saved.at(-1)).toBeNull();
   });
 
+  it("a close does not report the Claude it stops as ended", async () => {
+    const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    patch((s) => {
+      s.autoClaude = false;
+      s.screen = PROMPT_SCREEN;
+      s.workspaces = [{ id: seat, ref: "workspace:1", name: "writer-1 · o/repo", cwd: root }];
+    });
+    const h = start({
+      claudeConfigDir: join(root, "config"),
+      exitGraceMs: 500,
+      seatWorkspace: seat,
+    });
+    await wait(() => (state().sent ?? []).length > 0);
+    const c = sleeper();
+    patch((s) => {
+      s.sessions = [
+        {
+          session_id: h.sessionId,
+          lifecycle: "idle",
+          pid: c.pid as number,
+          workspace_id: seat,
+          transcript_path: h.claudeLog,
+        },
+      ];
+    });
+    writeFileSync(join(root, "run", CMUX_PID_FILE), `${c.pid}\n`);
+    await h.session.ready;
+    const closing = h.session.close();
+    await wait(() => (state().sent ?? []).some((m: { text: string }) => m.text === "/exit"));
+    c.kill("SIGKILL");
+    await closing;
+    expect(h.events.find((e) => e.kind === "exit")).not.toHaveProperty("reason");
+  });
+
   it("stopSeatClaude types /exit, then kills a Claude that will not quit", async () => {
     const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
     const c = sleeper();
