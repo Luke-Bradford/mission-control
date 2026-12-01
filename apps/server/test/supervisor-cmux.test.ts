@@ -989,7 +989,7 @@ describe("a Claude run in cmux", () => {
 
   // #2449: the Claude was still running when the restarted hub attached, and went later
   it("a hub restarted while the Claude it was stopping still runs ends the run as that stop when it goes", async () => {
-    const claude = spawn("sleep", ["60"], { stdio: "ignore" });
+    const claude = stubbornClaude();
     fakeCmux({ claudePid: claude.pid });
     const first = make({ cmuxState: stateFile() });
     first.sup.start();
@@ -998,18 +998,22 @@ describe("a Claude run in cmux", () => {
     lifecycle("running");
     await until(() => expect(seatState("guido-1")).toBe("running"));
     const saved = JSON.parse(store.getSetting(cmuxWorkspaceKey(runId)) as string);
-    // the stop the old hub kept as it began; its /exit has not taken effect when the hub goes down
-    const at = Date.now() - 1000;
-    store.setSetting(
-      cmuxHubStopKey(runId),
-      JSON.stringify({
-        runId,
-        workspace: saved.workspace,
-        pid: claude.pid,
-        pidStart: processInfo(claude.pid as number)?.startedAt,
-        at,
-      }),
-    );
+    // a real stop: the Claude ignores SIGTERM, so it stays alive for STOP_WAIT_MS after the log line
+    let keptAtLog: string | null | undefined;
+    const stopping = stopSeatClaude({ agents: async () => [] } as unknown as Cmux, saved.workspace, claude.pid as number, {
+      runId,
+      pidStart: processInfo(claude.pid as number)?.startedAt as number,
+      reason: "its session closed",
+      graceMs: 100,
+      log: (m) => {
+        if (m.startsWith("stopping ")) keptAtLog = store.getSetting(cmuxHubStopKey(runId));
+      },
+    });
+    await until(() => expect(keptAtLog).not.toBeUndefined());
+    // the record exists the moment the line is logged, so a restart right after it finds it
+    expect(keptAtLog).not.toBeNull();
+    const at = JSON.parse(keptAtLog as string).at as number;
+    expect(processInfo(claude.pid as number)).toBeDefined();
     await first.sup.stopAll();
     reopenStore();
 
@@ -1017,7 +1021,8 @@ describe("a Claude run in cmux", () => {
     second.sup.start();
     await until(() => expect(second.sup.sessionAlive?.("guido-1")).toBe(true));
     expect(store.run(runId)?.endedAt).toBeNull();
-    claude.kill("SIGKILL");
+    // the stop's own SIGKILL takes the Claude out after the restarted hub attached
+    expect(await stopping).toBe(true);
 
     await until(() => expect(store.run(runId)?.endedAt).not.toBeNull());
     expect(store.run(runId)?.endedAt).toBe(at);
