@@ -1622,7 +1622,10 @@ the clearance as a `merge` decision, with its basis, the run and ticket, and wha
 under the guard, `CLAUDE.md` and `.github/**` named first). That decision on the FLIGHT page is the operator's
 line for each such merge; the hub sends no Comms message for it.
 A standard repo keeps the floor: a controller's approval (see [FLIGHT approvals](#flight-approvals))
-is what lifts it.
+is what lifts it. A standard repo's PR that is ready but for its hard-rule files ("passed every check
+but touches hard-rule files") goes to the controller's queue, not Needs you. It reaches the operator only
+after two hours there, saying it has waited for the controller since a given time. Nothing merges it
+automatically: the controller or the operator still merges by hand.
 
 The crew-pause panel lists active run exceptions, who granted each, its reason and time. A
 finished or missing run no longer has an exception, even after a hub restart. The hub event
@@ -1896,7 +1899,8 @@ needs no Mission Control file, heading or block. `config.example.yaml` shows the
 - `hard_rules`: paths held from ordinary auto-merge and auto-Update. Omitted or `null` inherits
   the built-in list; `[]` explicitly sets no hard-rule paths. On a standard repo it removes
   hard-rule path holds, but area strays and `PROTECTED_FILES` remain enforced, and Mission Control
-  block changes hold auto-merge for the operator to merge by hand (Needs you). It does not bypass review, CI or other merge gates.
+  block changes hold auto-merge for a person to merge by hand (the controller's queue, then Needs you
+  after two hours). It does not bypass review, CI or other merge gates.
   Superuser floors still apply.
 - `hard_rules_by`: `operator` (default) or `controller`; superuser FLIGHT powers remain a separate
   user-config setting.
