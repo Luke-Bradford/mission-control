@@ -109,6 +109,7 @@ import {
   CREW_LOCK_FILE,
   clonePeers,
   crewTempRoot,
+  ensurePrivateDir,
   type Supervisor,
   seatDenyRead,
 } from "../src/runtime/supervisor.ts";
@@ -3844,6 +3845,47 @@ import(${JSON.stringify(fixture)});
     },
   );
 
+  describe("a worktree whose .mc-tmp another process made (#2443)", () => {
+    const reused = () =>
+      prepareCheckout({
+        checkout: clone,
+        worktreesRoot: root,
+        sessionId: "mc-crew",
+        seatId: "guido-1",
+        issue: 42,
+        title: TICKET.title,
+      });
+
+    it("sets a server-owned .mc-tmp made at 0755 to 0700 and starts the Codex run", async () => {
+      const { path } = await reused();
+      const parent = join(path, MC_TMP_DIR_NAME);
+      mkdirSync(parent);
+      chmodSync(parent, 0o755);
+      const { sup } = codex();
+      sup.start();
+      const { runId } = await sup.startRun("guido-1", 42);
+      await untilCodex(() => expect(seatState("guido-1")).toBe("idle"));
+      expect(statSync(parent).mode & 0o777).toBe(0o700);
+      await sup.endRunByEngine(runId);
+    });
+
+    it("still refuses a .mc-tmp that is a symlink", async () => {
+      const { path } = await reused();
+      const outside = join(dir, "outside-mc-tmp");
+      mkdirSync(outside, { mode: 0o755 });
+      symlinkSync(outside, join(path, MC_TMP_DIR_NAME));
+      const { sup, log } = codex();
+      sup.start();
+      const error = await refusal(sup.startRun("guido-1", 42));
+      expect(error).toMatchObject({ status: 500, message: CANNOT_START });
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining("crew temp root must be a private directory owned by the server"),
+      );
+      expect(statSync(outside).mode & 0o777).toBe(0o755);
+      expect(recorded().some((m) => m.type === "spawn")).toBe(false);
+    });
+  });
+
   it("moves running to idle on turn notifications, including failed turns", async () => {
     const { sup } = codex({ holdTurn: true });
     sup.start();
@@ -4274,5 +4316,47 @@ describe("a worktree a start is using (#1756)", () => {
     await refusal(sup.startRun("guido-1", 42));
     expect(claim).toHaveBeenCalled();
     expect(sup.isStartingWorktree(wt())).toBe(false);
+  });
+});
+
+describe("ensurePrivateDir (#2443)", () => {
+  const refused = "crew temp root must be a private directory owned by the server";
+
+  it("sets a server-owned directory made at 0755 to 0700", () => {
+    const path = join(dir, "open");
+    mkdirSync(path);
+    chmodSync(path, 0o755);
+    ensurePrivateDir(path);
+    expect(statSync(path).mode & 0o777).toBe(0o700);
+  });
+
+  it("makes a missing directory at 0700", () => {
+    const path = join(dir, "new");
+    ensurePrivateDir(path);
+    expect(statSync(path).mode & 0o777).toBe(0o700);
+  });
+
+  it("refuses a symlink and leaves its target's mode alone", () => {
+    const target = join(dir, "target");
+    mkdirSync(target, { mode: 0o755 });
+    chmodSync(target, 0o755);
+    const path = join(dir, "link");
+    symlinkSync(target, path);
+    expect(() => ensurePrivateDir(path)).toThrow(refused);
+    expect(statSync(target).mode & 0o777).toBe(0o755);
+  });
+
+  it("refuses a file that is not a directory", () => {
+    const path = join(dir, "file");
+    writeFileSync(path, "x");
+    expect(() => ensurePrivateDir(path)).toThrow(refused);
+  });
+
+  it("refuses another owner's directory and leaves its mode alone", () => {
+    const path = join(dir, "foreign");
+    mkdirSync(path);
+    chmodSync(path, 0o755);
+    expect(() => ensurePrivateDir(path, (process.getuid?.() ?? 0) + 1)).toThrow(refused);
+    expect(statSync(path).mode & 0o777).toBe(0o755);
   });
 });

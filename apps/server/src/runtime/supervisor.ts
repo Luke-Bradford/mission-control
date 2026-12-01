@@ -24,9 +24,14 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   appendFileSync,
+  closeSync,
   existsSync,
+  fchmodSync,
+  constants as fsConstants,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -478,6 +483,37 @@ function writePrivate(path: string, text: string): void {
       // the start's own failure is the one to report
     }
     throw e;
+  }
+}
+
+/**
+ * Makes `path` a private directory (0700) of the server's own, or refuses it. A folder that is
+ * already a real directory owned by `uid` but more open (a `.mc-tmp` something else in the
+ * worktree made with the default umask, #2443) is set to 0700. A symlink, a non-directory or
+ * another owner's folder is refused. The folder is opened without following a link and changed
+ * through that handle, so a swap after the check cannot redirect the chmod.
+ */
+export function ensurePrivateDir(path: string, uid = process.getuid?.()): void {
+  try {
+    mkdirSync(path, { mode: 0o700 });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+  }
+  const refuse = () => new Error("crew temp root must be a private directory owned by the server");
+  let fd: number;
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW);
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ELOOP" || code === "ENOTDIR") throw refuse();
+    throw e;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isDirectory() || st.uid !== uid) throw refuse();
+    if ((st.mode & 0o777) !== 0o700) fchmodSync(fd, 0o700);
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -2738,16 +2774,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
             ]
           : [];
       const tmpPath = run.vendor === "codex" ? codexSeatTmp(cwd, run.id) : seatTmp(run.id);
-      for (const path of [dirname(tmpPath), tmpPath]) {
-        try {
-          mkdirSync(path, { mode: 0o700 });
-        } catch (e) {
-          if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-        }
-        const st = lstatSync(path);
-        if (!st.isDirectory() || st.uid !== process.getuid?.() || (st.mode & 0o777) !== 0o700)
-          throw new Error("crew temp root must be a private directory owned by the server");
-      }
+      for (const path of [dirname(tmpPath), tmpPath]) ensurePrivateDir(path);
       const tmp = realpathSync(tmpPath);
       // made here, before the seat runs: the trim hook writes in it outside the sandbox
       if (run.vendor !== "codex") {
@@ -2795,18 +2822,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       if (run.vendor === "codex") {
         addMcTmpExclude(gitCommonDir);
         const claudeTmpParentPath = dirname(seatTmp(run.id));
-        try {
-          mkdirSync(claudeTmpParentPath, { mode: 0o700 });
-        } catch (e) {
-          if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-        }
-        const parentStat = lstatSync(claudeTmpParentPath);
-        if (
-          !parentStat.isDirectory() ||
-          parentStat.uid !== process.getuid?.() ||
-          (parentStat.mode & 0o777) !== 0o700
-        )
-          throw new Error("crew temp root must be a private directory owned by the server");
+        ensurePrivateDir(claudeTmpParentPath);
         const claudeTmpParent = realpathSync(claudeTmpParentPath);
         let auth: string;
         try {
