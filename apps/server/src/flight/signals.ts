@@ -921,3 +921,24 @@ export function recordSeatCallForFlight(
 ): boolean {
   return recordSeatCall(store, flightSeat(config)?.session.repoId ?? repo, call);
 }
+
+/**
+ * The engine's wakeFlightIfIdle: a seat closed a ticket and its repo's Ready column is empty, so
+ * FLIGHT is called once to promote the next ticket.
+ */
+export function idleSeatWake(
+  config: CcConfig,
+  store: Store,
+  now: () => number,
+  attention: () => void,
+): (seatId: string, repoId: string, issue: number) => void {
+  return (seatId, repoId, issue) => {
+    recordSeatCallForFlight(config, store, repoId, {
+      seat: seatId,
+      reason: `No Ready ticket after closing #${issue}; promote the next ticket.`,
+      ref: `${repoId}#${issue}`,
+      at: now(),
+    });
+    attention();
+  };
+}

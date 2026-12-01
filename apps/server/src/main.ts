@@ -105,7 +105,7 @@ import { MergeConflicts } from "./flight/merge-conflicts.ts";
 import { deliversToFlight, readFlightMode } from "./flight/mode.ts";
 import { operatorCall } from "./flight/operator-call.ts";
 import { flightSeat } from "./flight/seat.ts";
-import { recordSeatCallForFlight } from "./flight/signals.ts";
+import { idleSeatWake, recordSeatCallForFlight } from "./flight/signals.ts";
 import { createCrewTidy } from "./flight/tidy.ts";
 import { createFlightTools } from "./flight/tools.ts";
 import { createFlightWatch } from "./flight/watch.ts";
@@ -1104,15 +1104,7 @@ export async function main(): Promise<void> {
         repoId,
         issue,
       ),
-    wakeFlightIfIdle: (seatId, repoId, issue) => {
-      recordSeatCallForFlight(config, store, repoId, {
-        seat: seatId,
-        reason: `No Ready ticket after closing #${issue}; promote the next ticket.`,
-        ref: `${repoId}#${issue}`,
-        at: Date.now(),
-      });
-      bus.emit("attention");
-    },
+    wakeFlightIfIdle: idleSeatWake(config, store, Date.now, () => bus.emit("attention")),
     wakeFlightNothingFits: async (seatId, repoId, issue) => {
       if (!engineOn) return;
       const skipped = await skippedReady(
