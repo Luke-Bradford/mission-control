@@ -895,9 +895,11 @@ function createCmuxDriver(
       if (phase !== "stopped") i.keepHubStop?.(phase === "stopping" ? stop : null);
       return;
     }
-    if (closing || !ownStop(stop)) return;
-    if (phase === "stopped") void stoppedByHub(stop, "the hub's stop found it gone");
-    else i.keepHubStop?.(phase === "stopping" ? stop : null);
+    if (!ownStop(stop)) return;
+    // a close under way keeps its normal exit; another caller's stop is still kept for a restart
+    if (phase === "stopped") {
+      if (!closing) void stoppedByHub(stop, "the hub's stop found it gone");
+    } else i.keepHubStop?.(phase === "stopping" ? stop : null);
   });
 
   function end(info: {

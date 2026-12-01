@@ -2577,6 +2577,56 @@ describe("with no cmux record of the session", () => {
     expect(exit).toMatchObject({ reason: CMUX_STOPPED_BY_HUB, at: stop.at });
   });
 
+  it("a stop another caller makes while the run's own close is held is kept for a restart (#2441)", async () => {
+    const kept: (HubStop | null)[] = [];
+    const c = sleeper();
+    patch((s) => {
+      s.claudePid = c.pid as number;
+    });
+    const base = fake({ findWaitMs: 2000 });
+    let release: () => void = () => {};
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    let closeCalled = false;
+    const cmux: Cmux = {
+      ...base,
+      close: async (...a: Parameters<Cmux["close"]>) => {
+        closeCalled = true;
+        await held;
+        return base.close(...a);
+      },
+    };
+    const h = start({ cmux, runId: "run-a", keepHubStop: (s) => kept.push(s) });
+    await h.session.ready;
+    const ws = state().workspaces[0].id;
+    // close() has set closing and waits on cmux to close the workspace
+    const closing = h.session.close();
+    await wait(() => closeCalled);
+    try {
+      const before = Date.now();
+      expect(
+        await stopSeatClaude(fake(), ws, c.pid as number, {
+          graceMs: 100,
+          runId: "run-a",
+          sessionId: h.sessionId,
+          reason: "its run's workspace is closed",
+        }),
+      ).toBe(true);
+      // the other caller's stop is kept though close() is under way
+      expect(kept).toEqual([
+        expect.objectContaining({ runId: "run-a", pid: c.pid, workspace: ws }),
+      ]);
+      expect((kept[0] as HubStop).at).toBeGreaterThanOrEqual(before);
+    } finally {
+      release();
+      await closing;
+      c.kill("SIGKILL");
+    }
+    // close keeps its normal exit: not a crash, not the stop's own end
+    expect(h.events.find((e) => e.kind === "exit")).not.toMatchObject({ reason: CMUX_ENDED });
+  });
+
   it("an attach after a restart, given the earlier hub's stop of its gone Claude, ends as that stop at its time (#2441)", async () => {
     const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
     patch((s) => {
