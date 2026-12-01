@@ -1,6 +1,6 @@
 import "./temp-home.ts";
 import { resolve } from "node:path";
-import { COMMS_CAPCOM, FLIGHT_MODE_SETTING, OPERATOR_HEADER } from "@mc/core";
+import { COMMS_CAPCOM, FLIGHT_MODE_SETTING, NEW_LOOP, OPERATOR_HEADER } from "@mc/core";
 import { describe, expect, it } from "vitest";
 import { buildApp } from "../src/api.ts";
 import { ChangeBus } from "../src/bus.ts";
@@ -12,7 +12,7 @@ import {
   readFlightMode,
   writeFlightMode,
 } from "../src/flight/mode.ts";
-import { flightState, wakeFacts } from "../src/flight/state.ts";
+import { flightState, pending, wakeFacts } from "../src/flight/state.ts";
 import { changedWakeFacts } from "../src/flight/watch.ts";
 import { RunTokens } from "../src/mcp/tokens.ts";
 import { Store } from "../src/store.ts";
@@ -167,5 +167,88 @@ describe("FLIGHT's mode setting", () => {
     expect(wakeFacts(flightState({ config, store, busy: [], now: T0 }))).toBe(wake);
     store.setSetting(FLIGHT_MODE_SETTING, "watch");
     expect(flightState({ config, store, busy: [], now: T0 }).mode).toBe("watch");
+  });
+});
+
+describe("a run set aside for not reporting", () => {
+  it("wakes FLIGHT with its PR and review state, and keeps waking until a run takes the ticket", () => {
+    const store = new Store(":memory:");
+    const config = withFlight();
+    const repoId = config.crew?.sessions[0]?.repoId ?? "shop-app";
+    store.replacePullRequests(
+      repoId,
+      [
+        {
+          repoId,
+          number: 4016,
+          title: "storage",
+          url: "u",
+          branch: "feat/3901-x",
+          ticket: `${repoId}#3901`,
+          state: "open",
+          isDraft: false,
+          review: null,
+          ci: null,
+          createdAt: T0 - 3_600_000,
+          updatedAt: T0 - 60_000,
+          mergedAt: null,
+          headSha: null,
+          mergeable: null,
+        },
+      ],
+      0,
+    );
+    const quiet = flightState({ config, store, busy: [], now: T0 });
+    store.upsertRun({
+      id: "r-silent",
+      agentId: "guido-1",
+      repoId,
+      seq: 1,
+      startedAt: T0 - 3_600_000,
+      endedAt: T0 - 1000,
+      status: "ok",
+      sessionId: null,
+      model: "opus",
+      branch: "feat/3901-x",
+      ticket: `${repoId}#3901`,
+      costUsd: null,
+      tokens: null,
+      transcriptPath: "",
+      prs: [],
+      summary: null,
+    });
+    store.setRunLoop(
+      "r-silent",
+      {
+        ...NEW_LOOP,
+        prNumber: 4016,
+        phase: "parked",
+        hold: {
+          kind: "silent",
+          reason: "stopped after 3 carry-on resumes without reporting",
+          ended: true,
+          worktree: null,
+          wake: false,
+        },
+      },
+      T0 - 1000,
+    );
+    const state = flightState({ config, store, busy: [], now: T0 });
+    expect(pending(quiet)).toBe(false);
+    expect(pending(state)).toBe(true);
+    expect(wakeFacts(state)).not.toBe(wakeFacts(quiet));
+    expect(state.aside).toEqual([
+      {
+        runId: "r-silent",
+        seat: "guido-1",
+        ticket: `${repoId}#3901`,
+        phase: "parked",
+        parked: {
+          kind: "silent",
+          reason: "stopped after 3 carry-on resumes without reporting",
+          pr: { number: 4016, review: "not reviewed" },
+        },
+      },
+    ]);
   });
 });

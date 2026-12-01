@@ -305,6 +305,8 @@ export const MERGE_HOLD_PARK = "merge-hold";
 export const UAT_PARK = "uat";
 /** The park kind of a run whose repo's configured review-bot check never appeared on its PR. */
 export const REVIEW_CHECK_MISSING_PARK = "review-check-missing";
+/** The park of a run that stopped after its carry-on resumes without reporting. */
+export const SILENT_PARK = "silent";
 /** The park reason: the sha waiting and why the repo's `uat` rule matched. */
 export const uatParkText = (sha: string, why: string): string =>
   `waiting for your acceptance on ${sha.slice(0, 7)} (${why})`;
@@ -1642,7 +1644,7 @@ function stateStep(s: LoopSnapshot): Step {
     ) {
       return park(
         loop,
-        "silent",
+        SILENT_PARK,
         `stopped after ${NUDGE_TRIES} carry-on resumes without reporting`,
       );
     }

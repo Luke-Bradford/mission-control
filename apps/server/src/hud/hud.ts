@@ -124,6 +124,7 @@ import {
 import { asideWakeDue } from "../engine/aside.ts";
 import { FILE_MINOR_SUFFIX, reviewerOf } from "../engine/engine.ts";
 import { accountAtStop } from "../engine/queue.ts";
+import { silentHeldRuns } from "../engine/silent-hold.ts";
 import { runawayLiftedAt, runawayTrip, runawayWait } from "../flight/runaway.ts";
 import { flightRunsUpdate } from "../flight/seat.ts";
 import { crewSeatIds, flightLive, flightSeat, ownReply } from "../flight/state.ts";
@@ -1529,6 +1530,8 @@ function buildAttentionItems(
     rows.filter((r) => r.run?.status === "running" && r.ticket !== null).map((r) => r.ticket),
   );
   for (const ticket of store.activeTickets()) working.add(ticket);
+  // a run the hub set aside for not reporting left its PR with nobody: it needs a run at once
+  const silentHeld = new Set(silentHeldRuns(store, now).map((x) => x.run.ticket));
   for (const repo of config.repos) {
     // a paused, parked or stopped loop's PRs wait on nobody: they stay on its card
     const loopRow = rows.find((r) => r.kind === "loop" && r.repoId === repo.id);
@@ -1546,7 +1549,7 @@ function buildAttentionItems(
     );
     for (const pr of store.openPullRequests(repo.id).sort((a, b) => b.number - a.number)) {
       if (pr.ticket === null || !onBoard.has(pr.ticket)) continue;
-      const action = prYouAction(pr, working.has(pr.ticket), now);
+      const action = prYouAction(pr, working.has(pr.ticket), now, silentHeld.has(pr.ticket));
       if (action === null) continue;
       // a draft another login's run opened is that lane's to decide
       const lane = pr.isDraft ? otherLogin(pr, hubLogin) : null;
