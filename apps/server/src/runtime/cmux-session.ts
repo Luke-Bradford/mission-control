@@ -42,6 +42,8 @@ export const cmuxKeeperKey = (runId: string) => `cmux.keeper:${runId}`;
 
 export const CMUX_START_FAILED = "cmux did not start Claude";
 export const CMUX_ENDED = "the Claude process in cmux ended";
+/** A run's Claude found gone after the hub itself stopped it, from whichever session or caller (#2441). */
+export const CMUX_STOPPED_BY_HUB = "the hub stopped its Claude";
 export const CMUX_RESTORED_WITHOUT_SETTINGS = "cmux restored the agent without the hub's settings";
 /** What the seat is told when a message is too long to type: it reads the file. */
 export const cmuxMessageText = (path: string) =>
@@ -105,6 +107,24 @@ const STOP_WAIT_MS = 3000;
 
 /** How long a Claude in a seat's own workspace has to quit after `/exit` before it is signalled. */
 export const CMUX_EXIT_GRACE_MS = 5000;
+
+/**
+ * Each Claude the hub has stopped, by pid: the run it was stopped for and when that process started.
+ * Another session of the same run (an attach a resume closes, say) may make the stop: the run's own
+ * session that then finds the process gone ends as the hub's stop, not as a crash (#2441). One entry
+ * per pid, so no time limit: that session may find it gone long after (40 minutes in #2441).
+ */
+const hubStops = new Map<number, { runId: string; startedAt: number | undefined }>();
+
+/** Whether the hub stopped this run's Claude `pid` (started at `startedAt`, where known); once only. */
+function takeHubStop(pid: number, runId: string | undefined, startedAt: number | null): boolean {
+  const stop = hubStops.get(pid);
+  if (stop === undefined || stop.runId !== runId) return false;
+  if (stop.startedAt !== undefined && startedAt !== null && stop.startedAt !== startedAt)
+    return false;
+  hubStops.delete(pid);
+  return true;
+}
 
 /**
  * Stops a Claude in a seat's own workspace, so the shell is free for the next run. Keys go into the
@@ -204,6 +224,11 @@ export async function stopSeatClaude(
         : "by signal only: cmux does not list it in the workspace";
   }
   log(`stopping ${whose} (${opts.reason ?? "no reason given"}), ${how}`);
+  if (opts.runId !== undefined)
+    hubStops.set(pid, {
+      runId: opts.runId,
+      startedAt: opts.pidStart ?? processInfo(pid)?.startedAt,
+    });
   if (typed) {
     try {
       await cmux.sendKey(workspace, "escape", true);
@@ -889,11 +914,13 @@ function createCmuxDriver(
         .map((l) => l.trim())
         .filter((l) => l !== "");
     }
+    // another session of this run, or the supervisor, stopped it: the hub's stop, not a crash
+    const byHub = pid !== null && takeHubStop(pid, i.runId, pidStart);
     log(
-      `${i.name}: Claude exited${i.seatWorkspace === undefined ? "" : " in the seat's workspace"} (${found})${tail.length > 0 ? `; its screen: ${tail.join(" | ")}` : ""}`,
+      `${i.name}: Claude exited${i.seatWorkspace === undefined ? "" : " in the seat's workspace"}${byHub ? " after the hub stopped it" : ""} (${found})${tail.length > 0 ? `; its screen: ${tail.join(" | ")}` : ""}`,
     );
     await closeWorkspace();
-    end({ reason });
+    end({ reason: byHub ? CMUX_STOPPED_BY_HUB : reason });
   }
 
   /** Takes in the complete lines of the source transcript past where it was read. */

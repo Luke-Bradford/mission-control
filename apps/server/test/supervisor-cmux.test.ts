@@ -21,7 +21,10 @@ import {
   cmuxKeeperKey,
   cmuxSourceKey,
   cmuxWorkspaceKey,
+  stopSeatClaude,
 } from "../src/runtime/cmux-session.ts";
+import type { Cmux } from "../src/runtime/cmux.ts";
+import { processInfo } from "../src/runtime/keeper.ts";
 import { REPORTED_EXIT_WINDOW_MS, SEAT_WORKSPACE_BUSY } from "../src/runtime/supervisor.ts";
 import { crewKeeperDir, crewTokenPath } from "../src/store/crew-paths.ts";
 import { patchCmuxState } from "./fake-cmux-lock.ts";
@@ -913,6 +916,36 @@ describe("a Claude run in cmux", () => {
     await until(() => expect(store.run(runId)?.endedAt).not.toBeNull());
     expect(store.run(runId)?.status).toBe("ok");
     expect(seatState("guido-1")).toBe("idle");
+  });
+
+  // #2441: another session of the run stopped its Claude, and the run's own session then found it gone
+  it("a run whose Claude the hub stopped outside its session ends as the hub's stop, not a crash", async () => {
+    const claude = spawn("sleep", ["60"], { stdio: "ignore" });
+    fakeCmux({ claudePid: claude.pid });
+    const { sup, log } = make({ cmuxState: stateFile() });
+    sup.start();
+    const { runId } = await sup.startRun("guido-1", 42);
+    await untilStarted(() => expect(briefs()).toHaveLength(1));
+    const pid = claude.pid as number;
+    const unlisted = { agents: async () => [] } as unknown as Cmux;
+    expect(
+      await stopSeatClaude(unlisted, "seat-ws", pid, {
+        runId,
+        pidStart: processInfo(pid)?.startedAt as number,
+        reason: "its session closed",
+        graceMs: 100,
+      }),
+    ).toBe(true);
+
+    await until(() => expect(store.run(runId)?.endedAt).not.toBeNull());
+    expect(store.run(runId)?.status).toBe("ok");
+    expect(seatState("guido-1")).toBe("idle");
+    expect(log).toHaveBeenCalledWith(
+      expect.stringContaining(`run ${runId}'s CLI exited, ended by the hub`),
+    );
+    expect(log).not.toHaveBeenCalledWith(
+      expect.stringContaining("the Claude process in cmux ended"),
+    );
   });
 
   // #2371: a loop run's Claude gone just after its push left its draft PR with no run

@@ -38,6 +38,7 @@ import {
   CMUX_QUIT_EARLY,
   CMUX_RESTORED_WITHOUT_SETTINGS,
   CMUX_START_FAILED,
+  CMUX_STOPPED_BY_HUB,
   CMUX_TOOL_REFUSED_TEXT,
   CMUX_TRUST_QUIT,
   claudeTranscript,
@@ -2380,6 +2381,99 @@ describe("with no cmux record of the session", () => {
     c.kill("SIGKILL");
     await closing;
     expect(h.events.find((e) => e.kind === "exit")).not.toHaveProperty("reason");
+  });
+
+  /** A started run's session in the seat's workspace, its Claude a process the test owns. */
+  async function seatRun() {
+    const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    patch((s) => {
+      s.autoClaude = false;
+      s.screen = PROMPT_SCREEN;
+      s.workspaces = [{ id: seat, ref: "workspace:1", name: "writer-1 · o/repo", cwd: root }];
+    });
+    const h = start({
+      claudeConfigDir: join(root, "config"),
+      exitGraceMs: 500,
+      seatWorkspace: seat,
+      runId: "run-a",
+    });
+    await wait(() => (state().sent ?? []).length > 0);
+    const c = sleeper();
+    patch((s) => {
+      s.sessions = [
+        {
+          session_id: h.sessionId,
+          lifecycle: "idle",
+          pid: c.pid as number,
+          workspace_id: seat,
+          transcript_path: h.claudeLog,
+        },
+      ];
+    });
+    writeFileSync(join(root, "run", CMUX_PID_FILE), `${c.pid}\n`);
+    await h.session.ready;
+    return { h, c, seat };
+  }
+
+  it("another session of the run that closes stops its Claude as the hub, not as a crash (#2441)", async () => {
+    const { h, c, seat } = await seatRun();
+    // a second driver over the same run's Claude: the one whose close stops it
+    const other = attachCmuxSession({
+      cmux: fake(),
+      name: "writer-1 · repo#1",
+      cwd: root,
+      command: "claude",
+      args: [],
+      env: {},
+      dir: join(root, "other"),
+      transcriptPath: join(root, "other.jsonl"),
+      cliSessionId: h.sessionId,
+      runId: "run-a",
+      messageDir: join(root, "m"),
+      claudeConfigDir: join(root, "config"),
+      exitGraceMs: 500,
+      workspace: seat,
+      seatWorkspace: seat,
+      pid: c.pid as number,
+      source: null,
+      pollMs: 20,
+    });
+    const closing = other.close();
+    await wait(() => (state().sent ?? []).some((m: { text: string }) => m.text === "/exit"));
+    c.kill("SIGKILL");
+    await closing;
+    await wait(() => h.events.some((e) => e.kind === "exit"));
+    const exit = h.events.find((e) => e.kind === "exit");
+    expect(exit).not.toMatchObject({ reason: CMUX_ENDED });
+    expect(exit).toMatchObject({ reason: CMUX_STOPPED_BY_HUB });
+  });
+
+  it("a stop of the run's Claude from outside its session ends the run as the hub's stop (#2441)", async () => {
+    const { h, c, seat } = await seatRun();
+    expect(
+      await stopSeatClaude(fake(), seat, c.pid as number, {
+        graceMs: 100,
+        runId: "run-a",
+        sessionId: h.sessionId,
+        reason: "its run's workspace is closed",
+      }),
+    ).toBe(true);
+    await wait(() => h.events.some((e) => e.kind === "exit"));
+    expect(h.events.find((e) => e.kind === "exit")).toMatchObject({ reason: CMUX_STOPPED_BY_HUB });
+  });
+
+  it("a Claude another run's stop named is still a crash for this run (#2441)", async () => {
+    const { h, c, seat } = await seatRun();
+    // the hub stopped this pid for another run: its session did not match, so nothing was stopped
+    await stopSeatClaude(fake(), seat, c.pid as number, {
+      graceMs: 100,
+      runId: "run-b",
+      sessionId: "another-session",
+      reason: "run-b's workspace is closed",
+    });
+    c.kill("SIGKILL");
+    await wait(() => h.events.some((e) => e.kind === "exit"));
+    expect(h.events.find((e) => e.kind === "exit")).toMatchObject({ reason: CMUX_ENDED });
   });
 
   it("stopSeatClaude types /exit, then kills a Claude that will not quit", async () => {

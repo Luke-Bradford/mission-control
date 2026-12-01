@@ -283,6 +283,7 @@ import {
   CMUX_DIALOG_REPORT_MS,
   CMUX_NOT_ANSWERING,
   CMUX_RESTORED_WITHOUT_SETTINGS,
+  CMUX_STOPPED_BY_HUB,
   CMUX_WORKSPACE_PREFIX,
   type CmuxDialog,
   type CmuxSaved,
@@ -1680,8 +1681,10 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       e.reason ?? null,
     ].filter((p) => p !== null);
     if (how.length === 0) how.push("unknown");
+    // the hub stopped its Claude, through this session or another of the run's (#2441): no crash
+    const hubEnded = l.ending !== null || e.reason === CMUX_STOPPED_BY_HUB;
     log(
-      `${seatId}: run ${l.run.id}'s CLI exited, ${transferPending ? "as part of its pending account transfer" : e.reason === CMUX_RESTORED_WITHOUT_SETTINGS ? "ended by the hub's cmux restore" : l.ending !== null ? `ended by ${l.endedBy ?? "the hub"}` : stopping ? "as the hub stops" : "on its own"} (${how.join(", ")})`,
+      `${seatId}: run ${l.run.id}'s CLI exited, ${transferPending ? "as part of its pending account transfer" : e.reason === CMUX_RESTORED_WITHOUT_SETTINGS ? "ended by the hub's cmux restore" : hubEnded ? `ended by ${l.endedBy ?? "the hub"}` : stopping ? "as the hub stops" : "on its own"} (${how.join(", ")})`,
     );
     if (transferPending) return;
     if (e.reason === CMUX_NOT_ANSWERING) {
@@ -1742,7 +1745,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     const resumeWindowMs = deps.resumeWindowMs ?? RESUME_WINDOW_MS;
     if (
       !reportedExit &&
-      l.ending === null &&
+      !hubEnded &&
       l.endedBy === null &&
       !(l.spawnedAt !== null && Date.now() - l.spawnedAt < resumeWindowMs) &&
       freshEligible(l) &&
@@ -1781,7 +1784,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     l.run = {
       ...l.run,
       endedAt: byEngine ? (l.run.endedAt ?? now()) : now(),
-      status: l.ending !== null || reportedExit ? "ok" : "failed",
+      status: hubEnded || reportedExit ? "ok" : "failed",
     };
     fold(l, true);
     const fresh = store.run(l.run.id);
@@ -1791,7 +1794,10 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     const isCheck = checkRuns.has(l.run.id);
     if (
       !isCheck &&
-      (l.endedBy === null || parked === "silent" || parked === "budget" || failedReview)
+      ((l.endedBy === null && e.reason !== CMUX_STOPPED_BY_HUB) ||
+        parked === "silent" ||
+        parked === "budget" ||
+        failedReview)
     )
       noteMissingReport(
         l.info,
@@ -1815,7 +1821,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     // read before the seat row changes
     const worktree = store.seatSession(seatId)?.worktree ?? null;
     void dropScratch(l.info, l.run.id, l.run.seq, worktree);
-    if (l.ending !== null) {
+    if (hubEnded) {
       setSeat(seatId, { state: l.hold ? "stopped" : "idle", reason: null, runId: null });
     } else if (isCheck || reportedExit) {
       // a check that died is the check's answer, not an error on the seat
