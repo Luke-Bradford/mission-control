@@ -268,7 +268,11 @@ const COLLAPSED_PASTE = /\[Pasted text\b/;
 /**
  * What Claude's prompt shows after the hub typed `text` (#2425): `ours`, the hub's message whole and
  * unsent; `unknown`, a collapsed paste the hub cannot read; else `other` (empty, or anyone else's
- * text, an operator's edit of the hub's line included). Only `ours` is ever submitted again.
+ * text, an operator's edit of the hub's line included, whitespace alone too). Only `ours` is ever
+ * submitted again. The rows are compared exactly: only the box's border and padding, the wrap's
+ * indent under `❯ ` and a row's trailing blanks are taken off, and a row break may stand for the one
+ * space Claude wrapped at. Blanks at a row's end are not on the screen, so an edit there alone is not
+ * seen.
  */
 export function promptState(screen: string, text: string): "ours" | "unknown" | "other" {
   const rows = screen.split("\n");
@@ -277,17 +281,30 @@ export function promptState(screen: string, text: string): "ours" | "unknown" | 
     if (PROMPT_LINE.test(r) && !MENU_OPTION.test(r)) at = n;
   });
   if (at < 0) return "other";
-  const unbox = (r: string) => r.replace(/^\s*[│|]/, "").replace(/[│|]\s*$/, "");
-  const parts = [unbox(PROMPT_LINE.exec(rows[at] as string)?.[1] ?? "")];
+  const first = rows[at] as string;
+  const content = PROMPT_LINE.exec(first)?.[1] ?? "";
+  // a wrapped row starts as the prompt row does, `❯` blanked: `  ` bare, `│   ` in a box
+  const indent = first.slice(0, first.length - content.length).replace("❯", " ");
+  const boxed = /[│|]/.test(indent);
+  const trimRow = (r: string) => (boxed ? r.replace(/[│|]\s*$/, "") : r).replace(/\s+$/, "");
+  const parts = [trimRow(content)];
   // a wrapped prompt goes on below until the rule, the box's bottom, a blank row or the footer
   for (const r of rows.slice(at + 1)) {
-    if (RULE.test(r) || /^\s*╰/.test(r) || /\? for shortcuts/.test(r) || unbox(r).trim() === "")
-      break;
-    parts.push(unbox(r));
+    const bare = r.replace(/^\s*[│|]/, "").replace(/[│|]\s*$/, "");
+    if (RULE.test(r) || /^\s*╰/.test(r) || /\? for shortcuts/.test(r) || bare.trim() === "") break;
+    if (!r.startsWith(indent)) return "other";
+    parts.push(trimRow(r.slice(indent.length)));
   }
-  const shown = parts.join("").replace(/\s+/g, "");
   if (COLLAPSED_PASTE.test(parts.join(" "))) return "unknown";
-  return shown !== "" && shown === text.replace(/\s+/g, "") ? "ours" : "other";
+  const want = text.replace(/\s+$/, "");
+  if (want === "" || parts[0] === "") return "other";
+  let pos = 0;
+  for (const [n, p] of parts.entries()) {
+    if (n > 0 && !want.startsWith(p, pos) && /\s/.test(want[pos] ?? "")) pos++;
+    if (!want.startsWith(p, pos)) return "other";
+    pos += p.length;
+  }
+  return pos === want.length ? "ours" : "other";
 }
 
 /** A dialog waits on an answer: numbered options under the last rule, with the footer to cancel it. */

@@ -643,6 +643,40 @@ describe("startCmuxSession", () => {
       await h.session.close();
     });
 
+    it("never submits the hub's line once an operator has changed only its whitespace", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const text = "Mission Control sent you a message. Read /tmp/m/1.md and act on it.";
+      const { cmux, shown } = promptCmux(() => true);
+      const unsent: string[] = [];
+      const send = cmux.send;
+      cmux.send = async (ws, t) => {
+        // the paste's Enter is lost, and the operator adds a space inside the hub's line
+        const r = await send(ws, t);
+        shown.prompt = t.replace("message. Read", "message.  Read");
+        return r;
+      };
+      const sendKey = cmux.sendKey;
+      let first = true;
+      cmux.sendKey = async (ws, key) => {
+        if (first) {
+          first = false;
+          shown.enters++;
+          return;
+        }
+        return sendKey(ws, key);
+      };
+      const h = start({ cmux, unsent: (t) => unsent.push(t) });
+      await h.session.ready;
+      h.session.send(text);
+      await new Promise((r) => setTimeout(r, 300));
+      expect(shown.enters).toBe(1);
+      expect(shown.submitted).toEqual([]);
+      expect(unsent).toEqual([]);
+      await h.session.close();
+    });
+
     it("keeps looking when a screen read fails, and tells FLIGHT when it never sees the line go", async () => {
       patch((s) => {
         s.claudePid = ALIVE;
@@ -733,6 +767,21 @@ describe("startCmuxSession", () => {
     expect(
       promptState(`❯ ${text.slice(0, 50)}\n  ${text.slice(50)} and also my note\n${rule}`, text),
     ).toBe("other");
+    // wrapped at a space, the space at the row's end or the next row's start
+    const at = text.indexOf(" Read");
+    expect(promptState(`❯ ${text.slice(0, at)} \n  ${text.slice(at + 1)}\n${rule}`, text)).toBe(
+      "ours",
+    );
+    expect(promptState(`❯ ${text.slice(0, at)}\n   ${text.slice(at + 1)}\n${rule}`, text)).toBe(
+      "ours",
+    );
+    // an operator's whitespace edit: a space added, a space removed, a leading space, wider indent
+    expect(promptState(`❯ ${text.replace(". Read", ".  Read")}\n${rule}`, text)).toBe("other");
+    expect(promptState(`❯ ${text.replace("act on", "acton")}\n${rule}`, text)).toBe("other");
+    expect(promptState(`❯  ${text}\n${rule}`, text)).toBe("other");
+    expect(promptState(`❯ ${text.slice(0, 50)}\n    ${text.slice(50)}\n${rule}`, text)).toBe(
+      "other",
+    );
     // a collapsed paste: the hub cannot read what it holds
     expect(promptState(`❯ [Pasted text #1 +0 lines]\n${rule}`, text)).toBe("unknown");
   });
