@@ -810,6 +810,7 @@ function createCmuxDriver(
    * then the exit. `found` says which check found it gone; it is logged on every exit (#2371).
    */
   async function gone(reason: string, found: string): Promise<void> {
+    if (closing) return;
     // the seat's shell stays: what Claude printed last says why it quit
     let tail: string[] = [];
     if (i.seatWorkspace !== undefined && workspace !== "") {
@@ -1120,7 +1121,7 @@ function createCmuxDriver(
   }
 
   async function poll(): Promise<void> {
-    if (finished || detached || polling || workspace === "") return;
+    if (finished || closing || detached || polling || workspace === "") return;
     polling = true;
     try {
       let agents: CmuxAgent[];
@@ -1145,7 +1146,9 @@ function createCmuxDriver(
         if (fresh !== undefined) {
           seen = fresh;
           cleared(fresh.sessionId);
-        } else seen = here.at(-1);
+          // A seat start can follow the supervisor stopping an earlier Claude before cmux drops
+          // its record. A stopped agent is not a restored version of this run's Claude.
+        } else seen = here.filter((a) => a.pid === null || pidAlive(a.pid)).at(-1);
       }
       if (seen !== undefined && seen.pid !== null && pid !== null && seen.pid !== pid) {
         // cmux restored the agent without the hub's settings: closed, and resumed with the hub's command
