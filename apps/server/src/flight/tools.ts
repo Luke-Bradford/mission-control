@@ -376,7 +376,13 @@ import {
 } from "../config.ts";
 import { type Engine, operatorRefusalText } from "../engine/engine.ts";
 import { CI_LOG_MAX_BUFFER } from "../engine/publish.ts";
-import { accountAtStop, awayQuotaReserve, awayQuotaUnknown } from "../engine/queue.ts";
+import {
+  accountAtStop,
+  awayQuotaReserve,
+  awayQuotaUnknown,
+  clearFlightEndHold,
+  holdAfterFlightEnd,
+} from "../engine/queue.ts";
 import { RepoRulesError } from "../engine/rules.ts";
 import type { Move, MoveResult } from "../github/board.ts";
 import {
@@ -1913,6 +1919,8 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
           : START_FAILED,
       );
     }
+    // FLIGHT has started the ticket again: an end it made no longer holds it out of the queue
+    clearFlightEndHold(store, repo.id, issue);
     // a FLIGHT or planner start is a seat start for the silence alarm, as the queue's is
     store.recordSilenceEvent("seat-run-started", now());
     store.addComms({
@@ -2208,6 +2216,8 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     } catch (e) {
       return fail(endFailedText(e instanceof Error ? e.message : String(e)));
     }
+    // with its PR open the card can stay in Ready: the queue must not hand the ticket out again
+    holdAfterFlightEnd(store, run, at);
     if (onSeat) {
       // endRun leaves the seat stopped, out of rotation; an idle seat takes its next ticket
       const after = store.seatSession(seat);
@@ -4938,7 +4948,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     },
     {
       name: MC_TOOL_NAMES.endRun,
-      description: `End a developer run, working, parked or stalled, on its seat or set aside; basis is the reason. Refused with uncommitted changes, which only the seat can commit.`,
+      description: `End a developer run, working, parked or stalled, on its seat or set aside; basis is the reason. Refused with uncommitted changes, which only the seat can commit. A ticket ended with its PR open is not handed to a seat again until its PR closes or you start it with start_seat.`,
       inputSchema: objectSchema({ runId: RUN_ID_SCHEMA, basis: BASIS_SCHEMA }, ["runId", "basis"]),
       modes: [],
       grantable: ["read-only"],

@@ -179,6 +179,7 @@ import {
   SEAT_ID,
 } from "../src/config.ts";
 import type { AcceptRulingResult, OperatorRefusal, SyncMainResult } from "../src/engine/engine.ts";
+import { flightEndHolds } from "../src/engine/queue.ts";
 import { RepoRulesError } from "../src/engine/rules.ts";
 import { canonicalArgs, isReadCall, liftRunaway, recordWrite } from "../src/flight/runaway.ts";
 import { observeFlightMain } from "../src/flight/signals.ts";
@@ -3048,6 +3049,51 @@ describe("start_seat", () => {
       const r = (await start()) as { isError?: boolean };
       expect(r.isError).toBeUndefined();
       expect(startCalls).toEqual([["guido-1", 7, undefined]]);
+    });
+
+    it("end_run holds a ticket with its PR open out of the queue; start_seat restarts it and lifts the hold", async () => {
+      store.upsertPullRequests(
+        "mc",
+        [
+          {
+            repoId: "mc",
+            number: 9,
+            title: "t",
+            url: "u",
+            branch: "feature/7-x",
+            isCrossRepository: false,
+            ticket: "mc#7",
+            state: "open",
+            isDraft: true,
+            review: null,
+            ci: null,
+            createdAt: NOW,
+            updatedAt: NOW,
+            mergedAt: null,
+            headSha: null,
+            mergeable: null,
+          },
+        ],
+        NOW,
+      );
+      // the card stays in Ready: the board is another repo's, which FLIGHT cannot move
+      board(sc(7, { labels: ["area:server"] }));
+      live("guido-1", "r-g", {
+        ticket: "mc#7",
+        loop: {
+          ...NEW_LOOP,
+          phase: "parked",
+          prNumber: 9,
+          hold: { kind: "nothing", reason: "waits", ended: false, worktree: null, wake: false },
+        },
+      });
+      expect(
+        (await call("end_run", { runId: "r-g", basis: "waits on the operator" })).isError,
+      ).toBeUndefined();
+      expect(flightEndHolds(store, "mc", 7)).toBe(true);
+      expect((await start()).isError).toBeUndefined();
+      expect(startCalls).toEqual([["guido-1", 7, undefined]]);
+      expect(flightEndHolds(store, "mc", 7)).toBe(false);
     });
 
     it("carries on an open PR on the ticket's branch that no run recorded, unless a run is live", async () => {
