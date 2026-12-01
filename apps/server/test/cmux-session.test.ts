@@ -36,6 +36,7 @@ import {
   CMUX_NOT_ANSWERING,
   CMUX_PID_FILE,
   CMUX_QUIT_EARLY,
+  CMUX_RESTORED_WITHOUT_SETTINGS,
   CMUX_START_FAILED,
   CMUX_TOOL_REFUSED_TEXT,
   CMUX_TRUST_QUIT,
@@ -734,6 +735,38 @@ describe("startCmuxSession", () => {
     expect(h.events.find((e) => e.kind === "exit")).toMatchObject({ retake: true });
     expect(state().closed).toHaveLength(1);
     expect(h.saved.at(-1)).toBeNull();
+  });
+
+  it("does not take a stopped Claude left in a seat workspace for a restored session", async () => {
+    const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    const stalePid = await deadPid();
+    patch((s) => {
+      s.workspaces = [{ id: seat, ref: "workspace:1", name: "writer-1 · o/repo", cwd: root }];
+      s.claudePid = ALIVE;
+    });
+    const h = start({ seatWorkspace: seat });
+    await h.session.ready;
+    const polls = () => (readFileSync(`${stateFile}.log`, "utf8").match(/"sessions"/g) ?? []).length;
+    const before = polls();
+    patch((s) => {
+      s.sessions = [
+        {
+          session_id: "stale-session",
+          lifecycle: "idle",
+          pid: stalePid,
+          workspace_id: seat,
+          transcript_path: join(root, "stale.jsonl"),
+        },
+      ];
+    });
+    await wait(() => polls() > before);
+    await new Promise((r) => setTimeout(r, 500));
+    expect(h.events).toEqual([]);
+    expect(h.events.find((e) => e.kind === "exit")).not.toMatchObject({
+      reason: CMUX_RESTORED_WITHOUT_SETTINGS,
+    });
+    expect(h.session.alive).toBe(true);
+    await h.session.close();
   });
 
   it("ends when the Claude process is gone", async () => {
