@@ -192,7 +192,7 @@ describe("repoBotVerdict", () => {
     expect(repoBotVerdict(output, run("SKIPPED"))).toBe("pending");
   });
 
-  it("approves only on a title that starts with Approved, never a negated or vague one", () => {
+  it("approves only on a title that is exactly Approved, never a negated, suffixed or vague one", () => {
     const output = { ...policy, verdict: "output" as const, check: "review" };
     const run = (conclusion: string, title: string) =>
       pr({
@@ -208,11 +208,16 @@ describe("repoBotVerdict", () => {
           },
         ],
       });
-    for (const title of ["Approved", "approved", " Approved: no findings", "Approved (2 nits)"]) {
+    for (const title of ["Approved", "approved", " APPROVED "]) {
       expect(repoBotVerdict(output, run("NEUTRAL", title))).toBe("approved");
     }
     for (const title of [
       "Review not approved",
+      "Approved: rejected",
+      "Approved: not approved",
+      "Approved: no findings",
+      "Approved (2 nits)",
+      "Approved.",
       "Not approved",
       "Approved? No",
       "Unapproved",

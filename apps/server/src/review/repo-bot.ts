@@ -20,15 +20,15 @@ const NO_VERDICT_CONCLUSIONS = new Set([
 ]);
 /** A title that asks for changes anywhere in it: reading too much here only blocks a merge. */
 const CHANGES_TITLE = /\bchanges requested\b/i;
-/** An approving title: "Approved" first, then nothing or a separator ("Approved: no findings"). */
-const APPROVED_TITLE = /^approved(?:$|\s*[:(\-–—])/i;
+/** The one approving title: exactly "Approved", in any case. Anything added to it gives no verdict. */
+const APPROVED_TITLE = "approved";
 /** A title that speaks of a verdict without saying one plainly ("Review not approved"). */
 const VERDICT_WORDS = /approv|change|reject|block/i;
 
 /**
  * An output-verdict check's result, failing closed. Its title can ask for changes
  * ("Changes requested") so the bot can conclude neutral rather than show a failed run. A failure
- * or action_required conclusion also asks for changes. Only a title that starts with "Approved"
+ * or action_required conclusion also asks for changes. Only the title "Approved", exactly,
  * approves; any other title that speaks of a verdict gives none. A run with no such title falls
  * back to its conclusion: success approves.
  */
@@ -41,7 +41,7 @@ function outputVerdict(checks: readonly PrCheck[], name: string): RepoBotVerdict
     if (NO_VERDICT_CONCLUSIONS.has(conclusion)) return "pending";
     if (CHANGES_TITLE.test(title)) return "changes";
     if (conclusion === "FAILURE" || conclusion === "ACTION_REQUIRED") return "changes";
-    if (APPROVED_TITLE.test(title)) return "approved";
+    if (title.toLowerCase() === APPROVED_TITLE) return "approved";
     if (VERDICT_WORDS.test(title)) return "pending";
     return conclusion === "SUCCESS" ? "approved" : "pending";
   });
