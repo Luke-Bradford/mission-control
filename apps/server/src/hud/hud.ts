@@ -2158,7 +2158,7 @@ function crewItems(
   // goes when the engine clears it.
   // these notes are about ended runs by nature: they stay until someone clears them (a flake
   // note is information, skipped below)
-  const outlivesRun = (n: Pick<AttentionNote, "key" | "repoId" | "runId">): boolean =>
+  const outlivesRun = (n: Pick<AttentionNote, "key" | "repoId" | "runId" | "at">): boolean =>
     isCleanupNoteKey(n.key) ||
     isNoReportNoteKey(n.key) ||
     noteOwner(store, n, flightSeated, flightRuns, now) === OWNER_CONTROLLER;
