@@ -84,8 +84,8 @@ import {
   markFlightSignalsShown,
   observeFlightChecks,
   observeFlightMain,
-  recordSeatCallForFlight,
   recordSeatCall,
+  recordSeatCallForFlight,
 } from "../src/flight/signals.ts";
 import {
   deliveredFacts,
