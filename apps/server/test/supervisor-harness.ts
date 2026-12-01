@@ -442,6 +442,7 @@ function make(
       : {
           cmuxCommand: [process.execPath, FAKE_CMUX, "--state", over.cmuxState],
           cmuxPollMs: 20,
+          cmuxSubmitCheckMs: 50,
           cmuxDialogReportMs: over.cmuxDialogReportMs ?? 50,
           cmuxStartWaitMs: over.cmuxStartWaitMs ?? 5000,
           ...(over.cmuxAnswerWaitMs === undefined

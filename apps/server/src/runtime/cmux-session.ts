@@ -55,8 +55,11 @@ const BUSY_RETRY_MS = 2000;
 const SUBMIT_CHECK_MS = 3000;
 /** How many more Enters a message still on the prompt line gets before FLIGHT hears of it. */
 const SUBMIT_RETRIES = 3;
-/** How many of a message's first characters must show on the prompt line to call it the hub's own. */
-const SUBMIT_MATCH_CHARS = 40;
+/**
+ * A single line longer than this is written to a message file like a multi-line one: Claude can
+ * show a long paste as `[Pasted text …]`, and the hub could no longer tell its own line on the prompt.
+ */
+const TYPED_LINE_MAX = 200;
 /** A result is made for a turn the poll never saw running once the transcript has been quiet this long. */
 const QUIET_POLLS = 2;
 /** The words of Claude's folder-trust prompt. */
@@ -258,23 +261,33 @@ export const claudeConfigDir = (env: Record<string, string | undefined>) =>
   env.CLAUDE_CONFIG_DIR ?? join(env.HOME ?? homedir(), ".claude");
 
 /** Claude's prompt line: `❯ text`, in a box (`│ ❯ text │`) or not. */
-const PROMPT_LINE = /^\s*[│|]?\s*❯ ?(.*?)\s*[│|]?\s*$/;
+const PROMPT_LINE = /^\s*[│|]?\s*❯ ?(.*)$/;
+/** A long paste Claude shows collapsed: what it holds is not on the screen. */
+const COLLAPSED_PASTE = /\[Pasted text\b/;
 
 /**
- * Whether Claude's prompt line still holds `text`, typed and not submitted (#2425). The line must
- * show the message's own start: text the operator typed there is never taken for the hub's.
+ * What Claude's prompt shows after the hub typed `text` (#2425): `ours`, the hub's message whole and
+ * unsent; `unknown`, a collapsed paste the hub cannot read; else `other` (empty, or anyone else's
+ * text, an operator's edit of the hub's line included). Only `ours` is ever submitted again.
  */
-export function promptHolds(screen: string, text: string): boolean {
-  const flat = (t: string) => t.replace(/\s+/g, " ").trim();
-  const want = flat(text);
-  let shown: string | null = null;
-  for (const row of screen.split("\n")) {
-    const m = PROMPT_LINE.exec(row);
-    if (m !== null && !MENU_OPTION.test(row)) shown = flat(m[1] as string);
+export function promptState(screen: string, text: string): "ours" | "unknown" | "other" {
+  const rows = screen.split("\n");
+  let at = -1;
+  rows.forEach((r, n) => {
+    if (PROMPT_LINE.test(r) && !MENU_OPTION.test(r)) at = n;
+  });
+  if (at < 0) return "other";
+  const unbox = (r: string) => r.replace(/^\s*[│|]/, "").replace(/[│|]\s*$/, "");
+  const parts = [unbox(PROMPT_LINE.exec(rows[at] as string)?.[1] ?? "")];
+  // a wrapped prompt goes on below until the rule, the box's bottom, a blank row or the footer
+  for (const r of rows.slice(at + 1)) {
+    if (RULE.test(r) || /^\s*╰/.test(r) || /\? for shortcuts/.test(r) || unbox(r).trim() === "")
+      break;
+    parts.push(unbox(r));
   }
-  if (shown === null || shown === "") return false;
-  const head = shown.slice(0, SUBMIT_MATCH_CHARS);
-  return head.length >= Math.min(SUBMIT_MATCH_CHARS, want.length) && want.startsWith(head);
+  const shown = parts.join("").replace(/\s+/g, "");
+  if (COLLAPSED_PASTE.test(parts.join(" "))) return "unknown";
+  return shown !== "" && shown === text.replace(/\s+/g, "") ? "ours" : "other";
 }
 
 /** A dialog waits on an answer: numbered options under the last rule, with the footer to cancel it. */
@@ -1491,25 +1504,28 @@ function createCmuxDriver(
 
   /**
    * A Claude still drawing its first screen can drop the Enter after a paste (#2425): while the
-   * prompt line still shows the hub's own message, Enter is pressed again, a few times at most.
-   * Still there after that, it is logged and FLIGHT is told, so a stuck seat is never silent.
+   * prompt still shows the hub's own message, whole, Enter is pressed again, a few times at most.
+   * A screen that cannot be read, or a collapsed paste, is looked at again but gets no Enter. Not
+   * seen gone by the last look, it is logged and FLIGHT is told, so a stuck seat is never silent.
    */
   async function submitted(text: string): Promise<void> {
     const gap = i.submitCheckMs ?? SUBMIT_CHECK_MS;
-    for (let tries = 0; ; tries++) {
+    let last: "ours" | "unknown" = "unknown";
+    for (let tries = 0; tries <= SUBMIT_RETRIES; tries++) {
       await sleep(gap);
       if (!alive || closing) return;
-      let screen: string;
+      let seen: ReturnType<typeof promptState>;
       try {
-        screen = await i.cmux.readScreen(workspace);
+        seen = promptState(await i.cmux.readScreen(workspace), text);
       } catch (e) {
         log(
           `${i.name}: could not read the prompt after a send: ${e instanceof Error ? e.message : e}`,
         );
-        return;
+        seen = "unknown";
       }
-      if (!promptHolds(screen, text)) return;
-      if (tries === SUBMIT_RETRIES) break;
+      if (seen === "other") return;
+      last = seen;
+      if (seen === "unknown" || tries === SUBMIT_RETRIES) continue;
       log(`${i.name}: the message is still on the prompt line; pressing Enter again`);
       try {
         await i.cmux.sendKey(workspace, "enter");
@@ -1518,7 +1534,9 @@ function createCmuxDriver(
       }
     }
     log(
-      `${i.name}: run ${i.runId ?? "unknown"}: the hub's message is still unsent on the prompt line after ${SUBMIT_RETRIES + 1} Enters`,
+      last === "ours"
+        ? `${i.name}: run ${i.runId ?? "unknown"}: the hub's message is still unsent on the prompt line after ${SUBMIT_RETRIES + 1} Enters`
+        : `${i.name}: run ${i.runId ?? "unknown"}: the hub could not see the prompt take its message`,
     );
     i.unsent?.(text);
   }
@@ -1537,7 +1555,7 @@ function createCmuxDriver(
     send(text) {
       if (!alive || closing) throw new SessionControlError("ended", "session ended");
       let typed = text;
-      if (text.includes("\n")) {
+      if (text.includes("\n") || text.length > TYPED_LINE_MAX) {
         mkdirSync(i.messageDir, { recursive: true, mode: 0o700 });
         if (msgN === 0) msgN = readdirSync(i.messageDir).length;
         msgN++;

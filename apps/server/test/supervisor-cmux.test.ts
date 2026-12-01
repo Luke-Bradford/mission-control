@@ -119,7 +119,12 @@ const DIALOG_DEADLINE_MS = 2000;
 const pastDeadline = () => new Promise((r) => setTimeout(r, DIALOG_DEADLINE_MS + 500));
 
 async function started(
-  over: { cmuxDialogReportMs?: number; messageTypedWaitMs?: number; testWorkers?: number } = {},
+  over: {
+    cmuxDialogReportMs?: number;
+    messageTypedWaitMs?: number;
+    testWorkers?: number;
+    extraSeat?: typeof flight;
+  } = {},
 ) {
   fakeCmux();
   const made = make({ cmuxState: stateFile(), ...over });
@@ -1160,6 +1165,33 @@ describe("a message to a cmux seat (#2342)", () => {
       }),
     ).toBe("delivered");
     expect(deliveredAt(id)).not.toBeNull();
+  });
+
+  it("left on the seat's prompt through every Enter, FLIGHT hears of it, naming the seat and run (#2425)", async () => {
+    const { sup, runId } = await started({ extraSeat: flight });
+    await turnEnds();
+    // the fake's Enter never clears its screen: the line stays on the prompt
+    patch((s) => {
+      s.screen = `${"─".repeat(40)}\n❯ Carry on.\n${"─".repeat(40)}\n  ? for shortcuts`;
+    });
+    const id = stored("Carry on.");
+    await sup.message("guido-1", "Carry on.", {
+      interrupt: false,
+      questions: "none",
+      commsIds: [id],
+    });
+    await until(() =>
+      expect(
+        store.comms(0).filter((c) => c.to === flight.id && c.text.includes(runId)),
+      ).toHaveLength(1),
+    );
+    const note = store.comms(0).find((c) => c.to === flight.id && c.text.includes(runId));
+    expect(note?.text).toContain("guido-1");
+    expect(note?.text).toContain("unsent on its prompt line");
+    // the brief's Enter and the message's Enter, then three more for the message
+    expect(
+      cmuxState().keys.filter((k: { key: string }) => k.key === "enter").length,
+    ).toBeGreaterThanOrEqual(5);
   });
 
   it("with a run set aside on the seat, reaches the seat's current run", async () => {
