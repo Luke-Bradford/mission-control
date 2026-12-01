@@ -2586,6 +2586,25 @@ describe("sweepPullRequests", () => {
     expect(n).toBe(PR_MAX_PAGES * 2);
   });
 
+  it("keeps the PR node budget when a later page shrinks", async () => {
+    const asked: number[] = [];
+    let calls = 0;
+    const gql: Gql = async (query) => {
+      const size = Number(/pullRequests\(first: (\d+),/.exec(query)?.[1]);
+      asked.push(size);
+      calls++;
+      if (calls === PR_MAX_PAGES) throw new GqlTransportError("github: HTTP 504", 504);
+      return prPage([recent(calls)], `C${calls}`);
+    };
+    await sweepPullRequests(repo, store, gql, NOW);
+    expect(asked).toEqual([
+      ...Array(PR_MAX_PAGES - 1).fill(PR_PAGE_SIZE),
+      PR_PAGE_SIZE,
+      PR_PAGE_SIZE / 2,
+      PR_PAGE_SIZE / 2,
+    ]);
+  });
+
   it("fails the sweep when a one-PR page still gets a 5xx, and keeps the old rows", async () => {
     store.upsertPullRequests(repo.id, [await one(pull(7))], 0);
     const sizes: number[] = [];
