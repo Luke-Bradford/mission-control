@@ -1644,9 +1644,9 @@ function createCmuxDriver(
    * A Claude still drawing its first screen can drop the Enter after a paste (#2425): while the
    * prompt still shows the hub's own message, whole, Enter is pressed again, a few times at most.
    * An open dialog gets no Enter. It is looked at once more a gap later: gone with the line still on
-   * the prompt (Claude's start-up shows one briefly), the retries go on; still open, the line was
-   * taken and the dialog path answers it. A screen that cannot be read, or a collapsed paste, is
-   * looked at again but gets no Enter. Not seen gone by the last look, it is logged and FLIGHT is
+   * the prompt (Claude's start-up shows one briefly), the retries go on; still open, the line
+   * was taken and the dialog path answers it; the line still on the prompt, FLIGHT is told. A
+   * screen that cannot be read, or a collapsed paste, is looked at again but gets no Enter. Not seen gone by the last look, it is logged and FLIGHT is
    * told. Every other early end is logged too, so a stuck seat is never silent.
    */
   async function submitted(text: string): Promise<void> {
@@ -1673,6 +1673,8 @@ function createCmuxDriver(
           screen = await i.cmux.readScreen(workspace);
           if (dialogOpen(screen)) {
             log(`${who}: the watch on the hub's message ended: a dialog is still open`);
+            // the line gone from the prompt means Claude took it and is asking: only a line still there is unsent
+            if (promptState(screen, text) === "ours") i.unsent?.(text);
             return;
           }
         }

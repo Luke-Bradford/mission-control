@@ -719,9 +719,10 @@ describe("startCmuxSession", () => {
       const h = start({ cmux, unsent: (t) => unsent.push(t) });
       await h.session.ready;
       h.session.send(text);
-      await new Promise((r) => setTimeout(r, 300));
+      await wait(() => unsent.length === 1);
+      await new Promise((r) => setTimeout(r, 100));
       expect(shown.enters).toBe(1);
-      expect(unsent).toEqual([]);
+      expect(unsent).toEqual([text]);
       await h.session.close();
     });
 
