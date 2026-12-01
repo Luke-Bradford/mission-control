@@ -648,6 +648,27 @@ describe("collectFlow pull requests", () => {
 });
 
 describe("collectFlow failure", () => {
+  it("keeps healthy flow figures current when base batches exceed the split retry cap", async () => {
+    const items = Array.from({ length: 150 }, (_, k) => board(k + 1));
+    store.replaceBoard("shop-app", items);
+    store.upsertPullRequests(
+      "shop-app",
+      Array.from({ length: 100 }, (_, k) => pr(k + 1)),
+      0,
+    );
+
+    await run(
+      stub(
+        Object.fromEntries(
+          items.map((item) => [item.issueNumber, timeline(ev("Ready", 3), ev("Done", 1))]),
+        ),
+        Object.fromEntries(Array.from({ length: 100 }, (_, k) => [k + 1, commits("SUCCESS")])),
+      ).gql,
+    );
+
+    expect(status()).toMatchObject({ ok: true, error: null });
+  });
+
   it("keeps the old rows and records not-ok when a batch fails", async () => {
     store.replaceBoard("shop-app", [board(1)]);
     await run(stub({ 1: timeline(ev("Ready", 3), ev("Done", 1)) }).gql);
@@ -726,7 +747,7 @@ describe("collectFlow failure", () => {
     await run(gql);
 
     expect(status()).toMatchObject({ ok: false });
-    expect(calls).toHaveLength(10);
+    expect(calls).toHaveLength(13);
   });
 
   it("does not split a batch on a rate-limited answer", async () => {

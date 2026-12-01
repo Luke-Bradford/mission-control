@@ -277,8 +277,14 @@ export const BOARD_REFRESH_ESTIMATED_COST = 60;
 export const GITHUB_WARNING_FRACTION = 0.25;
 
 /** The minimum time between full triggered board reads at the current remaining budget share. */
-export function boardRefreshGap(latest: ReturnType<RateLimits["latest"]>): number {
-  if (!latest || latest.limit <= 0 || latest.remaining <= 0) return BOARD_REFRESH_DEBOUNCE_MS;
+export function boardRefreshGap(latest: ReturnType<RateLimits["latest"]>, now: number): number {
+  if (
+    !latest ||
+    latest.limit <= 0 ||
+    latest.remaining <= 0 ||
+    (latest.resetAt > 0 && latest.resetAt <= now)
+  )
+    return BOARD_REFRESH_DEBOUNCE_MS;
   const share = Math.min(1, latest.remaining / latest.limit);
   return Math.ceil((60 * 60_000 * BOARD_REFRESH_ESTIMATED_COST) / GITHUB_HUB_HOURLY_BUDGET / share);
 }
@@ -1185,7 +1191,12 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
 
   const warnGithubBudget = () => {
     const latest = rates.latest();
-    if (!latest || latest.limit <= 0 || latest.remaining / latest.limit >= GITHUB_WARNING_FRACTION)
+    if (
+      !latest ||
+      latest.limit <= 0 ||
+      (latest.resetAt > 0 && latest.resetAt <= now()) ||
+      latest.remaining / latest.limit >= GITHUB_WARNING_FRACTION
+    )
       return;
     const resetAt = latest.resetAt || latest.at;
     if (githubBudgetWarnedResetAt === resetAt) return;
@@ -1364,6 +1375,9 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       if (!(client instanceof Error) && boardDue) {
         lastBoardAt = startedAt;
         boardWanted = false;
+        boardNotBefore = Number.NEGATIVE_INFINITY;
+        if (triggerTimer !== null) clearTimeout(triggerTimer);
+        triggerTimer = null;
       }
       if (!(client instanceof Error)) {
         // A waited-PR tick leaves `pollCost` at the last full poll's cost.
@@ -1558,7 +1572,11 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     flow: async () => {
       if (config.repos.length === 0) return;
       const latest = rates.latest();
-      if (latest && latest.remaining < FLOW_MIN_REMAINING_POINTS) {
+      if (
+        latest &&
+        !(latest.resetAt > 0 && latest.resetAt <= now()) &&
+        latest.remaining < FLOW_MIN_REMAINING_POINTS
+      ) {
         for (const repo of config.repos)
           recordStatus(
             flowCollector(repo.id),
@@ -1806,11 +1824,18 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   const refreshBoards = () => {
     boardWanted = true;
     if (triggerTimer !== null) return;
-    const wait = Math.max(
+    const at = now();
+    const latest = rates.latest();
+    const budgetWait = Math.max(
       BOARD_TRIGGER_DELAY_MS,
-      lastBoardAt + boardRefreshGap(rates.latest()) - now(),
+      lastBoardAt + boardRefreshGap(latest, at) - at,
     );
-    boardNotBefore = now() + wait;
+    const resetWait =
+      latest?.resetAt && latest.resetAt > at
+        ? latest.resetAt - at + BOARD_TRIGGER_DELAY_MS
+        : Number.POSITIVE_INFINITY;
+    const wait = Math.min(budgetWait, resetWait);
+    boardNotBefore = at + wait;
     triggerTimer = setTimeout(() => {
       triggerTimer = null;
       // while backed off the ask stays (boardWanted): the first tick after the back-off reads
