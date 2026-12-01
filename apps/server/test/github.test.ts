@@ -1545,6 +1545,23 @@ describe("collectGithub size", () => {
 });
 
 describe("parseChecks", () => {
+  it("carries a check run's output title, and none for a run without one or a status", () => {
+    const rollup = {
+      contexts: {
+        nodes: [
+          { ...checkRun("review", "NEUTRAL"), title: "Changes requested" },
+          checkRun("test", "SUCCESS"),
+          statusContext("ci/x", "SUCCESS"),
+        ],
+      },
+    };
+    expect(parseChecks(rollup).map((c) => c.title)).toEqual([
+      "Changes requested",
+      undefined,
+      undefined,
+    ]);
+  });
+
   it("carries a check run's node id, and none for a status", () => {
     const rollup = {
       contexts: {

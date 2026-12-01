@@ -529,6 +529,8 @@ export interface PrCheck {
   /** The hub declined this status rather than a check run failing. */
   skipped?: boolean;
   conclusion: string; // a check run's conclusion (its status until done); a status's state
+  /** A check run's output title, where it set one; absent for a status. */
+  title?: string;
   attempt: number | null; // the Actions run attempt; null for a status or a non-Actions run
   url: string | null;
   /** When a check run began running (ms); absent for a status, a queued run, or a read before this was kept. */

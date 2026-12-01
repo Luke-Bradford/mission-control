@@ -224,7 +224,7 @@ const PR_REVIEWS_MAX = 50;
 /** Inline comments read for each review; enough to show the configured bot's findings. */
 const PR_REVIEW_COMMENTS_MAX = 20;
 /** The head commit's rollup: its state and each check run or commit status by name. */
-export const CHECK_CONTEXTS = `statusCheckRollup { state contexts(first: ${PR_CHECKS_MAX}) { nodes { __typename ... on CheckRun { id name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { runAttempt workflow { name } } } } ... on StatusContext { context state description targetUrl } } } }`;
+export const CHECK_CONTEXTS = `statusCheckRollup { state contexts(first: ${PR_CHECKS_MAX}) { nodes { __typename ... on CheckRun { id name status conclusion title startedAt completedAt detailsUrl checkSuite { workflowRun { runAttempt workflow { name } } } } ... on StatusContext { context state description targetUrl } } } }`;
 
 /** What the board reads from a pull request; the page query and the one-PR query share it. */
 const PR_FIELDS = `
@@ -1137,6 +1137,7 @@ export function parseChecks(rollup: unknown): PrCheck[] {
               ? "passing"
               : "failing",
         conclusion: str(n.conclusion, "") || str(n.status, ""),
+        ...(typeof n.title === "string" && n.title !== "" ? { title: n.title } : {}),
         attempt: typeof attempt === "number" ? attempt : null,
         url: str(n.detailsUrl, "") || null,
         // GitHub dates a queued run from its creation, so only a run that has begun has a start.

@@ -177,6 +177,20 @@ describe("loadConfig", () => {
     });
   });
 
+  it("loads a repository review bot that gives its verdict in the check's output", () => {
+    const path = tmpConfig((yaml) =>
+      yaml.replace(
+        "    project: 2\n",
+        "    project: 2\n    review: { kind: repo-bot, check: review, verdict: output }\n",
+      ),
+    );
+    expect(loadConfig(path).repos[0]?.review).toEqual({
+      kind: "repo-bot",
+      check: "review",
+      verdict: "output",
+    });
+  });
+
   it("loads a repository terminal command allowlist", () => {
     const path = tmpConfig((yaml) =>
       yaml.replace(
@@ -200,6 +214,7 @@ describe("loadConfig", () => {
     "{ kind: repo-bot, check: review, verdict: unknown }",
     "{ kind: repo-bot, check: review, verdict: comment }",
     "{ kind: repo-bot, check: review, verdict: check, extra: no }",
+    "{ kind: repo-bot, check: review, verdict: output, actor: someone }",
   ])("refuses an invalid repository review bot policy: %s", (review) => {
     const path = tmpConfig((yaml) =>
       yaml.replace("    project: 2\n", `    project: 2\n    review: ${review}\n`),
