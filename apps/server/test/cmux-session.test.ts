@@ -622,7 +622,8 @@ describe("startCmuxSession", () => {
 
   it("knows the hub's own message on Claude's prompt line, and nothing else", () => {
     const rule = "─".repeat(40);
-    const text = "Mission Control sent you a message. Read /tmp/mdx/abc/mc-messages/1.md and act on it.";
+    const text =
+      "Mission Control sent you a message. Read /tmp/mdx/abc/mc-messages/1.md and act on it.";
     expect(promptHolds(`${rule}\n❯ ${text}\n${rule}\n  ? for shortcuts`, text)).toBe(true);
     // wrapped over two rows, and in the older boxed prompt
     expect(promptHolds(`❯ ${text.slice(0, 50)}\n  ${text.slice(50)}`, text)).toBe(true);

@@ -1503,7 +1503,9 @@ function createCmuxDriver(
       try {
         screen = await i.cmux.readScreen(workspace);
       } catch (e) {
-        log(`${i.name}: could not read the prompt after a send: ${e instanceof Error ? e.message : e}`);
+        log(
+          `${i.name}: could not read the prompt after a send: ${e instanceof Error ? e.message : e}`,
+        );
         return;
       }
       if (!promptHolds(screen, text)) return;
