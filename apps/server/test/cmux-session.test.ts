@@ -2531,6 +2531,52 @@ describe("with no cmux record of the session", () => {
     expect(h.events.find((e) => e.kind === "exit")).toMatchObject({ reason: CMUX_ENDED });
   });
 
+  it("a run's own close keeps its stop through the run's end, and a hub restarted before that end ends the run as the stop (#2441)", async () => {
+    const kept: (HubStop | null)[] = [];
+    const { h, c, seat } = await seatRun({ keepHubStop: (s) => kept.push(s) });
+    const before = Date.now();
+    const closing = h.session.close();
+    await wait(() => (state().sent ?? []).some((m: { text: string }) => m.text === "/exit"));
+    // kept as the close's stop begins, for a hub that goes down before the run's end
+    expect(kept).toEqual([
+      expect.objectContaining({ runId: "run-a", pid: c.pid, workspace: seat }),
+    ]);
+    const stop = kept[0] as HubStop;
+    expect(stop.at).toBeGreaterThanOrEqual(before);
+    c.kill("SIGKILL");
+    await closing;
+    // never dropped: the run's end (the supervisor's removeRunFiles) forgets it
+    expect(kept).toHaveLength(1);
+
+    // the hub went down after the Claude was gone, before the run's end was recorded
+    const again = attachCmuxSession({
+      cmux: fake(),
+      name: "writer-1 · repo#1",
+      cwd: root,
+      command: "claude",
+      args: [],
+      env: {},
+      dir: join(root, "again"),
+      transcriptPath: join(root, "again.jsonl"),
+      cliSessionId: h.sessionId,
+      runId: "run-a",
+      messageDir: join(root, "m"),
+      workspace: seat,
+      seatWorkspace: seat,
+      pid: stop.pid,
+      ...(stop.pidStart === undefined ? {} : { pidStart: stop.pidStart }),
+      source: null,
+      pollMs: 20,
+      hubStop: stop,
+    });
+    const events: SessionEvent[] = [];
+    again.on((e) => events.push(e));
+    await wait(() => events.some((e) => e.kind === "exit"));
+    const exit = events.find((e) => e.kind === "exit");
+    expect(exit).not.toMatchObject({ reason: CMUX_ENDED });
+    expect(exit).toMatchObject({ reason: CMUX_STOPPED_BY_HUB, at: stop.at });
+  });
+
   it("an attach after a restart, given the earlier hub's stop of its gone Claude, ends as that stop at its time (#2441)", async () => {
     const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
     patch((s) => {

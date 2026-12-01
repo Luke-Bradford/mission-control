@@ -783,6 +783,8 @@ function createCmuxDriver(
   let finished = false;
   let detached = false;
   let closing = false;
+  /** This session's close() is stopping the run's Claude in the seat's workspace (#2441). */
+  let closingOwn = false;
   let workspace = mode.kind === "attach" ? mode.workspace : "";
   let pid: number | null = mode.kind === "attach" ? mode.pid : null;
   /**
@@ -886,7 +888,14 @@ function createCmuxDriver(
   // another session of this run, or the supervisor, stops its Claude: kept while it runs, so a hub
   // restarted meanwhile knows it; once the process is gone the run ends now, as the hub's stop
   const offHubStop = onHubStop((stop, phase) => {
-    if (stop.runId !== i.runId || finished || closing || detached || !ownStop(stop)) return;
+    if (stop.runId !== i.runId || finished || detached) return;
+    // this session's own close stops it: kept until the run ends, so a hub that goes down before
+    // end() still ends the run as this stop; dropped only if the stop failed
+    if (closingOwn) {
+      if (phase !== "stopped") i.keepHubStop?.(phase === "stopping" ? stop : null);
+      return;
+    }
+    if (closing || !ownStop(stop)) return;
     if (phase === "stopped") void stoppedByHub(stop, "the hub's stop found it gone");
     else i.keepHubStop?.(phase === "stopping" ? stop : null);
   });
@@ -1735,6 +1744,7 @@ function createCmuxDriver(
           // Either is stopped only when its session or its start time proves it the run's.
           const launched = pid === null ? launchedClaude() : null;
           const start = pid === null ? (launched?.startedAt ?? null) : pidStart;
+          closingOwn = true;
           const stopped = await stopSeatClaude(i.cmux, workspace, pid ?? launched?.pid ?? null, {
             ...(i.exitGraceMs === undefined ? {} : { graceMs: i.exitGraceMs }),
             ...(i.runId === undefined ? {} : { runId: i.runId }),
