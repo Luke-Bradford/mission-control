@@ -115,7 +115,11 @@ export function clearFlightEndHold(store: Store, repoId: RepoId, issue: number):
   store.deleteSetting(`${FLIGHT_ENDED_KEY_PREFIX}${refOf(repoId, issue)}`);
 }
 
-/** Whether FLIGHT's end holds the ticket out of the queue; a hold whose PR is no longer open goes. */
+/**
+ * Whether FLIGHT's end holds the ticket out of the queue. The hold goes once its PR's stored row
+ * shows it closed or merged; a row gone from the cache (an old PR the sweep evicted) is no proof
+ * of a close, so the hold stays until start_seat lifts it.
+ */
 export function flightEndHolds(store: Store, repoId: RepoId, issue: number): boolean {
   const key = `${FLIGHT_ENDED_KEY_PREFIX}${refOf(repoId, issue)}`;
   const raw = store.getSetting(key);
@@ -126,11 +130,11 @@ export function flightEndHolds(store: Store, repoId: RepoId, issue: number): boo
   } catch {
     // an unreadable hold holds nothing
   }
-  const open =
-    typeof pr === "number" &&
-    store.pullRequests(repoId).some((p) => p.number === pr && p.state === "open");
-  if (!open) store.deleteSetting(key);
-  return open;
+  const row =
+    typeof pr === "number" ? store.pullRequests(repoId).find((p) => p.number === pr) : undefined;
+  const ended = typeof pr !== "number" || (row !== undefined && row.state !== "open");
+  if (ended) store.deleteSetting(key);
+  return !ended;
 }
 
 export interface QueueDeps {

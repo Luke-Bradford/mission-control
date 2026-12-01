@@ -1212,6 +1212,18 @@ describe("takeNext", () => {
       expect(flightEndHolds(store, REPO, 59)).toBe(false);
     });
 
+    it("keeps the hold when the sweep evicts the open PR's row from the cache", async () => {
+      ended();
+      holdAfterFlightEnd(store, defined(store.run("r-old")), NOW);
+      // an old PR outside the sweep's window: no row for 70 is left, though it is still open
+      store.sweepPullRequests(REPO, [], NOW + 1);
+      expect(store.pullRequests(REPO)).toEqual([]);
+      store.replaceBoard(REPO, [card(59)]);
+      await refill();
+      expect(issues(SERVER)).toEqual([]);
+      expect(flightEndHolds(store, REPO, 59)).toBe(true);
+    });
+
     it("holds nothing for a run with no open PR", () => {
       ended();
       store.upsertPullRequests(REPO, [openPr("merged")], NOW);
