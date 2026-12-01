@@ -1000,15 +1000,20 @@ describe("a Claude run in cmux", () => {
     const saved = JSON.parse(store.getSetting(cmuxWorkspaceKey(runId)) as string);
     // a real stop: the Claude ignores SIGTERM, so it stays alive for STOP_WAIT_MS after the log line
     let keptAtLog: string | null | undefined;
-    const stopping = stopSeatClaude({ agents: async () => [] } as unknown as Cmux, saved.workspace, claude.pid as number, {
-      runId,
-      pidStart: processInfo(claude.pid as number)?.startedAt as number,
-      reason: "its session closed",
-      graceMs: 100,
-      log: (m) => {
-        if (m.startsWith("stopping ")) keptAtLog = store.getSetting(cmuxHubStopKey(runId));
+    const stopping = stopSeatClaude(
+      { agents: async () => [] } as unknown as Cmux,
+      saved.workspace,
+      claude.pid as number,
+      {
+        runId,
+        pidStart: processInfo(claude.pid as number)?.startedAt as number,
+        reason: "its session closed",
+        graceMs: 100,
+        log: (m) => {
+          if (m.startsWith("stopping ")) keptAtLog = store.getSetting(cmuxHubStopKey(runId));
+        },
       },
-    });
+    );
     await until(() => expect(keptAtLog).not.toBeUndefined());
     // the record exists the moment the line is logged, so a restart right after it finds it
     expect(keptAtLog).not.toBeNull();
