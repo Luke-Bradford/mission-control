@@ -1010,6 +1010,8 @@ export interface FlightPark {
   kind: string;
   reason: string;
   report?: string;
+  /** A silent park names the PR it left without a run, and where its review stands. */
+  pr?: { number: number; review: string };
 }
 
 /** RETRO's verdicts on a PR, its blocking findings, and the sha it read. */
