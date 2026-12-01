@@ -40,6 +40,8 @@ import {
   clearBodyCache,
   continueTicket,
   dealQueues,
+  flightEndHolds,
+  holdAfterFlightEnd,
   type QueueDeps,
   refillQueues,
   seatMayTake,
@@ -1147,6 +1149,87 @@ describe("takeNext", () => {
     );
     await take();
     expect(started).toHaveLength(1);
+  });
+
+  describe("a ticket FLIGHT ended with its PR open", () => {
+    const openPr = (state: PullRequestView["state"] = "open"): PullRequestView => ({
+      repoId: REPO,
+      number: 70,
+      title: "t",
+      url: "u",
+      branch: "feature/59-x",
+      ticket: `${REPO}#59`,
+      state,
+      isDraft: true,
+      review: null,
+      ci: "pending",
+      createdAt: NOW,
+      updatedAt: NOW,
+      mergedAt: null,
+      headSha: "a".repeat(40),
+      mergeable: "MERGEABLE",
+    });
+    const ended = () => {
+      store.upsertRun(
+        run({
+          id: "r-old",
+          agentId: SERVER,
+          ticket: `${REPO}#59`,
+          branch: "feature/59-x",
+          endedAt: NOW,
+          status: "ok",
+          endedBy: "operator",
+          loop: { ...NEW_LOOP, phase: "parked", prNumber: 70 },
+        }),
+      );
+      heads = ["feature/59-x"];
+      store.upsertPullRequests(REPO, [openPr()], NOW);
+    };
+
+    it("is neither dealt nor started while the PR is open, the card still Ready", async () => {
+      ended();
+      holdAfterFlightEnd(store, defined(store.run("r-old")), NOW);
+      store.replaceBoard(REPO, [card(59)]);
+      await refill();
+      expect(issues(SERVER)).toEqual([]);
+      // a row dealt before the end is dropped at take time
+      store.replaceQueue(SERVER, [{ repoId: REPO, issue: 59 }]);
+      await take();
+      expect(started).toEqual([]);
+      expect(issues(SERVER)).toEqual([]);
+      expect(await skippedReady(takeDeps(), SERVER)).toEqual([
+        `${REPO}#59 was ended by FLIGHT with its PR open; FLIGHT restarts it with start_seat.`,
+      ]);
+    });
+
+    it("is dealt again once the PR is no longer open, and the hold is gone", async () => {
+      ended();
+      holdAfterFlightEnd(store, defined(store.run("r-old")), NOW);
+      store.upsertPullRequests(REPO, [openPr("closed")], NOW);
+      store.replaceBoard(REPO, [card(59)]);
+      await refill();
+      expect(issues(SERVER)).toEqual([59]);
+      expect(flightEndHolds(store, REPO, 59)).toBe(false);
+    });
+
+    it("keeps the hold when the sweep evicts the open PR's row from the cache", async () => {
+      ended();
+      holdAfterFlightEnd(store, defined(store.run("r-old")), NOW);
+      // an old PR outside the sweep's window: no row for 70 is left, though it is still open
+      store.sweepPullRequests(REPO, [], NOW + 1);
+      expect(store.pullRequests(REPO)).toEqual([]);
+      store.replaceBoard(REPO, [card(59)]);
+      await refill();
+      expect(issues(SERVER)).toEqual([]);
+      expect(flightEndHolds(store, REPO, 59)).toBe(true);
+    });
+
+    it("holds nothing for a run with no open PR", () => {
+      ended();
+      store.upsertPullRequests(REPO, [openPr("merged")], NOW);
+      holdAfterFlightEnd(store, defined(store.run("r-old")), NOW);
+      expect(flightEndHolds(store, REPO, 59)).toBe(false);
+    });
   });
 
   it("untakes the row when origin's branches cannot be listed", async () => {

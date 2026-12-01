@@ -21,7 +21,7 @@ import {
   OWNERS,
   type Owner,
   PR_KEEP_MS,
-  PR_MAX_PAGES,
+  PR_NODE_BUDGET,
   PR_PAGE_SIZE,
   type PrCheck,
   type PrFileInput,
@@ -259,11 +259,12 @@ const MAIN_SELECTION = `defaultBranchRef {
     }`;
 const prsQuery = (
   observe: boolean,
+  size: number,
 ) => `query PullRequests($owner: String!, $name: String!, $after: String) {
   ${RATE_LIMIT_SELECTION}
   repository(owner: $owner, name: $name) {
     ${observe ? MAIN_SELECTION : ""}
-    pullRequests(first: ${PR_PAGE_SIZE}, after: $after, orderBy: {field: UPDATED_AT, direction: DESC}) {
+    pullRequests(first: ${size}, after: $after, orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage endCursor }
       nodes {${PR_FIELDS}}
     }
@@ -1510,7 +1511,8 @@ async function completePrFiles(
 
 /**
  * Pull requests, newest update first. `all: false` reads page 1 only (every poll); `all: true`
- * pages until a node is older than PR_KEEP_MS or PR_MAX_PAGES, returning only nodes within it.
+ * pages until a node is older than PR_KEEP_MS or it uses its PR node budget, returning only nodes
+ * within it. A 5xx can shrink later pages, but never raises that budget.
  * `nodes` is how many nodes GitHub returned, before that filter: 0 means it returned none.
  */
 async function fetchPrs(
@@ -1530,8 +1532,24 @@ async function fetchPrs(
   let main: Parameters<typeof observeFlightMain>[2] | undefined;
   let nodes = 0;
   let after: string | null = null;
-  for (let p = 0; p < (all ? PR_MAX_PAGES : 1); p++) {
-    const data = await call(gql, prsQuery(observe && p === 0), { owner, name, after });
+  let size = PR_PAGE_SIZE;
+  let remaining = all ? PR_NODE_BUDGET : 0;
+  for (let p = 0; all || p === 0; p++) {
+    let pageSize = all ? Math.min(size, remaining) : size;
+    let data: unknown;
+    for (;;) {
+      try {
+        data = await call(gql, prsQuery(observe && p === 0, pageSize), { owner, name, after });
+        break;
+      } catch (e) {
+        // A 5xx on a page (too heavy to finish in time, as on a busy repo): read it again at half
+        // the size, and keep that size, with more pages for the same budget. A dropped connection
+        // (status null) says nothing about the page's size; a one-PR page that still fails throws.
+        const serverError = e instanceof GqlTransportError && e.status !== null && isTransient(e);
+        if (pageSize <= 1 || !serverError) throw e;
+        size = pageSize = Math.floor(pageSize / 2);
+      }
+    }
     if (observe && p === 0) {
       const head = path(data, "repository", "defaultBranchRef", "target");
       const sha = path(head, "oid");
@@ -1566,6 +1584,10 @@ async function fetchPrs(
     const pi = isObj(conn.pageInfo) ? conn.pageInfo : {};
     if (reachedOld || pi.hasNextPage !== true || typeof pi.endCursor !== "string") break;
     after = pi.endCursor;
+    if (all) {
+      remaining -= pageSize;
+      if (remaining === 0) break;
+    }
   }
   if (observe) observeFlightChecks(store, repo.id, out, now);
   return { prs: out, nodes, main };
@@ -1579,7 +1601,7 @@ export interface GithubChanges {
 }
 
 /**
- * The hourly sweep: reads up to PR_MAX_PAGES pages and replaces the repo's PR rows with what it
+ * The hourly sweep: reads up to its PR node budget and replaces the repo's PR rows with what it
  * read (dropping rows older than PR_KEEP_DAYS), except rows a poll read after this read began
  * (`now`, taken just before the first page; a poll stamps its rows with its own clock just before
  * its PR read). A failure, or GitHub returning no nodes, keeps the old rows; it never throws.

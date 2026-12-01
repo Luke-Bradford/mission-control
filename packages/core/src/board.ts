@@ -19,6 +19,12 @@ export const PR_KEEP_MS = PR_KEEP_DAYS * DAY_MS;
 /** A page of 100 took 10 s on a large repo and got HTTP 502; 50 took 5 s. */
 export const PR_PAGE_SIZE = 50;
 export const PR_MAX_PAGES = 20;
+/** The most PR nodes one sweep reads, regardless of an adaptive page size. */
+export const PR_NODE_BUDGET = PR_MAX_PAGES * PR_PAGE_SIZE;
+/** 50, 25, 12, 6, 3, 1: the most 5xx probes before a one-PR request fails. */
+export const PR_PAGE_SHRINK_RETRIES = Math.floor(Math.log2(PR_PAGE_SIZE));
+/** A sweep retries one failed read, including its adaptive 5xx probes. */
+export const PR_SWEEP_MAX_REQUESTS = 2 * (PR_NODE_BUDGET + PR_PAGE_SHRINK_RETRIES);
 
 /** The QA board's history (test-lock holds, CI runs, review findings) is kept at least this long. */
 export const QA_RETENTION_DAYS = 90;

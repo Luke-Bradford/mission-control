@@ -1379,8 +1379,11 @@ export interface FlightWakeInputs {
 
 /** Free build seats that sit idle while tickets are open near them. */
 export interface FlightIdleSeats {
-  /** Each seat with when its own idle spell began (the hub's record) and how long it has stood. */
-  seats: { id: string; since: number; ms: number }[];
+  /**
+   * Each seat, from any crew session, with its session's repo, when its own idle spell began (the
+   * hub's record) and how long it has stood.
+   */
+  seats: { id: string; repo: string; since: number; ms: number }[];
   /** Every open ticket near one of the seats. */
   open: string[];
   /** The open tickets with no board status: work to triage. */
@@ -1673,7 +1676,7 @@ export function wakeSummary(s: FlightState): string {
     s.questions.length > 0 ? counted(s.questions.length, "question", "questions") : "",
     free > 0 ? counted(free, "free seat", "free seats") : "",
     idleLong(s.wake?.idle).length > 0 && s.wake?.idle
-      ? `${counted(idleLong(s.wake.idle).length, "seat", "seats")} idle, longest ${Math.floor(Math.max(...idleLong(s.wake.idle).map((x) => x.ms)) / 60_000)} min, with ${counted(s.wake.idle.open.length, "open ticket", "open tickets")}${s.wake.idle.untriaged.length > 0 ? ` (${s.wake.idle.untriaged.length} with no board status to triage)` : ""}`
+      ? `${counted(idleLong(s.wake.idle).length, "seat", "seats")} idle in ${[...new Set(idleLong(s.wake.idle).map((x) => x.repo))].join(", ")}, longest ${Math.floor(Math.max(...idleLong(s.wake.idle).map((x) => x.ms)) / 60_000)} min, with ${counted(s.wake.idle.open.length, "open ticket", "open tickets")}${s.wake.idle.untriaged.length > 0 ? ` (${s.wake.idle.untriaged.length} with no board status to triage)` : ""}`
       : "",
     stopped > 0 ? `${stopped} stopped` : "",
     parked > 0 ? `${parked} parked` : "",

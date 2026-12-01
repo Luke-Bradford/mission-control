@@ -66,7 +66,7 @@ import {
   realExec,
 } from "./cli/update.ts";
 import { collectorName, DIGEST_RETENTION_MS, FOLD_WINDOW_MS } from "./collectors/common.ts";
-import { collectFlow } from "./collectors/flow.ts";
+import { collectFlow, FLOW_MIN_REMAINING_POINTS } from "./collectors/flow.ts";
 import {
   collectGithub,
   collectWaitedPrs,
@@ -242,7 +242,7 @@ export const FLOW_INTERVAL_MS = 60 * 60_000;
  * start() delays the first flow run until after the first PR sweep (PR_SWEEP_FIRST_DELAY_MS), so
  * the board and the PRs it reads have both been polled.
  */
-export const FLOW_FIRST_DELAY_MS = 7 * 60_000;
+export const FLOW_FIRST_DELAY_MS = 10 * 60_000;
 /**
  * Topics emitted within this window go out once, together, at its end: the ta and studio ticks
  * fire together every 15 s and would otherwise each make every page refetch (#26 A1).
@@ -269,8 +269,25 @@ export const BACKFILL_FIRST_DELAY_MS = 60_000;
 export const BACKFILL_BUDGET_MS = 1500;
 /** A trigger's board read waits this long, so a burst of triggers is one read. */
 export const BOARD_TRIGGER_DELAY_MS = 2000;
-/** Triggered board reads run at most once per this window (counted from the last board read). */
+/** Triggered board reads wait at least this long when no rate-limit reading is available. */
 export const BOARD_REFRESH_DEBOUNCE_MS = 30_000;
+/** Reserve 30% of GitHub's hourly points for crew commands and allow for a 60-point board poll. */
+export const GITHUB_HUB_HOURLY_BUDGET = 3500;
+export const BOARD_REFRESH_ESTIMATED_COST = 60;
+export const GITHUB_WARNING_FRACTION = 0.25;
+
+/** The minimum time between full triggered board reads at the current remaining budget share. */
+export function boardRefreshGap(latest: ReturnType<RateLimits["latest"]>, now: number): number {
+  if (
+    !latest ||
+    latest.limit <= 0 ||
+    latest.remaining <= 0 ||
+    (latest.resetAt > 0 && latest.resetAt <= now)
+  )
+    return BOARD_REFRESH_DEBOUNCE_MS;
+  const share = Math.min(1, latest.remaining / latest.limit);
+  return Math.ceil((60 * 60_000 * BOARD_REFRESH_ESTIMATED_COST) / GITHUB_HUB_HOURLY_BUDGET / share);
+}
 
 /**
  * The PRs the engine waits on in `repoId`: a looped run in CI or review, or one whose merge has not
@@ -501,6 +518,8 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   let githubNotBefore = 0;
   /** The reset of the reading that caused the back-off; the back-off ends then, whoever reads next. */
   let githubResetAt = 0;
+  /** Reset time of the GraphQL budget warning already written to the server log. */
+  let githubBudgetWarnedResetAt: number | null = null;
   // All Claude accounts use the same Keychain token and OAuth endpoint.
   let usageBackoff: { waitMs: number; notBefore: number } | null = null;
   let usageRetryTimer: NodeJS.Timeout | null = null;
@@ -508,6 +527,8 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   let lastBoardAt = Number.NEGATIVE_INFINITY;
   /** A trigger asked for a board read that has not run yet. */
   let boardWanted = false;
+  /** The earliest time a triggered board read may use the shared GitHub budget. */
+  let boardNotBefore = Number.NEGATIVE_INFINITY;
   let triggerTimer: NodeJS.Timeout | null = null;
   /** Absent (a hand-built config): 0, so every GitHub poll reads the boards. */
   const boardMs = (config.poll.boardMinutes ?? 0) * 60_000;
@@ -1168,6 +1189,24 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     return now() >= githubNotBefore - intervals.github / 2;
   };
 
+  const warnGithubBudget = () => {
+    const latest = rates.latest();
+    if (
+      !latest ||
+      latest.limit <= 0 ||
+      (latest.resetAt > 0 && latest.resetAt <= now()) ||
+      latest.remaining / latest.limit >= GITHUB_WARNING_FRACTION
+    )
+      return;
+    const resetAt = latest.resetAt || latest.at;
+    if (githubBudgetWarnedResetAt === resetAt) return;
+    githubBudgetWarnedResetAt = resetAt;
+    const reset = latest.resetAt ? new Date(latest.resetAt).toISOString() : "unknown";
+    deps.log?.(
+      `github GraphQL budget warning: ${latest.remaining}/${latest.limit} points remain; reset ${reset}`,
+    );
+  };
+
   /** One registry read, shared by the sessions job and (through liveSessions) the studio job. */
   const readLiveSessions = () =>
     guarded("sessions", async () => {
@@ -1258,7 +1297,9 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       const startedAt = now();
       const spentBefore = rates.startPoll();
       // Half an interval of slack, as in githubDue: a tick just short of the mark is the mark.
-      const boardDue = boardWanted || startedAt - lastBoardAt >= boardMs - intervals.github / 2;
+      const boardDue =
+        (boardWanted && startedAt >= boardNotBefore) ||
+        startedAt - lastBoardAt >= boardMs - intervals.github / 2;
       if (!boardDue && !(client instanceof Error)) {
         // Between board reads only the PRs the engine waits on are read (CI, a merge).
         for (const repo of config.repos) {
@@ -1334,6 +1375,9 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
       if (!(client instanceof Error) && boardDue) {
         lastBoardAt = startedAt;
         boardWanted = false;
+        boardNotBefore = Number.NEGATIVE_INFINITY;
+        if (triggerTimer !== null) clearTimeout(triggerTimer);
+        triggerTimer = null;
       }
       if (!(client instanceof Error)) {
         // A waited-PR tick leaves `pollCost` at the last full poll's cost.
@@ -1344,6 +1388,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
         // No known reset: the back-off lasts its one interval.
         githubResetAt = cause?.resetAt ? cause.resetAt : githubNotBefore;
         noteSlowed();
+        warnGithubBudget();
       }
       // The operator's notifications ride the poll: same token, same back-off (it runs only when due).
       let notified = false;
@@ -1526,6 +1571,20 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     },
     flow: async () => {
       if (config.repos.length === 0) return;
+      const latest = rates.latest();
+      if (
+        latest &&
+        !(latest.resetAt > 0 && latest.resetAt <= now()) &&
+        latest.remaining < FLOW_MIN_REMAINING_POINTS
+      ) {
+        for (const repo of config.repos)
+          recordStatus(
+            flowCollector(repo.id),
+            true,
+            `skipped: GitHub budget low (${latest.remaining} left; flow needs ${FLOW_MIN_REMAINING_POINTS})`,
+          );
+        return;
+      }
       const client = await loadGql();
       if (client instanceof Error) gql = null; // retry next run
       for (const repo of config.repos) {
@@ -1765,7 +1824,18 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   const refreshBoards = () => {
     boardWanted = true;
     if (triggerTimer !== null) return;
-    const wait = Math.max(BOARD_TRIGGER_DELAY_MS, lastBoardAt + BOARD_REFRESH_DEBOUNCE_MS - now());
+    const at = now();
+    const latest = rates.latest();
+    const budgetWait = Math.max(
+      BOARD_TRIGGER_DELAY_MS,
+      lastBoardAt + boardRefreshGap(latest, at) - at,
+    );
+    const resetWait =
+      latest?.resetAt && latest.resetAt > at
+        ? latest.resetAt - at + BOARD_TRIGGER_DELAY_MS
+        : Number.POSITIVE_INFINITY;
+    const wait = Math.min(budgetWait, resetWait);
+    boardNotBefore = at + wait;
     triggerTimer = setTimeout(() => {
       triggerTimer = null;
       // while backed off the ask stays (boardWanted): the first tick after the back-off reads

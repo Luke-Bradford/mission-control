@@ -1,4 +1,9 @@
-import { FLOW_BATCH, FLOW_LONG_TIMELINES, FLOW_TIMELINE_MAX_PAGES, PR_MAX_PAGES } from "./board.ts";
+import {
+  FLOW_BATCH,
+  FLOW_LONG_TIMELINES,
+  FLOW_TIMELINE_MAX_PAGES,
+  PR_SWEEP_MAX_REQUESTS,
+} from "./board.ts";
 import { hudColumnOf } from "./hud.ts";
 import { HUD_COLUMNS, type HudColumn } from "./hud-model.ts";
 import type { GithubBudget, TicketState } from "./types.ts";
@@ -87,7 +92,7 @@ export function githubBudget(i: {
   // Board pages, three title-marker searches, one search per label, milestones, PR page 1.
   const perPoll = Math.ceil(i.items / 100) + 3 + i.needsYouLabels + 1 + 1;
   const boardPerHour = (3600 / i.githubSeconds) * perPoll;
-  const sweepPerHour = PR_MAX_PAGES;
+  const sweepPerHour = PR_SWEEP_MAX_REQUESTS;
   // Two batched reads, plus the later timeline pages of the few long issues, one call each.
   const longIssues = Math.min(i.items, FLOW_LONG_TIMELINES);
   const flowPerHour =

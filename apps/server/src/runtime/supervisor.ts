@@ -552,6 +552,8 @@ export interface SupervisorDeps {
    * launched by an earlier hub, so a saved pid with no start time may be trusted with its own.
    */
   hubStartedAt?: number;
+  /** How long after a typed line's Enter its prompt is read again (default 3 s). */
+  cmuxSubmitCheckMs?: number;
   /** How long `message` waits for a cmux prompt to take its line (default MESSAGE_TYPED_WAIT_MS). */
   messageTypedWaitMs?: number;
   /** How long a cmux dialog stays open before FLIGHT is called about it (default 20 s). */
@@ -1646,6 +1648,23 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     const pushed = store.runPush(runId)?.at;
     if (reported === undefined || pushed === undefined || pushed < reported) return false;
     return now() - reported <= REPORTED_EXIT_WINDOW_MS;
+  }
+
+  /** A hub message stayed unsent on a seat's prompt line through every Enter: FLIGHT hears of it (#2425). */
+  function unsentToFlight(seatId: string, runId: string, ticket: string | null) {
+    return () => {
+      const flight = flightSeat(config)?.seat;
+      if (flight === undefined) return;
+      store.addComms({
+        at: now(),
+        from: COMMS_MC,
+        senderKind: "hub",
+        to: flight.id,
+        ticket,
+        ref: ticket,
+        text: `${seatId}: run ${runId}'s Claude may have the hub's message unsent on its prompt line: after several Enters the hub could not see it go. If it is still there, the seat waits until someone presses Enter in its workspace.`,
+      });
+    };
   }
 
   function onExit(
@@ -2976,6 +2995,10 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
               : { seatWorkspace: store.getSetting(cmuxSeatWorkspaceKey(info.seat.id)) as string }),
             save: (saved) => keepWorkspace(run.id, saved),
             log,
+            unsent: unsentToFlight(info.seat.id, run.id, run.ticket),
+            ...(deps.cmuxSubmitCheckMs === undefined
+              ? {}
+              : { submitCheckMs: deps.cmuxSubmitCheckMs }),
             ...(deps.cmuxPollMs === undefined ? {} : { pollMs: deps.cmuxPollMs }),
             ...(deps.cmuxStaleRunningMs === undefined
               ? {}
@@ -4108,6 +4131,8 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       claudeConfigDir: claudeConfigDir(process.env),
       save: (state) => keepWorkspace(runId, state),
       log,
+      unsent: unsentToFlight(row.seatId, runId, run.ticket),
+      ...(deps.cmuxSubmitCheckMs === undefined ? {} : { submitCheckMs: deps.cmuxSubmitCheckMs }),
       ...(deps.cmuxPollMs === undefined ? {} : { pollMs: deps.cmuxPollMs }),
       ...(deps.cmuxStaleRunningMs === undefined ? {} : { staleRunningMs: deps.cmuxStaleRunningMs }),
       ...exitGrace,
