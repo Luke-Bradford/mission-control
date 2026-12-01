@@ -192,6 +192,40 @@ describe("repoBotVerdict", () => {
     expect(repoBotVerdict(output, run("SKIPPED"))).toBe("pending");
   });
 
+  it("approves only on a title that starts with Approved, never a negated or vague one", () => {
+    const output = { ...policy, verdict: "output" as const, check: "review" };
+    const run = (conclusion: string, title: string) =>
+      pr({
+        checks: [
+          {
+            name: "review",
+            state: conclusion === "FAILURE" ? "failing" : "passing",
+            kind: "check",
+            conclusion,
+            attempt: 1,
+            url: null,
+            title,
+          },
+        ],
+      });
+    for (const title of ["Approved", "approved", " Approved: no findings", "Approved (2 nits)"]) {
+      expect(repoBotVerdict(output, run("NEUTRAL", title))).toBe("approved");
+    }
+    for (const title of [
+      "Review not approved",
+      "Not approved",
+      "Approved? No",
+      "Unapproved",
+      "Approval pending",
+      "Changes: none yet",
+    ]) {
+      expect(repoBotVerdict(output, run("NEUTRAL", title))).toBe("pending");
+      expect(repoBotVerdict(output, run("SUCCESS", title))).toBe("pending");
+    }
+    expect(repoBotVerdict(output, run("FAILURE", "Approved"))).toBe("changes");
+    expect(repoBotVerdict(output, run("SUCCESS", "Approved: changes requested"))).toBe("changes");
+  });
+
   it("waits on an output-verdict check that has not finished", () => {
     expect(
       repoBotVerdict(

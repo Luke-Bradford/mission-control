@@ -18,23 +18,31 @@ const NO_VERDICT_CONCLUSIONS = new Set([
   "TIMED_OUT",
   "STARTUP_FAILURE",
 ]);
+/** A title that asks for changes anywhere in it: reading too much here only blocks a merge. */
 const CHANGES_TITLE = /\bchanges requested\b/i;
-const APPROVED_TITLE = /\bapproved\b/i;
+/** An approving title: "Approved" first, then nothing or a separator ("Approved: no findings"). */
+const APPROVED_TITLE = /^approved(?:$|\s*[:(\-–—])/i;
+/** A title that speaks of a verdict without saying one plainly ("Review not approved"). */
+const VERDICT_WORDS = /approv|change|reject|block/i;
 
 /**
- * An output-verdict check's result: its title says it ("Changes requested", "Approved"), so the bot
- * can conclude neutral rather than show a failed run; a title that says neither falls back to the
- * conclusion (failure and action_required ask for changes, success approves).
+ * An output-verdict check's result, failing closed. Its title can ask for changes
+ * ("Changes requested") so the bot can conclude neutral rather than show a failed run. A failure
+ * or action_required conclusion also asks for changes. Only a title that starts with "Approved"
+ * approves; any other title that speaks of a verdict gives none. A run with no such title falls
+ * back to its conclusion: success approves.
  */
 function outputVerdict(checks: readonly PrCheck[], name: string): RepoBotVerdict {
   const named = checks.filter((c) => c.name === name);
   if (named.length === 0 || named.some((c) => c.state === "pending")) return "pending";
   const verdicts = named.map((c): RepoBotVerdict => {
     const conclusion = c.conclusion.toUpperCase();
+    const title = (c.title ?? "").trim();
     if (NO_VERDICT_CONCLUSIONS.has(conclusion)) return "pending";
-    if (CHANGES_TITLE.test(c.title ?? "")) return "changes";
-    if (APPROVED_TITLE.test(c.title ?? "")) return "approved";
+    if (CHANGES_TITLE.test(title)) return "changes";
     if (conclusion === "FAILURE" || conclusion === "ACTION_REQUIRED") return "changes";
+    if (APPROVED_TITLE.test(title)) return "approved";
+    if (VERDICT_WORDS.test(title)) return "pending";
     return conclusion === "SUCCESS" ? "approved" : "pending";
   });
   if (verdicts.includes("changes")) return "changes";

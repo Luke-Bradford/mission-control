@@ -1067,11 +1067,13 @@ Setup's board action also creates the board's fields and the repo's type labels,
   minutes without one of that name parks the run for FLIGHT with "The review check '<name>' is
   not on this PR. Its checks are: ...": fix the name, then Resume. `verdict: check` treats a
   passing check as approval; use it when the workflow fails unless the bot approves (a failure
-  shows on GitHub as a failed run). `verdict: output` reads the check run's title instead: one
-  that says "Changes requested" asks for changes and one that says "Approved" approves, whatever
-  the conclusion, so the bot can conclude `neutral` when it asks for changes and show no failed
-  run. A title that says neither falls back to the conclusion (`failure` or `action_required`
-  ask for changes, `success` approves); a cancelled, skipped or timed-out run gives no verdict.
+  shows on GitHub as a failed run). `verdict: output` reads the check run's title instead, so the
+  bot can conclude `neutral` when it asks for changes and show no failed run. A title containing
+  "Changes requested", or a `failure` or `action_required` conclusion, asks for changes. Only a
+  title that starts with "Approved" (alone, or followed by `:`, `(` or a dash) approves; any other
+  title that speaks of approval or changes ("Review not approved") gives no verdict, so the run
+  waits. A title that says nothing of a verdict falls back to the conclusion: `success` approves.
+  A cancelled, skipped or timed-out run gives no verdict.
   The workflow sets the title by creating its own check run through the Checks API with that
   name, since an Actions job's own run cannot conclude `neutral`. `verdict: comment` needs a review from `actor`, or a comment from
   `actor` that contains the full head commit SHA and a verdict ("approved", "changes requested"
