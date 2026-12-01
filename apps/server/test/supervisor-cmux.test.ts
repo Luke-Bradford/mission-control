@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { CMUX_NEEDS_INPUT_TEXT, FLIGHT_SIGNALS_SETTING, NEW_LOOP, type Run } from "@mc/core";
 import { describe, expect, it, vi } from "vitest";
 import { agentViews } from "../src/hud/hud.ts";
+import type { Cmux } from "../src/runtime/cmux.ts";
 import { cmuxSeatWorkspaceKey } from "../src/runtime/cmux-seat-workspaces.ts";
 import {
   CMUX_PID_FILE,
@@ -23,7 +24,6 @@ import {
   cmuxWorkspaceKey,
   stopSeatClaude,
 } from "../src/runtime/cmux-session.ts";
-import type { Cmux } from "../src/runtime/cmux.ts";
 import { processInfo } from "../src/runtime/keeper.ts";
 import { REPORTED_EXIT_WINDOW_MS, SEAT_WORKSPACE_BUSY } from "../src/runtime/supervisor.ts";
 import { crewKeeperDir, crewTokenPath } from "../src/store/crew-paths.ts";
