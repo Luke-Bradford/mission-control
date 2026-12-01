@@ -157,13 +157,9 @@ describe("lockfileProblems", () => {
       },
     };
     expect(lockfileProblems(before, after, [WS])).toEqual([]);
-    expect(
-      lockfileProblems(
-        before,
-        { ...after, overrides: { ws: "8.18.0" } },
-        [WS],
-      ),
-    ).toEqual(["changes ws in overrides"]);
+    expect(lockfileProblems(before, { ...after, overrides: { ws: "8.18.0" } }, [WS])).toEqual([
+      "changes ws in overrides",
+    ]);
     expect(
       lockfileProblems(
         { ...before, overrides: { zod: "1" } },
@@ -177,7 +173,10 @@ describe("lockfileProblems", () => {
     expect(
       lockfileProblems(
         before,
-        { ...before, snapshots: { ...before.snapshots, "jsdom@25.0.0": { dependencies: { ws: "8.18.0" } } } },
+        {
+          ...before,
+          snapshots: { ...before.snapshots, "jsdom@25.0.0": { dependencies: { ws: "8.18.0" } } },
+        },
         [WS],
       ),
     ).toEqual(["changes snapshots jsdom@25.0.0"]);
