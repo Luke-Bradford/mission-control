@@ -917,11 +917,14 @@ function createCmuxDriver(
 
   const log = (m: string) => i.log?.(m);
 
-  /** Whether a hub stop was of this run's own Claude: its pid, and its start time where both know it. */
-  const ownStop = (stop: Pick<HubStop, "pid" | "pidStart">) =>
+  /** Whether a persisted stop was of this run's own Claude: its pid, and its start time where both know it. */
+  const ownSavedStop = (stop: Pick<HubStop, "pid" | "pidStart">) =>
     pid !== null &&
     stop.pid === pid &&
     (stop.pidStart === undefined || pidStart === null || stop.pidStart === pidStart);
+  // A live stop already proved its target by cmux's session record or its start time. A second
+  // driver can have a stale start time for that same pid, so it must still take the stop's word.
+  const ownLiveStop = (stop: Pick<HubStop, "pid">) => pid !== null && stop.pid === pid;
   // another session of this run, or the supervisor, stops its Claude: kept while it runs, so a hub
   // restarted meanwhile knows it; once the process is gone the run ends now, as the hub's stop
   const offHubStop = onHubStop((stop, phase) => {
@@ -932,7 +935,7 @@ function createCmuxDriver(
       if (phase !== "stopped") i.keepHubStop?.(phase === "stopping" ? stop : null);
       return;
     }
-    if (!ownStop(stop)) return;
+    if (!ownLiveStop(stop)) return;
     // a close under way keeps its normal exit; another caller's stop is still kept for a restart
     if (phase === "stopped") {
       if (!closing) void stoppedByHub(stop, "the hub's stop found it gone");
@@ -1009,7 +1012,7 @@ function createCmuxDriver(
     // the hub is stopping it from another session or the supervisor: that stop's word ends the run
     if (pid !== null && stopsUnderway.has(`${i.runId}:${pid}`)) return;
     // an earlier hub stopped it, and went down before the run ended
-    if (mode.kind === "attach" && mode.hubStop !== undefined && ownStop(mode.hubStop))
+    if (mode.kind === "attach" && mode.hubStop !== undefined && ownSavedStop(mode.hubStop))
       return stoppedByHub(mode.hubStop, found);
     // the seat's shell stays: what Claude printed last says why it quit
     let tail: string[] = [];

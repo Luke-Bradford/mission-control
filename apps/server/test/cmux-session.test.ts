@@ -2590,6 +2590,54 @@ describe("with no cmux record of the session", () => {
     }
   });
 
+  it("a stop another session proves by its cmux record ends this driver even when its saved start time differs (#2441)", async () => {
+    const { h, c, seat } = await seatRun();
+    await h.session.detach();
+    // The current driver has a known start time that differs from the stop caller's stale one.
+    // cmux's session record still proves the stop targets this process.
+    const current = attachCmuxSession({
+      cmux: fake(),
+      name: "writer-1 · repo#1",
+      cwd: root,
+      command: "claude",
+      args: [],
+      env: {},
+      dir: join(root, "current"),
+      transcriptPath: join(root, "current.jsonl"),
+      cliSessionId: h.sessionId,
+      runId: "run-a",
+      messageDir: join(root, "m"),
+      claudeConfigDir: join(root, "config"),
+      workspace: seat,
+      seatWorkspace: seat,
+      pid: c.pid as number,
+      pidStart: 1,
+      source: null,
+      pollMs: 20,
+    });
+    const events: SessionEvent[] = [];
+    current.on((e) => events.push(e));
+    await current.ready;
+    try {
+      expect(
+        await stopSeatClaude(fake(), seat, c.pid as number, {
+          graceMs: 100,
+          runId: "run-a",
+          sessionId: h.sessionId,
+          // cmux's matching session proves this is ours; another driver saved a stale time.
+          pidStart: 0,
+          reason: "its session closed",
+        }),
+      ).toBe(true);
+      await wait(() => events.some((e) => e.kind === "exit"));
+      expect(events.find((e) => e.kind === "exit")).toMatchObject({
+        reason: CMUX_STOPPED_BY_HUB,
+      });
+    } finally {
+      await current.detach();
+    }
+  });
+
   it("a Claude another run's stop named is still a crash for this run (#2441)", async () => {
     const { h, c, seat } = await seatRun();
     // the hub stopped this pid for another run: its session did not match, so nothing was stopped
