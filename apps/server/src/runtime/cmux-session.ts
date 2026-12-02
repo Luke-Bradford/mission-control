@@ -95,6 +95,42 @@ const TRUST_KEY_GAP_MS = 500;
 const CLAUDE_PROMPT = /\? for shortcuts|^\s*[│|]?\s*❯(?!\s*(?:\d+\.\s+)?(?:Yes|No)\b)/m;
 /** What Claude shows while a turn runs (its spinner line), tools included. */
 const CLAUDE_BUSY = /esc to interrupt/i;
+/**
+ * Whether the screen's last lines are a live Claude's: its shortcuts hint, its spinner line, or its
+ * `❯` box between rules. A shell's own `❯` prompt is no Claude, and a finished Claude's frame left
+ * above the shell's prompt is not in the last lines.
+ */
+export function claudeShownOnScreen(screen: string): boolean {
+  const tail = screen
+    .split("\n")
+    .map((l) => l.trimEnd())
+    .filter((l) => l.trim() !== "")
+    .slice(-4)
+    .join("\n");
+  return (
+    /\? for shortcuts/.test(tail) ||
+    CLAUDE_BUSY.test(tail) ||
+    (/─{8,}/.test(tail) && /^\s*[│|]?\s*❯/m.test(tail))
+  );
+}
+
+/**
+ * The Claude a run's launcher started, from the pid file in the run's folder: its pid, and its
+ * start time when ps gives one no later than the file's write (the launcher writes its pid, then
+ * execs Claude, so a reused pid started after it). Null with no file, or a start the file does not prove.
+ */
+export function launchedClaudeIn(dir: string): { pid: number; startedAt: number } | null {
+  try {
+    const file = join(dir, CMUX_PID_FILE);
+    const pid = Number.parseInt(readFileSync(file, "utf8"), 10);
+    if (!Number.isInteger(pid) || pid <= 0) return null;
+    const startedAt = processInfo(pid)?.startedAt;
+    if (startedAt === undefined || startedAt > statSync(file).mtimeMs) return null;
+    return { pid, startedAt };
+  } catch {
+    return null;
+  }
+}
 /** With no cmux record, a turn the transcript says is open counts as running this long after its last line. */
 const PENDING_QUIET_MS = 10_000;
 /**
@@ -243,7 +279,6 @@ export async function stopSeatClaude(
         ? `by signal only: another Claude (pid ${others.join(", ")}) is in the workspace`
         : "by signal only: cmux does not list it in the workspace";
   }
-  log(`stopping ${whose} (${opts.reason ?? "no reason given"}), ${how}`);
   let stop: HubStop | null = null;
   if (opts.runId !== undefined) {
     const pidStart = opts.pidStart ?? processInfo(pid)?.startedAt;
@@ -257,6 +292,8 @@ export async function stopSeatClaude(
     stopsUnderway.add(`${stop.runId}:${pid}`);
     tellHubStop(stop, "stopping");
   }
+  // logged after the stop is kept: a restart after this line always finds the record (#2449)
+  log(`stopping ${whose} (${opts.reason ?? "no reason given"}), ${how}`);
   let stopped = false;
   try {
     if (typed) {
@@ -1643,21 +1680,41 @@ function createCmuxDriver(
   /**
    * A Claude still drawing its first screen can drop the Enter after a paste (#2425): while the
    * prompt still shows the hub's own message, whole, Enter is pressed again, a few times at most.
-   * An open dialog ends the watch with no Enter: the line was taken, and the dialog path answers
-   * it. A screen that cannot be read, or a collapsed paste, is looked at again but gets no Enter. Not
-   * seen gone by the last look, it is logged and FLIGHT is told, so a stuck seat is never silent.
+   * An open dialog gets no Enter. It is looked at once more a gap later: gone with the line still on
+   * the prompt (Claude's start-up shows one briefly), the retries go on; still open, the line
+   * was taken and the dialog path answers it; the line still on the prompt, FLIGHT is told. A
+   * screen that cannot be read, or a collapsed paste, is looked at again but gets no Enter. Not seen gone by the last look, it is logged and FLIGHT is
+   * told. Every other early end is logged too, so a stuck seat is never silent.
    */
   async function submitted(text: string): Promise<void> {
     const gap = i.submitCheckMs ?? SUBMIT_CHECK_MS;
+    const who = `${i.name}: run ${i.runId ?? "unknown"}`;
     let last: "ours" | "unknown" = "unknown";
     for (let tries = 0; tries <= SUBMIT_RETRIES; tries++) {
       await sleep(gap);
-      if (!alive || closing) return;
+      if (!alive || closing) {
+        log(`${who}: the watch on the hub's message ended: the session is closing or ended`);
+        return;
+      }
       let seen: ReturnType<typeof promptState>;
       try {
-        const screen = await i.cmux.readScreen(workspace);
-        // a dialog open means Claude took the line and is asking: an Enter would answer it
-        if (dialogOpen(screen)) return;
+        let screen = await i.cmux.readScreen(workspace);
+        // a dialog open means Claude may have taken the line and be asking: an Enter would answer it
+        if (dialogOpen(screen)) {
+          log(`${who}: a dialog is open; looking again before any Enter`);
+          await sleep(gap);
+          if (!alive || closing) {
+            log(`${who}: the watch on the hub's message ended: the session is closing or ended`);
+            return;
+          }
+          screen = await i.cmux.readScreen(workspace);
+          if (dialogOpen(screen)) {
+            log(`${who}: the watch on the hub's message ended: a dialog is still open`);
+            // the line gone from the prompt means Claude took it and is asking: only a line still there is unsent
+            if (promptState(screen, text) === "ours") i.unsent?.(text);
+            return;
+          }
+        }
         seen = promptState(screen, text);
       } catch (e) {
         log(
@@ -1665,7 +1722,10 @@ function createCmuxDriver(
         );
         seen = "unknown";
       }
-      if (seen === "other") return;
+      if (seen === "other") {
+        log(`${who}: the watch on the hub's message ended: the prompt no longer shows it`);
+        return;
+      }
       last = seen;
       if (seen === "unknown" || tries === SUBMIT_RETRIES) continue;
       log(`${i.name}: the message is still on the prompt line; pressing Enter again`);

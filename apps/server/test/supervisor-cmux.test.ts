@@ -467,17 +467,24 @@ describe("a Claude run in cmux", () => {
     const claude = spawn("sleep", ["60"], { stdio: "ignore" });
     try {
       // a Claude at its prompt in the seat's shell, but no cmux record of the run's session and no transcript
-      fakeCmux({ autoClaude: false, screen: "❯ \n  ? for shortcuts" });
+      fakeCmux({ autoClaude: false });
       const made = make({ cmuxState: stateFile(), extraSeat: flight, cmuxAnswerWaitMs: 1000 });
       made.sup.start();
       const starting = made.sup.startRun("guido-1", 42);
       // the launcher's pid file, as the launcher writes it: the start waits on it
       await untilStarted(() => expect(launches()).toHaveLength(1));
+      patch((s) => {
+        s.screen = "❯ \n  ? for shortcuts";
+      });
       const run = store.seatSession("guido-1")?.runId as string;
       writeFileSync(join(crewKeeperDir(dbPath, run), CMUX_PID_FILE), `${claude.pid}\n`);
       const { runId } = await starting;
       expect(runId).toBe(run);
       await untilStarted(() => expect(gone(claude.pid as number)).toBe(true));
+      // the stopped Claude's frame is gone from the screen: the shell has its prompt back
+      patch((s) => {
+        s.screen = "$ ";
+      });
       await untilStarted(() => expect(launches().length).toBeGreaterThanOrEqual(2));
       expect(made.log).toHaveBeenCalledWith(
         expect.stringContaining(`stopping ${runId}'s Claude (pid ${claude.pid})`),
@@ -794,11 +801,14 @@ describe("a Claude run in cmux", () => {
   it("a turn ended under a stale running record is not busy, interrupted or across a hub restart", async () => {
     const rule = "─".repeat(60);
     const idle = [" ✻ Welcome to Claude Code!", rule, "❯ ", rule, "  ? for shortcuts"].join("\n");
-    fakeCmux({ screen: `✻ Thinking… (3s · esc to interrupt)\n${idle}` });
+    fakeCmux();
     const first = make({ cmuxState: stateFile(), cmuxStaleRunningMs: 300 });
     first.sup.start();
     await first.sup.startRun("guido-1", 42);
     await untilStarted(() => expect(briefs()).toHaveLength(1));
+    patch((s) => {
+      s.screen = `✻ Thinking… (3s · esc to interrupt)\n${idle}`;
+    });
     lifecycle("running");
     await untilStarted(() => expect(seatState("guido-1")).toBe("running"));
     expect(first.sup.busy()).toEqual([{ seatId: "guido-1", state: "running" }]);
@@ -868,6 +878,113 @@ describe("a Claude run in cmux", () => {
       orphan.kill("SIGKILL");
     }
   });
+
+  // #2456: a Claude cmux does not list, left by a run the hub ended, held the seat's workspace for hours
+  const CLAUDE_SCREEN = ["─".repeat(60), "❯ ", "─".repeat(60), "  ? for shortcuts"].join("\n");
+
+  it("stops a Claude cmux does not list and no open run owns, then starts in cmux", async () => {
+    const orphan = spawn("sleep", ["60"], { stdio: "ignore" });
+    try {
+      const { sup, runId } = await started();
+      // the launcher's pid file names the Claude; the run ends (its folder goes) while it still runs
+      writeFileSync(join(crewKeeperDir(dbPath, runId), CMUX_PID_FILE), String(orphan.pid));
+      await sup.endRun("guido-1");
+      patch((s) => {
+        s.sessions = [];
+        s.screen = CLAUDE_SCREEN;
+      });
+      const starting = sup.startRun("guido-1", 42);
+      await untilStarted(() => expect(gone(orphan.pid as number)).toBe(true));
+      // the shell redraws its prompt over the stopped Claude's frame
+      patch((s) => {
+        s.screen = "$ ";
+      });
+      const next = await starting;
+      await untilStarted(() => expect(launches()).toHaveLength(2));
+      expect(store.getSetting(cmuxKeeperKey(next.runId))).toBeNull();
+    } finally {
+      orphan.kill("SIGKILL");
+    }
+  }, 30_000);
+
+  /** A seat start that finds a Claude it cannot clear starts on the keeper, with nothing typed. */
+  async function guardedStart(prepare?: () => void) {
+    const { sup, runId } = await started();
+    await sup.endRun("guido-1");
+    expect(store.run(runId)?.endedAt).not.toBeNull();
+    patch((s) => {
+      s.sessions = [];
+      s.screen = CLAUDE_SCREEN;
+    });
+    prepare?.();
+    const next = await sup.startRun("guido-1", 42);
+    await untilStarted(() => expect(userLines().join("\n")).toContain("Fix the stop race"));
+    expect(launches()).toHaveLength(1);
+    expect(store.getSetting(cmuxKeeperKey(next.runId))).toBe("1");
+  }
+
+  it("starts on the keeper and types no launch while the screen shows a Claude no run names", async () => {
+    await guardedStart();
+  }, 30_000);
+
+  it("a saved pid that is another process now does not clear the guard: the keeper starts, nothing is killed or typed", async () => {
+    const other = spawn("sleep", ["60"], { stdio: "ignore" });
+    try {
+      await guardedStart(() =>
+        store.setSetting(
+          "cmux.seatClaude:guido-1",
+          JSON.stringify({ runId: "old", pid: other.pid, pidStart: 1000 }),
+        ),
+      );
+      expect(gone(other.pid as number)).toBe(false);
+    } finally {
+      other.kill("SIGKILL");
+    }
+  }, 30_000);
+
+  it("a screen the hub cannot read does not clear the guard: the keeper starts and nothing is typed", async () => {
+    await guardedStart(() =>
+      patch((s) => {
+        s.readScreenFails = true;
+      }),
+    );
+  }, 30_000);
+
+  it("a screen that cannot be read after a stop does not clear the guard", async () => {
+    const orphan = spawn("sleep", ["60"], { stdio: "ignore" });
+    try {
+      const { sup, runId } = await started();
+      writeFileSync(join(crewKeeperDir(dbPath, runId), CMUX_PID_FILE), String(orphan.pid));
+      await sup.endRun("guido-1");
+      patch((s) => {
+        s.sessions = [];
+        s.screen = CLAUDE_SCREEN;
+      });
+      const next = sup.startRun("guido-1", 42);
+      await untilStarted(() => expect(gone(orphan.pid as number)).toBe(true));
+      patch((s) => {
+        s.readScreenFails = true;
+      });
+      const { runId: nextId } = await next;
+      expect(launches()).toHaveLength(1);
+      expect(store.getSetting(cmuxKeeperKey(nextId))).toBe("1");
+    } finally {
+      orphan.kill("SIGKILL");
+    }
+  }, 30_000);
+
+  it("FLIGHT hears once when a second start in a row runs under the keeper because cmux is down", async () => {
+    fakeCmux({ down: true });
+    const made = make({ cmuxState: stateFile(), extraSeat: flight });
+    made.sup.start();
+    await made.sup.startRun("guido-1", 42);
+    await made.sup.endRun("guido-1");
+    const heard = () =>
+      store.comms(0).filter((c) => c.to === flight.id && c.text.includes("in a row"));
+    expect(heard()).toHaveLength(0);
+    await made.sup.startRun("guido-1", 42);
+    expect(heard()).toHaveLength(1);
+  }, 30_000);
 
   /** A run whose Claude is killed after the given report and push times: how it ends. */
   async function exitAfter(reportedAgoMs: number, pushedAgoMs: number) {
@@ -982,6 +1099,56 @@ describe("a Claude run in cmux", () => {
     await until(() => expect(seatState("guido-1")).toBe("idle"));
     // the run was not resumed: one launch, the first
     expect(launches()).toHaveLength(1);
+    expect(second.log).not.toHaveBeenCalledWith(
+      expect.stringContaining("the Claude process in cmux ended"),
+    );
+  });
+
+  // #2449: the Claude was still running when the restarted hub attached, and went later
+  it("a hub restarted while the Claude it was stopping still runs ends the run as that stop when it goes", async () => {
+    const claude = stubbornClaude();
+    fakeCmux({ claudePid: claude.pid });
+    const first = make({ cmuxState: stateFile() });
+    first.sup.start();
+    const { runId } = await first.sup.startRun("guido-1", 42);
+    await untilStarted(() => expect(briefs()).toHaveLength(1));
+    lifecycle("running");
+    await until(() => expect(seatState("guido-1")).toBe("running"));
+    const saved = JSON.parse(store.getSetting(cmuxWorkspaceKey(runId)) as string);
+    // a real stop: the Claude ignores SIGTERM, so it stays alive for STOP_WAIT_MS after the log line
+    let keptAtLog: string | null | undefined;
+    const stopping = stopSeatClaude(
+      { agents: async () => [] } as unknown as Cmux,
+      saved.workspace,
+      claude.pid as number,
+      {
+        runId,
+        pidStart: processInfo(claude.pid as number)?.startedAt as number,
+        reason: "its session closed",
+        graceMs: 100,
+        log: (m) => {
+          if (m.startsWith("stopping ")) keptAtLog = store.getSetting(cmuxHubStopKey(runId));
+        },
+      },
+    );
+    await until(() => expect(keptAtLog).not.toBeUndefined());
+    // the record exists the moment the line is logged, so a restart right after it finds it
+    expect(keptAtLog).not.toBeNull();
+    const at = JSON.parse(keptAtLog as string).at as number;
+    expect(processInfo(claude.pid as number)).toBeDefined();
+    await first.sup.stopAll();
+    reopenStore();
+
+    const second = make({ cmuxState: stateFile() });
+    second.sup.start();
+    await until(() => expect(second.sup.sessionAlive?.("guido-1")).toBe(true));
+    expect(store.run(runId)?.endedAt).toBeNull();
+    // the stop's own SIGKILL takes the Claude out after the restarted hub attached
+    expect(await stopping).toBe(true);
+
+    await until(() => expect(store.run(runId)?.endedAt).not.toBeNull());
+    expect(store.run(runId)?.endedAt).toBe(at);
+    expect(store.run(runId)?.status).toBe("ok");
     expect(second.log).not.toHaveBeenCalledWith(
       expect.stringContaining("the Claude process in cmux ended"),
     );

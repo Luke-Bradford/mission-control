@@ -82,6 +82,7 @@ import {
   REVIEW_CHECK_MISSING_PARK,
   RULING_PARK,
   type Run,
+  SILENT_PARK,
   seatCallSign,
   seatDef,
   type TestLockState,
@@ -107,6 +108,7 @@ import {
   seatUnavailable,
 } from "../config.ts";
 import { accountAtStop } from "../engine/queue.ts";
+import { silentHeldRuns } from "../engine/silent-hold.ts";
 import {
   attentionItems,
   crew,
@@ -1431,7 +1433,19 @@ export function flightState(i: {
       ticket: r.ticket ?? null,
       phase: r.loop?.phase ?? "working",
       parked: parkOf(store, r),
-    }));
+    }))
+    // a run set aside for not reporting has ended: its PR is still open and has no run
+    .concat(
+      silentHeldRuns(store)
+        .filter(({ run: r }) => r.repoId === session.repoId && mine.some((s) => s.id === r.agentId))
+        .map(({ run: r }) => ({
+          runId: r.id,
+          seat: r.agentId,
+          ticket: r.ticket ?? null,
+          phase: r.loop?.phase ?? "parked",
+          parked: parkOf(store, r),
+        })),
+    );
 
   const capacityConfig = config.crew?.machineCapacity ?? MACHINE_CAPACITY_DEFAULTS;
   const capacity = storedMachineCapacity(store, now, capacityConfig);
@@ -1886,6 +1900,18 @@ const parkOf = (store: Store, run: Run): FlightPark | null => {
     const report = store.latestEvidence(run.id)?.note;
     if (report !== undefined) park.report = cut(report, FLIGHT_REPORT_MAX);
   }
+  if (kind === SILENT_PARK && run.loop.prNumber != null) {
+    const reviewed = store.latestReportedReview(run.repoId, run.loop.prNumber);
+    park.pr = {
+      number: run.loop.prNumber,
+      review:
+        reviewed === null
+          ? "not reviewed"
+          : reviewed.blocking > 0
+            ? `failed review, ${reviewed.blocking} blocking finding${reviewed.blocking === 1 ? "" : "s"}`
+            : "review clean",
+    };
+  }
   return park;
 };
 
@@ -1979,9 +2005,12 @@ const stoppedSeats = (s: FlightState): string[] =>
     .map((x) => x.id)
     .sort();
 
-/** A park FLIGHT acts on: a CI ruling, a failed review, or a review-bot check that never came. */
+/** A park FLIGHT acts on: a CI ruling, a failed review, a review-bot check that never came, or a run that stopped without reporting. */
 const flightParkKind = (kind: string): boolean =>
-  kind === RULING_PARK || kind === "review-failed" || kind === REVIEW_CHECK_MISSING_PARK;
+  kind === RULING_PARK ||
+  kind === "review-failed" ||
+  kind === REVIEW_CHECK_MISSING_PARK ||
+  kind === SILENT_PARK;
 
 /** Something still waits on FLIGHT: a question, an item to brief, a stopped build seat, or a park it may settle. */
 export function pending(s: FlightState & TeamsDigestState): boolean {

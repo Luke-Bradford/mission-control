@@ -74,6 +74,8 @@ export interface CrewApps {
   start(seatId: string): Promise<void>;
   restart(seatId: string): Promise<void>;
   stop(seatId: string): Promise<void>;
+  /** Stops panes only if they still belong to this worktree. */
+  stopWorktree(worktree: string): Promise<void>;
   status(seatId: string): Promise<string>;
   tick(): Promise<void>;
   view(): {
@@ -241,6 +243,28 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
     save();
     deps.log?.(`Stopped ${seatId}'s ${app.repo.id} app panes.`);
   };
+  /** Worktree removal must not claim success while a pane can still write into it. */
+  const closeForWorktreeRemoval = async (seatId: string) => {
+    const app = running.get(seatId);
+    if (!app) return;
+    const outcomes = await Promise.allSettled(
+      app.apps.map((entry) => deps.cmux.closePane(app.workspace, entry.pane)),
+    );
+    const failed = outcomes.flatMap((outcome, index) =>
+      outcome.status === "rejected" ? [app.apps[index]] : [],
+    );
+    if (failed.length > 0) {
+      app.apps = failed;
+      save();
+      const error = outcomes.find((outcome) => outcome.status === "rejected");
+      throw error?.status === "rejected" ? error.reason : new Error("Could not close app panes.");
+    }
+    await clearStatuses(app.workspace);
+    running.delete(seatId);
+    reservedPorts.delete(seatId);
+    save();
+    deps.log?.(`Stopped ${seatId}'s ${app.repo.id} app panes.`);
+  };
   const start = async (seatId: string, restartedAt?: number) => {
     const seat = seatOf(seatId);
     if (!seat) throw new CrewAppError("No live cmux workspace for this seat.");
@@ -303,6 +327,15 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
       await start(seatId);
     },
     stop,
+    async stopWorktree(worktree) {
+      const outcomes = await Promise.allSettled(
+        [...running]
+          .filter(([, app]) => app.worktree === worktree)
+          .map(([seatId]) => closeForWorktreeRemoval(seatId)),
+      );
+      const error = outcomes.find((outcome) => outcome.status === "rejected");
+      if (error?.status === "rejected") throw error.reason;
+    },
     async status(seatId) {
       const app = running.get(seatId);
       if (!app) return "No app panes are running for this seat.";

@@ -880,13 +880,34 @@ describe("commit", () => {
       expect(addedDependencies(store, RUN)).toEqual([HYP]);
     });
 
+    it("commits an allowed existing dependency upgrade and its lockfile", async () => {
+      write("package.json", manifest({ hyparquet: "1.32.0" }));
+      write(
+        "pnpm-lock.yaml",
+        LOCK_AFTER.replaceAll("1.33.2", "1.32.0").replace("sha512-x", "sha512-old"),
+      );
+      git(wt, "add", "package.json", "pnpm-lock.yaml");
+      git(wt, "commit", "-qm", "old hyparquet");
+      allowRunDependencies(store, RUN, ["package.json", "pnpm-lock.yaml"], [HYP]);
+      write("package.json", manifest({ hyparquet: "1.33.2" }));
+      write("pnpm-lock.yaml", LOCK_AFTER);
+
+      const r = await commit("fix: upgrade hyparquet");
+
+      expect(r.isError).toBeUndefined();
+      expect(git(wt, "show", "--name-only", "--format=", "HEAD").trim().split("\n").sort()).toEqual(
+        ["package.json", "pnpm-lock.yaml"],
+      );
+      expect(addedDependencies(store, RUN)).toEqual([]);
+    });
+
     it("refuses a manifest that adds a package FLIGHT did not name", async () => {
       const base = head();
       allowRunDependencies(store, RUN, ["package.json"], [HYP]);
       write("package.json", manifest({ hyparquet: "1.33.2", "left-pad": "1.3.0" }));
       const r = await commit("feat: add deps");
       expect(r).toEqual({
-        text: `Not committed: package.json adds left-pad, which FLIGHT did not allow. Only the packages FLIGHT allowed may be added; ask FLIGHT to allow more with mc ask_flight.\n${REVERT}`,
+        text: `Not committed: package.json adds left-pad, which FLIGHT did not allow. Only the packages FLIGHT allowed may be added or upgraded; ask FLIGHT to allow more with mc ask_flight.\n${REVERT}`,
         isError: true,
       });
       expect(head()).toBe(base);
@@ -921,7 +942,7 @@ describe("commit", () => {
       write("pnpm-lock.yaml", `${LOCK_AFTER}\n${evil}`);
       const r = await commit("feat: add hyparquet");
       expect(r).toEqual({
-        text: `Not committed: pnpm-lock.yaml changes packages zod@4.1.0. Only the packages FLIGHT allowed may be added; ask FLIGHT to allow more with mc ask_flight.\n${REVERT}`,
+        text: `Not committed: pnpm-lock.yaml changes packages zod@4.1.0. Only the packages FLIGHT allowed may be added or upgraded; ask FLIGHT to allow more with mc ask_flight.\n${REVERT}`,
         isError: true,
       });
       expect(head()).toBe(base);

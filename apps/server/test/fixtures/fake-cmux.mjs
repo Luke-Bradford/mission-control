@@ -303,6 +303,7 @@ switch (cmd) {
     ok();
     break;
   case "read-screen": {
+    if (state.readScreenFails) fail("read-screen refused");
     const screen = state.screens?.[flag("--workspace") ?? flag("--surface")] ?? state.screen ?? "";
     const lines = flag("--lines");
     ok(lines === undefined ? screen : screen.split("\n").slice(-Number(lines)).join("\n"));

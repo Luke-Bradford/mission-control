@@ -1035,6 +1035,40 @@ describe("attentionItems: PRs waiting on you", () => {
     expect(prItems().map((i) => i.text)).toEqual(["PR #7 · shop-app-ta: decide on the draft"]);
   });
 
+  it("a run set aside for not reporting leaves its PR needing a run at once", () => {
+    seed([pr({ updatedAt: NOW - MIN })]);
+    store.upsertRun(run({ ticket: "shop-app#42", status: "ok", endedAt: NOW - MIN }));
+    store.setRunLoop(
+      "r1",
+      {
+        ...NEW_LOOP,
+        prNumber: 7,
+        phase: "parked",
+        hold: {
+          kind: "silent",
+          reason: "stopped after 3 carry-on resumes without reporting",
+          ended: true,
+          worktree: null,
+          wake: false,
+        },
+      },
+      NOW - MIN,
+    );
+    expect(prItems().map((i) => i.text)).toEqual(["PR #7 · shop-app-ta: decide on the draft"]);
+    // another park keeps the ticket the crew's
+    store.setRunLoop(
+      "r1",
+      {
+        ...NEW_LOOP,
+        prNumber: 7,
+        phase: "parked",
+        hold: { kind: "budget", reason: "x", ended: false, worktree: null, wake: false },
+      },
+      NOW - MIN,
+    );
+    expect(prItems()).toEqual([]);
+  });
+
   it("a PR's item clears once its ticket is closed on the board", () => {
     seed([pr()]);
     expect(prItems()).toHaveLength(1);

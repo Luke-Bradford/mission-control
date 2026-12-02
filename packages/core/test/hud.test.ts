@@ -477,6 +477,16 @@ describe("prYouAction", () => {
     expect(prYouAction(pr({ state: "closed" }), false, NOW)).toBeNull();
     expect(prYouAction(pr({ state: "merged" }), false, NOW)).toBeNull();
   });
+  it("needs a run at once when its run was set aside for not reporting", () => {
+    const fresh = pr({ updatedAt: NOW - 1 });
+    expect(prYouAction(fresh, false, NOW)).toBeNull();
+    expect(prYouAction(fresh, false, NOW, true)).toBe("review");
+    expect(prYouAction(pr({ isDraft: true, updatedAt: NOW - 1 }), false, NOW, true)).toBe(
+      "decide on the draft",
+    );
+    expect(prYouAction(fresh, true, NOW, true)).toBeNull();
+    expect(prYouAction(pr({ state: "closed", updatedAt: NOW - 1 }), false, NOW, true)).toBeNull();
+  });
 });
 
 describe("clockHm", () => {

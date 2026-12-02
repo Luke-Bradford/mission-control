@@ -479,14 +479,17 @@ export const PR_WAIT_MS = 60 * 60_000;
 
 /**
  * What you have to do to a PR, or null when it is not waiting on you: it is open, no agent is
- * running on its ticket, and it has not changed for `PR_WAIT_MS`.
+ * running on its ticket, and it has not changed for `PR_WAIT_MS`. A PR whose run the hub set aside
+ * for not reporting (`setAside`) needs a run at once: nobody is on it and nothing will be.
  */
 export function prYouAction(
   pr: PullRequestView,
   agentRunning: boolean,
   now: number,
+  setAside = false,
 ): string | null {
-  if (pr.state !== "open" || agentRunning || now - pr.updatedAt < PR_WAIT_MS) return null;
+  if (pr.state !== "open" || agentRunning || (!setAside && now - pr.updatedAt < PR_WAIT_MS))
+    return null;
   if (pr.isDraft) return "decide on the draft";
   return pr.review === "approved" ? "merge" : "review";
 }

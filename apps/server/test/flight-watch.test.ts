@@ -1654,6 +1654,60 @@ describe("FLIGHT's brief in the digest", () => {
     expect(sentWake().questions).toHaveLength(3);
   });
 
+  it("wakes FLIGHT with the PR, its failed review and the reason for a silent hold, until a newer run starts", async () => {
+    liveCrew();
+    store.upsertPullRequests("mc", [stored(7, { isDraft: false, updatedAt: nowMs })], nowMs);
+    store.upsertRun(
+      run("r-silent", "guido-1", {
+        ticket: "mc#7",
+        endedAt: nowMs,
+        status: "failed",
+        loop: {
+          ...NEW_LOOP,
+          prNumber: 7,
+          phase: "parked",
+          hold: {
+            kind: "silent",
+            reason: "stopped after 3 carry-on resumes without reporting",
+            ended: true,
+            worktree: null,
+            wake: false,
+          },
+        },
+      }),
+    );
+    const id = store.requestReview({
+      authorRunId: "r-silent",
+      repoId: "mc",
+      seatId: "guido-1",
+      prNumber: 7,
+      sha: "sha7",
+      epoch: 0,
+      attempt: 1,
+      round: 1,
+      at: nowMs,
+    });
+    if (id === null) throw new Error("review not queued");
+    store.setReviewState(id, ["queued"], "running", { runId: "r-retro", at: nowMs });
+    store.recordFindings(id, "r-retro", {
+      verdict: { spec: "pass", quality: "fail" },
+      summary: "s",
+      findings: [
+        { severity: "Critical", file: "a.ts", line: 1, summary: "x", scenario: "y", fix: "z" },
+      ],
+      at: nowMs,
+    });
+    await watch.check();
+    const aside = sentWake().aside;
+    expect(JSON.stringify(aside)).toContain("mc#7");
+    expect(JSON.stringify(aside)).toContain("stopped after 3 carry-on resumes without reporting");
+    expect(JSON.stringify(aside)).toContain("1 blocking finding");
+    expect(JSON.stringify(aside)).toContain('"number":7');
+    // a newer run on the ticket owns the PR again: the hold no longer lists
+    store.upsertRun(run("r-new", "guido-1", { ticket: "mc#7", startedAt: nowMs + 1 }));
+    expect(flightState({ config, store, busy: [], now: nowMs + 2 }).aside).toEqual([]);
+  });
+
   it("emits attention at the triage deadline between watch ticks", async () => {
     liveCrew();
     nowMs = T0 + MIN;
