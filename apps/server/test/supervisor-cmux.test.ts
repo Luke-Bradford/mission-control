@@ -987,6 +987,56 @@ describe("a Claude run in cmux", () => {
     );
   });
 
+  // #2449: the Claude was still running when the restarted hub attached, and went later
+  it("a hub restarted while the Claude it was stopping still runs ends the run as that stop when it goes", async () => {
+    const claude = stubbornClaude();
+    fakeCmux({ claudePid: claude.pid });
+    const first = make({ cmuxState: stateFile() });
+    first.sup.start();
+    const { runId } = await first.sup.startRun("guido-1", 42);
+    await untilStarted(() => expect(briefs()).toHaveLength(1));
+    lifecycle("running");
+    await until(() => expect(seatState("guido-1")).toBe("running"));
+    const saved = JSON.parse(store.getSetting(cmuxWorkspaceKey(runId)) as string);
+    // a real stop: the Claude ignores SIGTERM, so it stays alive for STOP_WAIT_MS after the log line
+    let keptAtLog: string | null | undefined;
+    const stopping = stopSeatClaude(
+      { agents: async () => [] } as unknown as Cmux,
+      saved.workspace,
+      claude.pid as number,
+      {
+        runId,
+        pidStart: processInfo(claude.pid as number)?.startedAt as number,
+        reason: "its session closed",
+        graceMs: 100,
+        log: (m) => {
+          if (m.startsWith("stopping ")) keptAtLog = store.getSetting(cmuxHubStopKey(runId));
+        },
+      },
+    );
+    await until(() => expect(keptAtLog).not.toBeUndefined());
+    // the record exists the moment the line is logged, so a restart right after it finds it
+    expect(keptAtLog).not.toBeNull();
+    const at = JSON.parse(keptAtLog as string).at as number;
+    expect(processInfo(claude.pid as number)).toBeDefined();
+    await first.sup.stopAll();
+    reopenStore();
+
+    const second = make({ cmuxState: stateFile() });
+    second.sup.start();
+    await until(() => expect(second.sup.sessionAlive?.("guido-1")).toBe(true));
+    expect(store.run(runId)?.endedAt).toBeNull();
+    // the stop's own SIGKILL takes the Claude out after the restarted hub attached
+    expect(await stopping).toBe(true);
+
+    await until(() => expect(store.run(runId)?.endedAt).not.toBeNull());
+    expect(store.run(runId)?.endedAt).toBe(at);
+    expect(store.run(runId)?.status).toBe("ok");
+    expect(second.log).not.toHaveBeenCalledWith(
+      expect.stringContaining("the Claude process in cmux ended"),
+    );
+  });
+
   // #2371: a loop run's Claude gone just after its push left its draft PR with no run
   it("a loop run whose Claude exits just after its report and push stays open on its seat, for the engine to set aside", async () => {
     const claude = spawn("sleep", ["60"], { stdio: "ignore" });

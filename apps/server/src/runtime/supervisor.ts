@@ -4239,6 +4239,9 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       ...(pidStart === undefined ? {} : { pidStart }),
       // the durable cursor outlives the workspace setting, which a fresh resume has not yet given one
       source: savedSource(runId) ?? saved.source ?? null,
+      // the hub was stopping this Claude when it went down and it is not gone yet: when it goes, the run
+      // ends as that stop, never as a crash (#2449)
+      ...(stop !== null && stop.pid === saved.pid ? { hubStop: stop } : {}),
     });
     return {
       kind: "attached",
