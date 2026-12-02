@@ -16,6 +16,7 @@ import {
   apiReviewImage,
   errorNote,
   forgetOperatorToken,
+  isOperatorSignedOut,
   loadOperatorToken,
 } from "../src/api.ts";
 import { ACTIONS, RESOURCES } from "../src/data.ts";
@@ -304,6 +305,19 @@ describe("api", () => {
     expect(err).toBeInstanceOf(ApiError);
     expect(err).toMatchObject({ status: 401, message: OPERATOR_TOKEN_REQUIRED, body });
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("marks an open tab signed out when a restarted hub refuses its stale token", async () => {
+    const body = { error: OPERATOR_TOKEN_REQUIRED };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json(401, body))
+      .mockResolvedValueOnce(json(403, { error: "The operator bootstrap request was refused." }))
+      .mockResolvedValueOnce(json(401, body));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(apiPost(ACTIONS.ack)).rejects.toMatchObject({ status: 401, body });
+    expect(isOperatorSignedOut()).toBe(true);
   });
 
   it.each([

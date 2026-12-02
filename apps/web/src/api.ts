@@ -23,7 +23,27 @@ export function openStream(path: string): StreamSource {
 
 let operatorToken: string | undefined;
 let operatorTokenLoad: Promise<void> | undefined;
+let operatorSignedOut = false;
+const operatorSessionListeners = new Set<() => void>();
 const OPERATOR_TOKEN_STORAGE_KEY = "mission-control:operator-token";
+
+function setOperatorSignedOut(signedOut: boolean): void {
+  if (operatorSignedOut === signedOut) return;
+  operatorSignedOut = signedOut;
+  for (const listener of operatorSessionListeners) listener();
+}
+
+/** Whether this tab needs the operator to continue in the tab opened by the restarted hub. */
+export const isOperatorSignedOut = (): boolean => operatorSignedOut;
+
+/** Lets the shell show a recovery instruction as soon as authentication can no longer recover. */
+export const subscribeOperatorSession = (listener: () => void): (() => void) => {
+  operatorSessionListeners.add(listener);
+  return () => operatorSessionListeners.delete(listener);
+};
+
+/** Records a terminal operator-token refusal. Exported so every protected request shares one state. */
+export const markOperatorSignedOut = (): void => setOperatorSignedOut(true);
 
 function storedOperatorToken(): string | undefined {
   try {
@@ -57,7 +77,7 @@ function takeBootstrapCapability(): string | undefined {
 }
 
 /** Share the page-load bootstrap with early writes; an unavailable bootstrap is harmless. */
-export function loadOperatorToken(): Promise<void> {
+export function loadOperatorToken(recovering = false): Promise<void> {
   if (isDemo()) return Promise.resolve();
   if (operatorTokenLoad) return operatorTokenLoad;
   const capability = takeBootstrapCapability();
@@ -74,10 +94,12 @@ export function loadOperatorToken(): Promise<void> {
       if (typeof body?.token === "string") {
         operatorToken = body.token;
         rememberOperatorToken(body.token);
+        setOperatorSignedOut(false);
       }
     })
     .catch(() => {
       // A preview or an older hub may not provide the bootstrap route.
+      if (recovering) markOperatorSignedOut();
     })
     .finally(() => {
       operatorTokenLoad = undefined;
@@ -87,6 +109,7 @@ export function loadOperatorToken(): Promise<void> {
 
 export function forgetOperatorToken(): void {
   operatorToken = undefined;
+  setOperatorSignedOut(false);
   try {
     globalThis.localStorage.removeItem(OPERATOR_TOKEN_STORAGE_KEY);
   } catch {
@@ -159,7 +182,7 @@ export async function apiOperatorGet<T>(path: string): Promise<T> {
     )
       throw error;
     forgetOperatorToken();
-    await loadOperatorToken();
+    await loadOperatorToken(true);
     return read();
   }
 }
@@ -193,7 +216,7 @@ async function operatorPng(path: string): Promise<Blob> {
   let response = await read();
   if (response.status === 401) {
     forgetOperatorToken();
-    await loadOperatorToken();
+    await loadOperatorToken(true);
     response = await read();
   }
   if (!response.ok) throw await errorOf(response);
@@ -245,7 +268,7 @@ async function apiWrite<T>(
     )
       throw error;
     forgetOperatorToken();
-    await loadOperatorToken();
+    await loadOperatorToken(true);
     return write(); // Only one retry, including when the bootstrap failed.
   }
 }

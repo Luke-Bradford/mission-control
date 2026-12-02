@@ -8,6 +8,7 @@ import {
   type MachineSample,
 } from "@mc/core";
 import { type ReactNode, useEffect, useSyncExternalStore } from "react";
+import { isOperatorSignedOut, subscribeOperatorSession } from "../api.ts";
 import { useNeedsCount } from "../attention.ts";
 import { useSecond } from "../clock.ts";
 import { useTestLock } from "../components/LockLines.tsx";
@@ -44,9 +45,18 @@ const TABS: readonly { page: Page; label: string; to: string }[] = [
 export function Header({ page }: { page: Page | null }) {
   const unread = useOperatorUnread().length;
   const demo = useDemo();
+  const signedOut = useSyncExternalStore(subscribeOperatorSession, isOperatorSignedOut);
   return (
     <header className="top">
       {demo ? <DemoMarker /> : <span className="brand">MISSION CONTROL</span>}
+      {signedOut && (
+        <span
+          role="status"
+          aria-label="Signed out. Use the Mission Control tab that opened when the hub restarted."
+        >
+          Signed out. Use the Mission Control tab that opened when the hub restarted.
+        </span>
+      )}
       <nav className="tabs" aria-label="Pages">
         {TABS.map((t) =>
           t.page === "needs" ? (

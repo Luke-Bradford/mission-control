@@ -3,6 +3,7 @@ import { DEFAULT_AWAY, LOCK_HEADER_TITLE, type TestLockState } from "@mc/core";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { useEffect } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { forgetOperatorToken, markOperatorSignedOut } from "../src/api.ts";
 import { Header } from "../src/shell/Header.tsx";
 import { setFlightUnread } from "../src/shell/overlays.ts";
 import { useSession } from "../src/shell/session.ts";
@@ -60,6 +61,7 @@ const tab = (name: RegExp) =>
   within(screen.getByRole("navigation", { name: "Pages" })).getByRole("link", { name });
 
 afterEach(() => {
+  forgetOperatorToken();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   delete document.documentElement.dataset.theme;
@@ -104,6 +106,17 @@ describe("Header chat button", () => {
 });
 
 describe("Header", () => {
+  it("tells a tab signed out by a hub restart to use the new signed-in tab", () => {
+    routes();
+    act(() => markOperatorSignedOut());
+    render(<Header page="overview" />);
+    expect(
+      screen.getByRole("status", {
+        name: "Signed out. Use the Mission Control tab that opened when the hub restarted.",
+      }),
+    ).toBeTruthy();
+  });
+
   it("shows the brand, the pages in order and marks the current one", () => {
     routes();
     render(<Header page="board" />);

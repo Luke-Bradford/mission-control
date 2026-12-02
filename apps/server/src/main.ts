@@ -1659,10 +1659,15 @@ export async function main(): Promise<void> {
   watchdogTick();
   watchdogTimer = setInterval(watchdogTick, WATCHDOG_INTERVAL_MS);
   watchdogTimer.unref();
-  if (bootstrapCapability !== undefined)
-    process.stdout.write(
-      `Open Mission Control: http://${HOST}:${port}/?bootstrap=${encodeURIComponent(bootstrapCapability)}\n`,
-    );
+  if (bootstrapCapability !== undefined) {
+    const operatorUrl = `http://${HOST}:${port}/?bootstrap=${encodeURIComponent(bootstrapCapability)}`;
+    process.stdout.write(`Open Mission Control: ${operatorUrl}\n`);
+    // This one-time, loopback-only URL gives the operator a signed-in tab after a restart.
+    // The bootstrap route still verifies the browser request and consumes the capability once.
+    execFile("open", [operatorUrl], (error) => {
+      if (error) log(`could not open the operator sign-in tab: ${error.message}`);
+    });
+  }
   // External service tooling can identify this hub without inspecting a process command line.
   if (!preview) {
     const pidPath = join(dirname(dbPath), "server.pid");
