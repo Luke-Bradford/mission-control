@@ -2250,6 +2250,29 @@ describe("crew seats in the rows", () => {
     expect(stall).toMatchObject({ kind: "stalled", key: `stall:GUIDO-1:c1:${NOW - 11 * MIN}` });
   });
 
+  it("carries a stalled call's command, elapsed time and last transcript write into Attention", () => {
+    const c = withCrew();
+    store.upsertRun(crewRun());
+    store.setSeatSession(seat({}));
+    store.setDigest(
+      "c1",
+      digest({
+        lastEventAt: NOW - 11 * MIN,
+        liveTool: {
+          name: "Bash",
+          since: NOW - 42 * MIN,
+          detail: "until [ -s out ]; do sleep 5; done",
+          command: "until [ -s out ]; do sleep 5; done",
+        },
+      }),
+    );
+    expect(attentionItems(c, store, NOW).find((i) => i.agentId === "GUIDO-1")).toMatchObject({
+      key: `stall:GUIDO-1:c1:${NOW - 11 * MIN}`,
+      at: NOW - 11 * MIN,
+      text: "No output · in Bash for 42m: until [ -s out ]; do sleep 5; done · transcript last written 11m ago",
+    });
+  });
+
   it("firstRunToday counts a crew run", () => {
     const c = withCrew();
     store.upsertRun(crewRun({ startedAt: NOW - 2 * HOUR }));

@@ -134,6 +134,7 @@ interface DigestState {
       detail: string | null;
       command?: string | null;
       repeating?: string | null;
+      progress?: string[];
     }
   >;
   tools: RunDigest["tools"];
@@ -336,23 +337,25 @@ const REPEAT_RUN = 3;
  * A `bash_progress` line of the CLI's own transcript: the output so far of an open call. When the
  * call is a shell loop and its last lines are one line over, that line is kept as `repeating`.
  */
+function digestProgressOutput(d: DigestState, id: string, output: string): void {
+  const use = d.pending.get(id);
+  if (!use?.command || !SHELL_LOOP.test(use.command)) return;
+  const lines = output
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l !== "")
+    .map((l) => cleanText(l, LIVE_DETAIL_MAX));
+  const progress = [...(use.progress ?? []), ...lines].slice(-REPEAT_RUN);
+  const repeats = progress.length === REPEAT_RUN && progress.every((l) => l === progress[0]);
+  d.pending.set(id, { ...use, progress, repeating: repeats ? (progress[0] ?? null) : null });
+}
+
 function digestProgress(d: DigestState, ev: Json): void {
   const data = isObj(ev.data) ? ev.data : null;
   const id = str(ev.parentToolUseID) ?? str(ev.toolUseID);
-  const use = id === null ? undefined : d.pending.get(id);
-  if (data?.type !== "bash_progress" || id === null || !use?.command) return;
-  if (!SHELL_LOOP.test(use.command)) return;
+  if (data?.type !== "bash_progress" || id === null) return;
   const output = typeof data.fullOutput === "string" ? data.fullOutput : str(data.output);
-  const lines = (output ?? "")
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => l !== "");
-  const tail = lines.slice(-REPEAT_RUN);
-  const repeats = tail.length === REPEAT_RUN && tail.every((l) => l === tail[0]);
-  d.pending.set(id, {
-    ...use,
-    repeating: repeats ? cleanText(tail[0] ?? "", LIVE_DETAIL_MAX) : null,
-  });
+  if (output !== null) digestProgressOutput(d, id, output);
 }
 
 function toolStats(d: DigestState, name: string) {
@@ -748,15 +751,14 @@ function foldCodex(
         toolStats(d, tool.name).calls++;
         const startedAt = completed && tool.ms !== null ? at - tool.ms : at;
         d.toolStarts.set(key, startedAt);
+        const input = tool.input ? parseJson<unknown>(tool.input, null) : null;
+        const command = toolCommand(tool.name, input, d.cwd);
         d.pending.set(key, {
           name: tool.name,
           at: startedAt,
           live: true,
-          detail: toolDetail(
-            tool.name,
-            tool.input ? parseJson<unknown>(tool.input, null) : null,
-            d.cwd,
-          ),
+          detail: toolDetail(tool.name, input, d.cwd),
+          ...(command === null ? {} : { command }),
         });
       }
       if (completed) {
@@ -773,6 +775,10 @@ function foldCodex(
         d.pending.delete(key);
       }
     }
+  } else if (ev.method === "item/commandExecution/outputDelta") {
+    const itemId = str(p.itemId);
+    const output = str(p.progress);
+    if (itemId !== null && output !== null) digestProgressOutput(d, `${p.threadId}:${itemId}`, output);
   } else if (ev.method === "thread/started" && isObj(p.thread)) {
     facts.sessionId = str(p.thread.id) ?? facts.sessionId;
     d.cwd = cleanStr(p.thread.cwd) ?? d.cwd;

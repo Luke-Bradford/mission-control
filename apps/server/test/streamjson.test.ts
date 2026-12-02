@@ -8,6 +8,7 @@ import {
   SEAT_LAST_MESSAGE_MAX,
 } from "@mc/core";
 import { describe, expect, it, vi } from "vitest";
+import { compactTranscriptLine, deltaHeartbeats } from "../src/runtime/transcript-compact.ts";
 import { CMUX_CLEAR_MARK, foldTranscript } from "../src/run/streamjson.ts";
 
 const lines = readFileSync(resolve(import.meta.dirname, "fixtures/iteration.sample.log"), "utf8")
@@ -946,6 +947,21 @@ describe("foldTranscript live tool detail and last text", () => {
       1,
     ).digest.liveTool;
     expect(plain?.repeating ?? null).toBeNull();
+  });
+  it("folds repeated output from the persisted Codex command runtime format", () => {
+    const raw = readFileSync(resolve(import.meta.dirname, "fixtures/stream/codex-loop.jsonl"), "utf8")
+      .trim()
+      .split("\n");
+    const heartbeats = deltaHeartbeats();
+    const persisted = raw.flatMap((line) => {
+      const kept = compactTranscriptLine(line, heartbeats);
+      return kept === null ? [] : [kept];
+    });
+    expect(foldTranscript(null, persisted, 1, "codex").digest.liveTool).toMatchObject({
+      name: "Bash",
+      command: "until [ -s out ]; do sleep 5; done",
+      repeating: "zsh: no matches found: out",
+    });
   });
   it("Bash: skips blank lines, and a command with nothing on its lines has no detail", () => {
     expect(detailOf("Bash", { command: "\n  \n  pnpm -s lint  \nnext" })).toBe("pnpm -s lint");
