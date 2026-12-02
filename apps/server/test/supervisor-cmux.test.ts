@@ -893,16 +893,22 @@ describe("a Claude run in cmux", () => {
         s.sessions = [];
         s.screen = CLAUDE_SCREEN;
       });
-      const next = await sup.startRun("guido-1", 42);
-      expect(gone(orphan.pid as number)).toBe(true);
+      const starting = sup.startRun("guido-1", 42);
+      await untilStarted(() => expect(gone(orphan.pid as number)).toBe(true));
+      // the shell redraws its prompt over the stopped Claude's frame
+      patch((s) => {
+        s.screen = "$ ";
+      });
+      const next = await starting;
       await untilStarted(() => expect(launches()).toHaveLength(2));
       expect(store.getSetting(cmuxKeeperKey(next.runId))).toBeNull();
     } finally {
       orphan.kill("SIGKILL");
     }
-  });
+  }, 30_000);
 
-  it("types no launch while the screen shows a Claude no run names", async () => {
+  /** A seat start that finds a Claude it cannot clear starts on the keeper, with nothing typed. */
+  async function guardedStart(prepare?: () => void) {
     const { sup, runId } = await started();
     await sup.endRun("guido-1");
     expect(store.run(runId)?.endedAt).not.toBeNull();
@@ -910,12 +916,75 @@ describe("a Claude run in cmux", () => {
       s.sessions = [];
       s.screen = CLAUDE_SCREEN;
     });
-    await expect(sup.startRun("guido-1", 42)).rejects.toMatchObject({
-      status: 409,
-      message: SEAT_WORKSPACE_BUSY,
-    });
+    prepare?.();
+    const next = await sup.startRun("guido-1", 42);
+    await untilStarted(() => expect(userLines().join("\n")).toContain("Fix the stop race"));
     expect(launches()).toHaveLength(1);
-  });
+    expect(store.getSetting(cmuxKeeperKey(next.runId))).toBe("1");
+  }
+
+  it("starts on the keeper and types no launch while the screen shows a Claude no run names", async () => {
+    await guardedStart();
+  }, 30_000);
+
+  it("a saved pid that is another process now does not clear the guard: the keeper starts, nothing is killed or typed", async () => {
+    const other = spawn("sleep", ["60"], { stdio: "ignore" });
+    try {
+      await guardedStart(() =>
+        store.setSetting(
+          "cmux.seatClaude:guido-1",
+          JSON.stringify({ runId: "old", pid: other.pid, pidStart: 1000 }),
+        ),
+      );
+      expect(gone(other.pid as number)).toBe(false);
+    } finally {
+      other.kill("SIGKILL");
+    }
+  }, 30_000);
+
+  it("a screen the hub cannot read does not clear the guard: the keeper starts and nothing is typed", async () => {
+    await guardedStart(() =>
+      patch((s) => {
+        s.readScreenFails = true;
+      }),
+    );
+  }, 30_000);
+
+  it("a screen that cannot be read after a stop does not clear the guard", async () => {
+    const orphan = spawn("sleep", ["60"], { stdio: "ignore" });
+    try {
+      const { sup, runId } = await started();
+      writeFileSync(join(crewKeeperDir(dbPath, runId), CMUX_PID_FILE), String(orphan.pid));
+      await sup.endRun("guido-1");
+      patch((s) => {
+        s.sessions = [];
+        s.screen = CLAUDE_SCREEN;
+      });
+      const next = sup.startRun("guido-1", 42);
+      await untilStarted(() => expect(gone(orphan.pid as number)).toBe(true));
+      patch((s) => {
+        s.readScreenFails = true;
+      });
+      const { runId: nextId } = await next;
+      expect(launches()).toHaveLength(1);
+      expect(store.getSetting(cmuxKeeperKey(nextId))).toBe("1");
+    } finally {
+      orphan.kill("SIGKILL");
+    }
+  }, 30_000);
+
+  it("FLIGHT hears once when a second start in a row runs under the keeper because cmux is down", async () => {
+    fakeCmux({ down: true });
+    const made = make({ cmuxState: stateFile(), extraSeat: flight });
+    made.sup.start();
+    await made.sup.startRun("guido-1", 42);
+    await made.sup.endRun("guido-1");
+    const heard = () =>
+      store.comms(0).filter((c) => c.to === flight.id && c.text.includes("in a row"));
+    expect(heard()).toHaveLength(0);
+    await made.sup.startRun("guido-1", 42);
+    expect(heard()).toHaveLength(1);
+  }, 30_000);
 
   /** A run whose Claude is killed after the given report and push times: how it ends. */
   async function exitAfter(reportedAgoMs: number, pushedAgoMs: number) {
