@@ -467,17 +467,24 @@ describe("a Claude run in cmux", () => {
     const claude = spawn("sleep", ["60"], { stdio: "ignore" });
     try {
       // a Claude at its prompt in the seat's shell, but no cmux record of the run's session and no transcript
-      fakeCmux({ autoClaude: false, screen: "❯ \n  ? for shortcuts" });
+      fakeCmux({ autoClaude: false });
       const made = make({ cmuxState: stateFile(), extraSeat: flight, cmuxAnswerWaitMs: 1000 });
       made.sup.start();
       const starting = made.sup.startRun("guido-1", 42);
       // the launcher's pid file, as the launcher writes it: the start waits on it
       await untilStarted(() => expect(launches()).toHaveLength(1));
+      patch((s) => {
+        s.screen = "❯ \n  ? for shortcuts";
+      });
       const run = store.seatSession("guido-1")?.runId as string;
       writeFileSync(join(crewKeeperDir(dbPath, run), CMUX_PID_FILE), `${claude.pid}\n`);
       const { runId } = await starting;
       expect(runId).toBe(run);
       await untilStarted(() => expect(gone(claude.pid as number)).toBe(true));
+      // the stopped Claude's frame is gone from the screen: the shell has its prompt back
+      patch((s) => {
+        s.screen = "$ ";
+      });
       await untilStarted(() => expect(launches().length).toBeGreaterThanOrEqual(2));
       expect(made.log).toHaveBeenCalledWith(
         expect.stringContaining(`stopping ${runId}'s Claude (pid ${claude.pid})`),
@@ -794,11 +801,14 @@ describe("a Claude run in cmux", () => {
   it("a turn ended under a stale running record is not busy, interrupted or across a hub restart", async () => {
     const rule = "─".repeat(60);
     const idle = [" ✻ Welcome to Claude Code!", rule, "❯ ", rule, "  ? for shortcuts"].join("\n");
-    fakeCmux({ screen: `✻ Thinking… (3s · esc to interrupt)\n${idle}` });
+    fakeCmux();
     const first = make({ cmuxState: stateFile(), cmuxStaleRunningMs: 300 });
     first.sup.start();
     await first.sup.startRun("guido-1", 42);
     await untilStarted(() => expect(briefs()).toHaveLength(1));
+    patch((s) => {
+      s.screen = `✻ Thinking… (3s · esc to interrupt)\n${idle}`;
+    });
     lifecycle("running");
     await untilStarted(() => expect(seatState("guido-1")).toBe("running"));
     expect(first.sup.busy()).toEqual([{ seatId: "guido-1", state: "running" }]);
@@ -867,6 +877,44 @@ describe("a Claude run in cmux", () => {
     } finally {
       orphan.kill("SIGKILL");
     }
+  });
+
+  // #2456: a Claude cmux does not list, left by a run the hub ended, held the seat's workspace for hours
+  const CLAUDE_SCREEN = ["─".repeat(60), "❯ ", "─".repeat(60), "  ? for shortcuts"].join("\n");
+
+  it("stops a Claude cmux does not list and no open run owns, then starts in cmux", async () => {
+    const orphan = spawn("sleep", ["60"], { stdio: "ignore" });
+    try {
+      const { sup, runId } = await started();
+      // the launcher's pid file names the Claude; the run ends (its folder goes) while it still runs
+      writeFileSync(join(crewKeeperDir(dbPath, runId), CMUX_PID_FILE), String(orphan.pid));
+      await sup.endRun("guido-1");
+      patch((s) => {
+        s.sessions = [];
+        s.screen = CLAUDE_SCREEN;
+      });
+      const next = await sup.startRun("guido-1", 42);
+      expect(gone(orphan.pid as number)).toBe(true);
+      await untilStarted(() => expect(launches()).toHaveLength(2));
+      expect(store.getSetting(cmuxKeeperKey(next.runId))).toBeNull();
+    } finally {
+      orphan.kill("SIGKILL");
+    }
+  });
+
+  it("types no launch while the screen shows a Claude no run names", async () => {
+    const { sup, runId } = await started();
+    await sup.endRun("guido-1");
+    expect(store.run(runId)?.endedAt).not.toBeNull();
+    patch((s) => {
+      s.sessions = [];
+      s.screen = CLAUDE_SCREEN;
+    });
+    await expect(sup.startRun("guido-1", 42)).rejects.toMatchObject({
+      status: 409,
+      message: SEAT_WORKSPACE_BUSY,
+    });
+    expect(launches()).toHaveLength(1);
   });
 
   /** A run whose Claude is killed after the given report and push times: how it ends. */
