@@ -2138,8 +2138,9 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
   }
 
   /**
-   * Lets one developer run add the named packages: its commit tool then takes those manifest and
-   * lockfile changes, when they add just these packages (`manifestChange`, `lockfileProblems`).
+   * Lets one developer run add or upgrade the named packages: its commit tool then takes those
+   * manifest and lockfile changes when they affect just these packages (`manifestChange`,
+   * `lockfileProblems`).
    */
   async function allowDependency(ctx: McToolContext, args: unknown): Promise<Result> {
     const c = flightCall(deps, ctx, AllowDependencyArgs, args);
@@ -4969,7 +4970,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     },
     {
       name: MC_TOOL_NAMES.allowDependency,
-      description: `Let a developer run add new packages its ticket needs: name each package with its exact version and licence, and the package.json and pnpm-lock.yaml paths. That run's commit tool then takes those files when the change adds just these packages; its PR lists them. Install them (pnpm add) in the seat's worktree first if the seat cannot.`,
+      description: `Let a developer run add or upgrade packages its ticket needs: name each package with its exact version and licence, and the package.json and pnpm-lock.yaml paths. That run's commit tool then takes those files when the change affects just these packages; its PR lists additions. Install them (pnpm add) in the seat's worktree first if the seat cannot.`,
       inputSchema: objectSchema(
         {
           runId: RUN_ID_SCHEMA,
