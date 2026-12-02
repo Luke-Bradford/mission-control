@@ -2590,6 +2590,31 @@ describe("with no cmux record of the session", () => {
     }
   });
 
+  it("a stop another session proves by its cmux record ends this driver even when its saved start time differs (#2441)", async () => {
+    const { h, c, seat, hold, release, polls } = await seatRun();
+    hold();
+    await wait(() => polls.held > 0);
+    try {
+      expect(
+        await stopSeatClaude(fake(), seat, c.pid as number, {
+          graceMs: 100,
+          runId: "run-a",
+          sessionId: h.sessionId,
+          // cmux's matching session proves this is ours; another driver may have saved a stale time.
+          pidStart: 0,
+          reason: "its session closed",
+        }),
+      ).toBe(true);
+      await wait(() => h.events.some((e) => e.kind === "exit"));
+      expect(polls.held).toBe(1);
+      expect(h.events.find((e) => e.kind === "exit")).toMatchObject({
+        reason: CMUX_STOPPED_BY_HUB,
+      });
+    } finally {
+      release();
+    }
+  });
+
   it("a Claude another run's stop named is still a crash for this run (#2441)", async () => {
     const { h, c, seat } = await seatRun();
     // the hub stopped this pid for another run: its session did not match, so nothing was stopped
