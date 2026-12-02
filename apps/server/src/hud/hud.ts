@@ -59,6 +59,7 @@ import {
   type LoopWait,
   laneOwner,
   lastMessageOf,
+  LIVE_COMMAND_MAX,
   lockBlockedText,
   loopText,
   modeOfSeat,
@@ -84,6 +85,7 @@ import {
   runawayTriageDetail,
   SESSION_NOTE_PREFIX,
   type SeatSessionRow,
+  LIVE_COMMAND_MAX,
   STALL_TEXT,
   seatCallSign,
   seatWaiting,
@@ -1294,6 +1296,30 @@ function otherLogin(
   return logins.find((l): l is string => l !== null && l !== hubLogin) ?? null;
 }
 
+/** `30m`, or `1h 5m` from an hour: a span in the stalled item's text. */
+function spanText(ms: number): string {
+  const m = Math.max(0, Math.floor(ms / 60_000));
+  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+/**
+ * What a stalled seat is doing, so FLIGHT can tell a long test from a dead loop (#2458): the open
+ * call, its command (cut at LIVE_COMMAND_MAX), how long it has run, any repeating output, and when
+ * the transcript last grew. With no open call it is the bare STALL_TEXT.
+ */
+export function stalledText(digest: RunDigest | null | undefined, now: number, lastWriteAt: number): string {
+  const live = digest?.liveTool;
+  if (!live) return STALL_TEXT;
+  const command = live.command ?? live.detail;
+  const parts = [
+    STALL_TEXT,
+    `in ${live.name} for ${spanText(now - live.since)}${command ? `: ${Array.from(command).slice(0, LIVE_COMMAND_MAX).join("")}` : ""}`,
+  ];
+  if (live.repeating) parts.push(`repeating output: ${live.repeating}`);
+  parts.push(`transcript last written ${spanText(now - lastWriteAt)} ago`);
+  return parts.join(" · ");
+}
+
 /**
  * Needs-you items: every escalation, every stalled loop (keyed by run and last output, so a new
  * stall, on a new run or later in the same one, pulses again) and every loop in error (keyed by
@@ -1486,7 +1512,7 @@ function buildAttentionItems(
         kind: "stalled",
         agentId: row.id,
         repoId: row.repoId,
-        text: STALL_TEXT,
+        text: stalledText(row.digest, now, stalledAt),
         tool: row.digest?.liveTool?.name ?? null,
         at: stalledAt,
         url: null,
