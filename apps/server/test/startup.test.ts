@@ -35,6 +35,7 @@ const boot = vi.hoisted(() => ({
   readGate: null as (() => Promise<Buffer>) | null,
   discoveryComplete: null as (() => void) | null,
   ticket: vi.fn(async () => null),
+  reconciled: vi.fn(async () => ({})),
 }));
 
 vi.mock("../src/runtime/codex-models.ts", async (original) => {
@@ -127,6 +128,10 @@ vi.mock("../src/preview/repo.ts", async (original) => {
   };
 });
 
+vi.mock("../src/runtime/cmux-seat-workspaces.ts", async (original) => ({
+  ...(await original<typeof import("../src/runtime/cmux-seat-workspaces.ts")>()),
+  reconcileCmuxSeatWorkspaces: boot.reconciled,
+}));
 vi.mock("../src/queue/claim.ts", async (original) => ({
   ...(await original<typeof import("../src/queue/claim.ts")>()),
   readLogin: async () => "operator",
@@ -192,6 +197,7 @@ beforeEach(async () => {
   boot.readGate = null;
   boot.discoveryComplete = null;
   boot.ticket.mockClear();
+  boot.reconciled.mockClear();
   dir = mkdtempSync(join(tmpdir(), "mc-startup-"));
   const configPath = join(dir, "config.yaml");
   const worktrees = "/tmp/mc-startup-worktrees";
@@ -414,6 +420,14 @@ describe("mixed hub startup", () => {
     boot.expectSupervisorEnabled = false;
     await (await import("../src/main.ts")).main();
     expect(leftovers.map((path) => existsSync(path))).toEqual([true, true]);
+  });
+
+  it("leaves the live cmux alone in a preview hub on another port: no anchor, tab or seat workspace sync", async () => {
+    boot.models = preparing.deps;
+    boot.expectSupervisorEnabled = false;
+    await (await import("../src/main.ts")).main();
+    await boot.deps?.supervisor?.reconcileCmuxWorkspaces?.();
+    expect(boot.reconciled).not.toHaveBeenCalled();
   });
 
   it("hands the config file it loaded to the routes that only read it, so the rules read answers", async () => {

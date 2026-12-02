@@ -753,7 +753,8 @@ export async function main(): Promise<void> {
   const cmuxSessions = createCmuxSessionsCache();
   supervisor = createSupervisor({
     // every Claude seat runs as a cmux workspace the operator can see, type into and clear
-    cmuxCommand: [CMUX_COMMAND],
+    // a preview hub never touches the live cmux: no anchor, tab, seat workspace or close
+    ...(preview ? {} : { cmuxCommand: [CMUX_COMMAND] }),
     cmuxOptions: { sessions: cmuxSessions },
     hubUrl: `http://${HOST}:${port}`,
     auditPack: (seatId) =>
@@ -1685,7 +1686,7 @@ export async function main(): Promise<void> {
   }
   scheduler.start();
   supervisor.start();
-  if (process.env.MC_NO_LOOP_WRITES !== "1")
+  if (!preview && process.env.MC_NO_LOOP_WRITES !== "1")
     await supervisor
       .reconcileCmuxWorkspaces?.()
       .catch((error) => log(`cmux seat workspace reconciliation failed: ${String(error)}`));
