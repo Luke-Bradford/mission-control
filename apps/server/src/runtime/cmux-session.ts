@@ -95,6 +95,42 @@ const TRUST_KEY_GAP_MS = 500;
 const CLAUDE_PROMPT = /\? for shortcuts|^\s*[│|]?\s*❯(?!\s*(?:\d+\.\s+)?(?:Yes|No)\b)/m;
 /** What Claude shows while a turn runs (its spinner line), tools included. */
 const CLAUDE_BUSY = /esc to interrupt/i;
+/**
+ * Whether the screen's last lines are a live Claude's: its shortcuts hint, its spinner line, or its
+ * `❯` box between rules. A shell's own `❯` prompt is no Claude, and a finished Claude's frame left
+ * above the shell's prompt is not in the last lines.
+ */
+export function claudeShownOnScreen(screen: string): boolean {
+  const tail = screen
+    .split("\n")
+    .map((l) => l.trimEnd())
+    .filter((l) => l.trim() !== "")
+    .slice(-4)
+    .join("\n");
+  return (
+    /\? for shortcuts/.test(tail) ||
+    CLAUDE_BUSY.test(tail) ||
+    (/─{8,}/.test(tail) && /^\s*[│|]?\s*❯/m.test(tail))
+  );
+}
+
+/**
+ * The Claude a run's launcher started, from the pid file in the run's folder: its pid, and its
+ * start time when ps gives one no later than the file's write (the launcher writes its pid, then
+ * execs Claude, so a reused pid started after it). Null with no file, or a start the file does not prove.
+ */
+export function launchedClaudeIn(dir: string): { pid: number; startedAt: number } | null {
+  try {
+    const file = join(dir, CMUX_PID_FILE);
+    const pid = Number.parseInt(readFileSync(file, "utf8"), 10);
+    if (!Number.isInteger(pid) || pid <= 0) return null;
+    const startedAt = processInfo(pid)?.startedAt;
+    if (startedAt === undefined || startedAt > statSync(file).mtimeMs) return null;
+    return { pid, startedAt };
+  } catch {
+    return null;
+  }
+}
 /** With no cmux record, a turn the transcript says is open counts as running this long after its last line. */
 const PENDING_QUIET_MS = 10_000;
 /**

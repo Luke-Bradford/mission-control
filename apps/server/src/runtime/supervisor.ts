@@ -232,6 +232,7 @@ import {
   textBytes,
   ticketPiece,
 } from "../telemetry/prompt-cost.ts";
+import { sleep } from "../util.ts";
 import {
   AGENTS_MD_HEADING,
   auditBrief,
@@ -293,6 +294,7 @@ import {
   type CmuxDialog,
   type CmuxSaved,
   claudeConfigDir,
+  claudeShownOnScreen,
   claudeTranscript,
   cmuxDialogReason,
   cmuxHubStopKey,
@@ -300,6 +302,7 @@ import {
   cmuxSourceKey,
   cmuxWorkspaceKey,
   type HubStop,
+  launchedClaudeIn,
   startCmuxSession,
   stopSeatClaude,
   withKeeperFallback,
@@ -383,6 +386,9 @@ const SHUTTING_DOWN = "the server is shutting down";
 const RESUMED = "resumed after a restart; send a message to continue";
 const RESUME_FAILED = "could not resume the session";
 /** A start refused because a Claude in the seat's own workspace would not stop. */
+/** A seat's Claude that outlived its run's folder: its run, pid and start time. */
+const keeperStreakKey = (seatId: string) => `cmux.keeperStreak:${seatId}`;
+const seatClaudeKey = (seatId: string) => `cmux.seatClaude:${seatId}`;
 export const SEAT_WORKSPACE_BUSY = "a Claude still runs in the seat's workspace and would not stop";
 /** How long `stopAll` waits for a Stop's `close` line to reach its keeper's socket. */
 const CLOSE_SENT_WAIT_MS = 1000;
@@ -1069,7 +1075,11 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
    * Claude whose saved pid is another open run's is never stopped (#2381): an earlier run's end
    * that lands late must not end the run now in the seat, so the start waits instead.
    */
-  async function seatShellFree(workspace: string, seatId: string, runId: string): Promise<boolean> {
+  async function seatShellFree(
+    workspace: string,
+    seatId: string,
+    runId: string,
+  ): Promise<boolean | "guarded"> {
     let live: { pid: number; sessionId: string }[];
     try {
       live = ((await cmux?.agents()) ?? [])
@@ -1110,7 +1120,102 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       )
         return false;
     }
-    return true;
+    const unlisted = await unlistedClaudeStopped(workspace, seatId, runId);
+    return unlisted === "free" ? true : unlisted;
+  }
+  /**
+   * cmux may not list a Claude that still holds the seat's shell (a stale or missing record, #2456).
+   * The screen says whether one is there; its pid is the launcher's, kept in a run's folder. A Claude
+   * no open run owns is stopped (by its start time). "free" only once the screen, read again after,
+   * shows no Claude. "guarded" when it cannot be read, shows a Claude no pid proves stoppable, or
+   * the stop failed: the run starts under a keeper, and no launch is typed into the shell.
+   */
+  async function unlistedClaudeStopped(
+    workspace: string,
+    seatId: string,
+    runId: string,
+  ): Promise<"free" | "guarded"> {
+    const shown = async (): Promise<boolean | null> => {
+      try {
+        return claudeShownOnScreen((await cmux?.readScreen(workspace, 12)) ?? "");
+      } catch (e) {
+        log(`${seatId}: could not read the seat workspace ${workspace}: ${errText(e)}`);
+        return null;
+      }
+    };
+    const first = await shown();
+    if (first === null) return "guarded";
+    if (!first) return "free";
+    // a pid file in an open or not yet removed run folder, and the one kept as a run's folder went
+    const candidates: { runId: string; open: boolean; pid: number; startedAt: number }[] = [];
+    for (const r of store.runs(seatId, 20)) {
+      if (r.id === runId) continue;
+      const c = launchedClaudeIn(crewKeeperDir(deps.dbPath, r.id));
+      if (c !== null) candidates.push({ runId: r.id, open: r.endedAt === null, ...c });
+    }
+    const kept = parseJson<unknown>(store.getSetting(seatClaudeKey(seatId)), null) as {
+      runId?: unknown;
+      pid?: unknown;
+      pidStart?: unknown;
+    } | null;
+    if (
+      typeof kept?.runId === "string" &&
+      typeof kept.pid === "number" &&
+      typeof kept.pidStart === "number"
+    )
+      candidates.push({ runId: kept.runId, open: false, pid: kept.pid, startedAt: kept.pidStart });
+    for (const c of candidates) {
+      if (c.pid === process.pid || !pidAlive(c.pid)) continue;
+      if (c.open) {
+        log(
+          `${seatId}: run ${c.runId}, still open, has its Claude (pid ${c.pid}) on the screen of the seat workspace ${workspace}; ${runId} stops nothing and starts under a keeper`,
+        );
+        return "guarded";
+      }
+      log(
+        `${seatId}: a Claude (pid ${c.pid}, run ${c.runId}, ended) that cmux does not list may still run in the seat workspace ${workspace}; stopping it`,
+      );
+      const stopped = await stopInSeat(workspace, c.pid, {
+        runId: c.runId,
+        pidStart: c.startedAt,
+        reason: `${runId} starts in the seat's workspace`,
+      });
+      if (!stopped) {
+        log(`${seatId}: could not stop it; ${runId} starts under a keeper, no launch typed`);
+        return "guarded";
+      }
+    }
+    store.deleteSetting(seatClaudeKey(seatId));
+    // a stopped Claude's frame stays until the shell redraws; a stale pid stopped nothing: look again
+    for (let t = 0; t < 4; t++) {
+      await sleep(500);
+      const now = await shown();
+      if (now === null) return "guarded";
+      if (!now) return "free";
+    }
+    log(
+      `${seatId}: the seat workspace ${workspace} still shows a Claude no pid proves stopped; ${runId} starts under a keeper, no launch typed`,
+    );
+    return "guarded";
+  }
+  /**
+   * A Claude run that starts under a keeper, not in cmux, whatever the reason. The streak ends at
+   * the next confirmed live cmux start; a second start in a row tells FLIGHT (#2456).
+   */
+  function noteKeeperStart(seatId: string, run: Run, reason: string): void {
+    const streak = Number(store.getSetting(keeperStreakKey(seatId)) ?? 0) + 1;
+    store.setSetting(keeperStreakKey(seatId), String(streak));
+    const flight = streak > 1 ? flightSeat(config)?.seat : undefined;
+    if (flight === undefined) return;
+    store.addComms({
+      at: now(),
+      from: COMMS_MC,
+      senderKind: "hub",
+      to: flight.id,
+      ticket: run.ticket,
+      ref: run.ticket,
+      text: `${seatId}: ${streak} starts in a row ran under the keeper, not in cmux, where nobody can watch them. This start (run ${run.id}): ${reason}.`,
+    });
   }
   /** A Claude run lives in a cmux workspace, not under a keeper. */
   const viaCmux = (run: Pick<Run, "id" | "vendor">) =>
@@ -2540,6 +2645,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       store.setRunCliVersionIfLive(run.id, cliVersion);
     }
     let inCmux = false;
+    let keeperWhy = "";
     if (cmux !== null && run.vendor !== "codex") {
       try {
         await cmux.ensure();
@@ -2550,6 +2656,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         if (!(e instanceof CmuxError)) throw e;
         // No seat may wait on cmux, FLIGHT least of all: the run starts on the keeper instead.
         log(`${info.seat.id}: ${e.message}; starting on the keeper instead`);
+        keeperWhy = e.message;
       }
       if (stopping) throw new Error(SHUTTING_DOWN);
       if (inCmux) {
@@ -2561,13 +2668,19 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         if (!(await closeSeatWorkspaces(info.seat.id, run.id)))
           throw new SupervisorError(409, "could not close the seat's earlier cmux workspace");
         // the launch is typed into the seat's shell: never into a Claude still running there
-        if (
-          durableWorkspace !== null &&
-          !(await seatShellFree(durableWorkspace, info.seat.id, run.id))
-        )
-          throw new SupervisorError(409, SEAT_WORKSPACE_BUSY);
-        store.deleteSetting(cmuxKeeperKey(run.id));
-      } else {
+        const free =
+          durableWorkspace === null
+            ? true
+            : await seatShellFree(durableWorkspace, info.seat.id, run.id);
+        if (free === false) throw new SupervisorError(409, SEAT_WORKSPACE_BUSY);
+        if (free === "guarded") {
+          // a Claude the hub cannot clear holds the shell: the run starts under a keeper, nothing typed
+          inCmux = false;
+          keeperWhy = "a Claude cmux does not list still holds the seat's workspace";
+          log(`${info.seat.id}: ${keeperWhy}; ${run.id} starts under a keeper instead`);
+        } else store.deleteSetting(cmuxKeeperKey(run.id));
+      }
+      if (!inCmux) {
         const old = savedWorkspace(run.id);
         // two CLIs must never run one session: cmux's may still run though cmux will not answer
         if (old?.pid != null && pidAlive(old.pid))
@@ -2577,6 +2690,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
           );
         store.deleteSetting(cmuxWorkspaceKey(run.id));
         store.setSetting(cmuxKeeperKey(run.id), "1");
+        noteKeeperStart(info.seat.id, run, keeperWhy);
       }
     }
     while (accountUpdate !== null) await accountUpdate;
@@ -3074,8 +3188,12 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
           }
           // A start cmux could not make goes on under a keeper: no seat waits on cmux, FLIGHT least
           // of all. The workspace is closed and its Claude stopped before this runs.
+          void inWorkspace.ready.then(() => {
+            if (inWorkspace.alive) store.deleteSetting(keeperStreakKey(info.seat.id));
+          });
           session = withKeeperFallback(inWorkspace, (reason) => {
             log(`${info.seat.id}: ${reason}; the run goes on under a keeper`);
+            noteKeeperStart(info.seat.id, run, reason);
             store.setSetting(cmuxKeeperKey(run.id), "1");
             keepWorkspace(run.id, null);
             store.deleteKeeperCursor(run.id);
@@ -3313,6 +3431,13 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
   /** Removes a run's keeper folder and its cursor. Never throws. */
   function removeKeeper(seatId: string, runId: string): void {
     try {
+      // a Claude still alive as its run's folder goes: the seat's next start finds it by this (#2456)
+      const claude = launchedClaudeIn(crewKeeperDir(deps.dbPath, runId));
+      if (claude !== null && pidAlive(claude.pid) && claude.pid !== process.pid)
+        store.setSetting(
+          seatClaudeKey(seatId),
+          JSON.stringify({ runId, pid: claude.pid, pidStart: claude.startedAt }),
+        );
       rmSync(crewKeeperDir(deps.dbPath, runId), { recursive: true, force: true });
       store.deleteKeeperCursor(runId);
       if (store.run(runId)?.endedAt != null) removeRunFiles(runId);
