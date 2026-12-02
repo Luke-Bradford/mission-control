@@ -920,7 +920,9 @@ describe("foldTranscript live tool detail and last text", () => {
     expect(live("until [ -s f ]\ndo sleep 5\ndone")?.command).toBe(
       "until [ -s f ] do sleep 5 done",
     );
-    expect(live("x".repeat(300))?.command).toBe("x".repeat(200));
+    expect(live("x".repeat(300))?.command).toBe(`${"x".repeat(199)}…`);
+    expect(live(`${"word ".repeat(60)}`.trim())?.command?.endsWith("…")).toBe(true);
+    expect(live("x".repeat(200))?.command).toBe("x".repeat(200));
     expect(live(`cd ${CWD} && make`)?.command).toBe("make");
   });
   const progress = (output: string) =>

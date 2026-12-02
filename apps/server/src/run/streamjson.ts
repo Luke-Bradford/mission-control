@@ -323,11 +323,7 @@ function toolCommand(name: string, input: unknown, cwd: string | null): string |
   if (name !== "Bash" || !isObj(input)) return null;
   const command = cleanStr(input.command);
   if (command === null) return null;
-  return str(
-    Array.from(withoutCd(command, cwd).replace(/\s+/g, " ").trim())
-      .slice(0, LIVE_COMMAND_MAX)
-      .join(""),
-  );
+  return str(cutAtWord(withoutCd(command, cwd).replace(/\s+/g, " ").trim(), LIVE_COMMAND_MAX));
 }
 
 const SHELL_LOOP = /\b(until|while|sleep)\b/;
