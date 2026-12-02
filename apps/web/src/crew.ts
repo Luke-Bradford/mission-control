@@ -25,8 +25,8 @@ import {
   type RunStatus,
   type RunView,
   reviewCheckPill,
-  STALL_TEXT,
   STALL_MS,
+  STALL_TEXT,
   seatCallSign,
   type TestLockState,
 } from "@mc/core";
