@@ -6,6 +6,8 @@ export const LAST_TEXT_MAX = 160;
 export const SEAT_LAST_MESSAGE_MAX = 1000;
 /** Longest `liveTool.detail`, in characters, including the `…` of a cut one. */
 export const LIVE_DETAIL_MAX = 80;
+/** Longest `liveTool.command`, in characters: what a stalled item shows of the open Bash call. */
+export const LIVE_COMMAND_MAX = 200;
 
 export const ELLIPSIS = "…";
 const SENTENCE_END = new Set([".", "!", "?"]);

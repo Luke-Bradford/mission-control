@@ -476,6 +476,23 @@ describe("needLine", () => {
     expect(needLine(row, [{ ...i, tool: null }], NOW)[0]?.text).toBe("Stalled 2:05");
   });
 
+  it("stalled: keeps the server detail about the open call", () => {
+    const detail =
+      "No output · in Bash for 42m: pnpm -s test apps/web/test/crew.test.ts · transcript last written 11m ago";
+    const stall = item({
+      key: "stall:a:r",
+      agentId: "a",
+      kind: "stalled",
+      at: NOW - 125_000,
+      tool: "Bash",
+      text: detail,
+    });
+
+    expect(needLine(row, [stall], NOW)).toEqual([
+      { text: `Stalled 2:05 · ${detail}`, action: null, key: "stall:a:r" },
+    ]);
+  });
+
   describe("a stalled crew seat", () => {
     const seat = seatRow({ id: "guido-1", hudState: "stalled" });
     const stall = fixtureItem({

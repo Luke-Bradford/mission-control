@@ -1,16 +1,17 @@
+import { LIVE_DETAIL_MAX } from "@mc/core";
 import { parseJson, rethrowJson } from "../json.ts";
 /**
  * What a run's transcript keeps of each CLI stdout line (#934). The keeper persists
  * `compactTranscriptLine(line)` instead of the line, so a run holds kilobytes per message:
  *   - a Claude `get_context_usage` answer (30 KB of display grid) is dropped: the hub reads it live
  *     and caches the few numbers it uses;
- *   - a Codex `item/commandExecution/outputDelta` is dropped: the `item/completed` carries the same
- *     output once (but see the heartbeat below); a cumulative `turn/diff/updated` is likewise dropped;
+ *   - a Codex `item/commandExecution/outputDelta` leaves a bounded last output line at most once a
+ *     minute; `item/completed` carries the full output once. A cumulative `turn/diff/updated` is dropped;
  *   - a Codex `aggregatedOutput` and a Claude `tool_result` over `TRANSCRIPT_RESULT_MAX` keep their
  *     first and last `TRANSCRIPT_KEEP_BYTES`, with `outputTruncated: {originalBytes}` (the size before the cut) beside them.
- *   - a Codex `item/commandExecution/outputDelta` and `turn/diff/updated` are not kept either, but
- *     one stripped heartbeat per item or turn per `DELTA_HEARTBEAT_MS` is: the transcript's last event
- *     time keeps moving while work runs, and the HUD does not call the seat stalled.
+ *   - a Codex `turn/diff/updated` leaves one stripped heartbeat per turn per `DELTA_HEARTBEAT_MS`:
+ *     the transcript's last event time keeps moving while work runs, and the HUD does not call the
+ *     seat stalled.
  * Also cut: a Codex JSON-RPC `result`'s `items` and `turns`, and an image's base64 `data`. Dropped
  * whole, because nothing reads them: a Claude line's `tool_use_result` (a second copy of the
  * result), and a resume answer's `thread.turns` (emptied, with `turnsDropped` counting them).
@@ -169,9 +170,16 @@ function heartbeatOf(m: Json, heartbeats: DeltaHeartbeats | undefined): string |
   const at = typeof m.timestamp === "string" ? Date.parse(m.timestamp) : Number.NaN;
   if (heartbeats === undefined || typeof p.itemId !== "string" || !Number.isFinite(at)) return null;
   if (!heartbeats(p.itemId, at)) return null;
+  const delta = typeof p.delta === "string" ? p.delta : null;
+  const line = delta?.trimEnd().split(/\r?\n/).at(-1) ?? null;
   return JSON.stringify({
     method: COMMAND_OUTPUT_DELTA,
-    params: { threadId: p.threadId, turnId: p.turnId, itemId: p.itemId },
+    params: {
+      threadId: p.threadId,
+      turnId: p.turnId,
+      itemId: p.itemId,
+      ...(line === null ? {} : { progress: Array.from(line).slice(-LIVE_DETAIL_MAX).join("") }),
+    },
     timestamp: m.timestamp,
   });
 }

@@ -1,0 +1,5 @@
+{"method":"thread/started","params":{"thread":{"id":"thread-loop","cwd":"/work","model":"gpt-5"}},"timestamp":"2026-12-02T02:40:00.000Z"}
+{"method":"item/started","params":{"threadId":"thread-loop","turnId":"turn-loop","item":{"id":"cmd-loop","type":"commandExecution","command":"until [ -s out ]; do sleep 5; done","status":"inProgress"}},"timestamp":"2026-12-02T02:41:00.000Z"}
+{"method":"item/commandExecution/outputDelta","params":{"threadId":"thread-loop","turnId":"turn-loop","itemId":"cmd-loop","delta":"zsh: no matches found: out\n"},"timestamp":"2026-12-02T02:42:00.000Z"}
+{"method":"item/commandExecution/outputDelta","params":{"threadId":"thread-loop","turnId":"turn-loop","itemId":"cmd-loop","delta":"zsh: no matches found: out\n"},"timestamp":"2026-12-02T02:43:00.000Z"}
+{"method":"item/commandExecution/outputDelta","params":{"threadId":"thread-loop","turnId":"turn-loop","itemId":"cmd-loop","delta":"zsh: no matches found: out\n"},"timestamp":"2026-12-02T02:44:00.000Z"}
