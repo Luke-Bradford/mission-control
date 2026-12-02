@@ -1659,7 +1659,7 @@ export async function main(): Promise<void> {
   watchdogTick();
   watchdogTimer = setInterval(watchdogTick, WATCHDOG_INTERVAL_MS);
   watchdogTimer.unref();
-  if (bootstrapCapability !== undefined) {
+  if (!preview && bootstrapCapability !== undefined) {
     const operatorUrl = `http://${HOST}:${port}/?bootstrap=${encodeURIComponent(bootstrapCapability)}`;
     process.stdout.write(`Open Mission Control: ${operatorUrl}\n`);
     // This one-time, loopback-only URL gives the operator a signed-in tab after a restart.

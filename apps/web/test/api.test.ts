@@ -320,6 +320,26 @@ describe("api", () => {
     expect(isOperatorSignedOut()).toBe(true);
   });
 
+  it("uses a newer token stored by the tab the restarted hub opened", async () => {
+    let bootstrap = true;
+    const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === OPERATOR_BOOTSTRAP_PATH && bootstrap) {
+        bootstrap = false;
+        return json(200, { token: "old-token" });
+      }
+      return new Headers(init?.headers).get(OPERATOR_HEADER) === "new-token"
+        ? json(200, { ok: true })
+        : json(401, { error: OPERATOR_TOKEN_REQUIRED });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await loadOperatorToken();
+    localStorage.setItem("mission-control:operator-token", "new-token");
+
+    await expect(apiPost(ACTIONS.ack, { keys: ["one"] })).resolves.toEqual({ ok: true });
+    expect(localStorage.getItem("mission-control:operator-token")).toBe("new-token");
+    expect(isOperatorSignedOut()).toBe(false);
+  });
+
   it.each([
     ["another error", () => json(401, { error: "other", note: "kept" }), "other"],
     ["non-JSON", () => new Response("unauthorized", { status: 401 }), "HTTP 401"],

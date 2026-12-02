@@ -117,6 +117,20 @@ export function forgetOperatorToken(): void {
   }
 }
 
+/** Drops the token this tab sent without erasing a newer token another tab has stored. */
+function forgetRefusedOperatorToken(): void {
+  const refusedToken = operatorToken;
+  operatorToken = undefined;
+  setOperatorSignedOut(false);
+  if (refusedToken === undefined) return;
+  try {
+    if (globalThis.localStorage.getItem(OPERATOR_TOKEN_STORAGE_KEY) === refusedToken)
+      globalThis.localStorage.removeItem(OPERATOR_TOKEN_STORAGE_KEY);
+  } catch {
+    // Storage may be unavailable; in-memory access is still cleared.
+  }
+}
+
 export class ApiError extends Error {
   readonly status: number;
   /** The parsed JSON body of the failed response, when it had one. */
@@ -181,7 +195,7 @@ export async function apiOperatorGet<T>(path: string): Promise<T> {
       (error.body as { error?: unknown } | undefined)?.error !== OPERATOR_TOKEN_REQUIRED
     )
       throw error;
-    forgetOperatorToken();
+    forgetRefusedOperatorToken();
     await loadOperatorToken(true);
     return read();
   }
@@ -215,7 +229,7 @@ async function operatorPng(path: string): Promise<Blob> {
     });
   let response = await read();
   if (response.status === 401) {
-    forgetOperatorToken();
+    forgetRefusedOperatorToken();
     await loadOperatorToken(true);
     response = await read();
   }
@@ -267,7 +281,7 @@ async function apiWrite<T>(
       (error.body as { error?: unknown } | undefined)?.error !== OPERATOR_TOKEN_REQUIRED
     )
       throw error;
-    forgetOperatorToken();
+    forgetRefusedOperatorToken();
     await loadOperatorToken(true);
     return write(); // Only one retry, including when the bootstrap failed.
   }
