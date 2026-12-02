@@ -171,7 +171,7 @@ import { clearLeftovers, closeFinishedPreviews, LEFTOVERS_EVERY_MS } from "./rep
 import { EVIDENCE_FOLDERS, keepOutOfSpotlight } from "./repo/no-index.ts";
 import { branchOwned, createExternalReviews, readExternalSubject } from "./review/external.ts";
 import { rotatingLog } from "./run/rotating-log.ts";
-import { CMUX_COMMAND, createCmux, createCmuxSessionsCache } from "./runtime/cmux.ts";
+import { CMUX_COMMAND, createCmux, createCmuxSessionsCache, readOnlyCmux } from "./runtime/cmux.ts";
 import { cmuxSeatWorkspaceKey } from "./runtime/cmux-seat-workspaces.ts";
 import { startCodexDiscovery } from "./runtime/codex-discovery.ts";
 import { watchPreviewParent } from "./runtime/preview-parent.ts";
@@ -1185,7 +1185,9 @@ export async function main(): Promise<void> {
 
   // Every cmux workspace on this Mac (the Sessions page, and FLIGHT's cmux_sessions and cmux_send).
   // A preview hub reads them but never tells a session its app stopped.
-  const cmux = createCmux([CMUX_COMMAND], (m) => log(m), { sessions: cmuxSessions });
+  const liveCmux = createCmux([CMUX_COMMAND], (m) => log(m), { sessions: cmuxSessions });
+  // a preview hub reads the live cmux and refuses every change to it
+  const cmux = preview ? readOnlyCmux(liveCmux) : liveCmux;
   crewApps = createCrewApps({
     cmux,
     repos: () =>
@@ -1284,7 +1286,7 @@ export async function main(): Promise<void> {
     repos: () => config.repos.map((repo) => ({ id: repo.id, github: repo.github })),
     prs: branchPrs,
     timeZone: () => config.operator.timezone,
-    tellApps: process.env.MC_NO_LOOP_WRITES !== "1",
+    tellApps: !preview,
     rolesDir: hubRoot === null ? undefined : join(hubRoot, ROLE_PROMPT_DIR),
     log: (m) => log(m),
   });
@@ -1303,7 +1305,7 @@ export async function main(): Promise<void> {
     costToday: (row) => row.spend?.today.costUsd ?? null,
     lastCheck: (row) => sessionChecks.lastResult(row.id),
     seatWaiting: (row) => workspaceWaitingText(store, seatIds(), row),
-    writes: process.env.MC_NO_LOOP_WRITES !== "1",
+    writes: !preview,
     log: (m) => log(m),
   });
   const cmuxEvents = startCmuxEvents({
@@ -1572,15 +1574,14 @@ export async function main(): Promise<void> {
   };
   if (previewParentTimer !== undefined) trackTimer(previewParentTimer);
   // a session that names its app is told when it stops answering, whether or not the page is open
-  if (process.env.MC_NO_LOOP_WRITES !== "1")
-    trackTimer(setInterval(() => void sessions.view(), SESSIONS_APP_WATCH_MS)).unref();
-  if (process.env.MC_NO_LOOP_WRITES !== "1") sessionSidebar.start();
+  if (!preview) trackTimer(setInterval(() => void sessions.view(), SESSIONS_APP_WATCH_MS)).unref();
+  if (!preview) sessionSidebar.start();
   sessionWatch.start();
   app.addHook("onClose", async () => sessionWatch.stop());
   // a preview hub never runs a repo's commands by itself
-  if (process.env.MC_NO_LOOP_WRITES !== "1") sessionChecks.start();
+  if (!preview) sessionChecks.start();
   app.addHook("onClose", async () => sessionChecks.stop());
-  if (process.env.MC_NO_LOOP_WRITES !== "1") {
+  if (!preview) {
     void crewApps.tick().catch((error) => log(String(error)));
     void seatTerminal
       .tick(
