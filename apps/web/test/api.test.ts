@@ -340,6 +340,41 @@ describe("api", () => {
     expect(isOperatorSignedOut()).toBe(false);
   });
 
+  it("keeps a newer shared token when stale requests are refused out of order", async () => {
+    let bootstrap = true;
+    const refused: Array<(response: Response) => void> = [];
+    const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+      if (path === OPERATOR_BOOTSTRAP_PATH && bootstrap) {
+        bootstrap = false;
+        return Promise.resolve(json(200, { token: "old-token" }));
+      }
+      const token = new Headers(init?.headers).get(OPERATOR_HEADER);
+      if (token === "old-token")
+        return new Promise<Response>((resolve) => {
+          refused.push(resolve);
+        });
+      return Promise.resolve(
+        token === "new-token"
+          ? json(200, { ok: true })
+          : json(401, { error: OPERATOR_TOKEN_REQUIRED }),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await loadOperatorToken();
+    localStorage.setItem("mission-control:operator-token", "new-token");
+
+    const first = apiPost(ACTIONS.ack, { keys: ["one"] });
+    const second = apiPost(ACTIONS.away, { on: true });
+    await vi.waitFor(() => expect(refused).toHaveLength(2));
+    refused[0]?.(json(401, { error: OPERATOR_TOKEN_REQUIRED }));
+    await expect(first).resolves.toEqual({ ok: true });
+    refused[1]?.(json(401, { error: OPERATOR_TOKEN_REQUIRED }));
+    await expect(second).resolves.toEqual({ ok: true });
+
+    expect(localStorage.getItem("mission-control:operator-token")).toBe("new-token");
+    expect(isOperatorSignedOut()).toBe(false);
+  });
+
   it.each([
     ["another error", () => json(401, { error: "other", note: "kept" }), "other"],
     ["non-JSON", () => new Response("unauthorized", { status: 401 }), "HTTP 401"],

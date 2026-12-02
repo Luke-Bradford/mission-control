@@ -117,9 +117,9 @@ export function forgetOperatorToken(): void {
   }
 }
 
-/** Drops the token this tab sent without erasing a newer token another tab has stored. */
-function forgetRefusedOperatorToken(): void {
-  const refusedToken = operatorToken;
+/** Drops the token this request sent without erasing a newer token another tab has stored. */
+function forgetRefusedOperatorToken(refusedToken: string | undefined): void {
+  if (operatorToken !== refusedToken) return;
   operatorToken = undefined;
   setOperatorSignedOut(false);
   if (refusedToken === undefined) return;
@@ -179,15 +179,16 @@ export async function apiOperatorGet<T>(path: string): Promise<T> {
   if (!path.startsWith("/api/") || path.includes("\\"))
     throw new Error("Invalid private API path.");
   await loadOperatorToken();
-  const read = () =>
+  const read = (token: string | undefined) =>
     request<T>(path, {
       headers: {
         accept: "application/json",
-        ...(operatorToken ? { [OPERATOR_HEADER]: operatorToken } : {}),
+        ...(token ? { [OPERATOR_HEADER]: token } : {}),
       },
     });
+  const token = operatorToken;
   try {
-    return await read();
+    return await read(token);
   } catch (error) {
     if (
       !(error instanceof ApiError) ||
@@ -195,9 +196,9 @@ export async function apiOperatorGet<T>(path: string): Promise<T> {
       (error.body as { error?: unknown } | undefined)?.error !== OPERATOR_TOKEN_REQUIRED
     )
       throw error;
-    forgetRefusedOperatorToken();
+    forgetRefusedOperatorToken(token);
     await loadOperatorToken(true);
-    return read();
+    return read(operatorToken);
   }
 }
 
@@ -222,16 +223,17 @@ const PNG_TYPE = /^image\/png/;
 
 async function operatorPng(path: string): Promise<Blob> {
   await loadOperatorToken();
-  const read = () =>
+  const read = (token: string | undefined) =>
     send(path, {
       credentials: "same-origin",
-      headers: operatorToken ? { [OPERATOR_HEADER]: operatorToken } : {},
+      headers: token ? { [OPERATOR_HEADER]: token } : {},
     });
-  let response = await read();
+  const token = operatorToken;
+  let response = await read(token);
   if (response.status === 401) {
-    forgetRefusedOperatorToken();
+    forgetRefusedOperatorToken(token);
     await loadOperatorToken(true);
-    response = await read();
+    response = await read(operatorToken);
   }
   if (!response.ok) throw await errorOf(response);
   const type = response.headers.get("content-type") ?? "";
@@ -261,18 +263,19 @@ async function apiWrite<T>(
 ): Promise<T> {
   if (operatorTokenLoad) await operatorTokenLoad;
   const jsonBody = method === "DELETE" ? undefined : JSON.stringify(body);
-  const write = () =>
+  const write = (token: string | undefined) =>
     request<T>(path, {
       method,
       headers: {
         ...(method === "DELETE" ? {} : { "content-type": "application/json" }),
         accept: "application/json",
-        ...(operatorToken === undefined ? {} : { [OPERATOR_HEADER]: operatorToken }),
+        ...(token === undefined ? {} : { [OPERATOR_HEADER]: token }),
       },
       ...(method === "DELETE" ? {} : { body: jsonBody }),
     });
+  const token = operatorToken;
   try {
-    return await write();
+    return await write(token);
   } catch (error) {
     // request parsed the error body once; preserve it for callers if this is not recoverable.
     if (
@@ -281,8 +284,8 @@ async function apiWrite<T>(
       (error.body as { error?: unknown } | undefined)?.error !== OPERATOR_TOKEN_REQUIRED
     )
       throw error;
-    forgetRefusedOperatorToken();
+    forgetRefusedOperatorToken(token);
     await loadOperatorToken(true);
-    return write(); // Only one retry, including when the bootstrap failed.
+    return write(operatorToken); // Only one retry, including when the bootstrap failed.
   }
 }
