@@ -52,9 +52,9 @@ export function Header({ page }: { page: Page | null }) {
       {signedOut && (
         <span
           role="status"
-          aria-label="Signed out. Use the Mission Control tab that opened when the hub restarted."
+          aria-label="Signed out after a hub restart: use the tab the hub just opened."
         >
-          Signed out. Use the Mission Control tab that opened when the hub restarted.
+          Signed out after a hub restart: use the tab the hub just opened.
         </span>
       )}
       <nav className="tabs" aria-label="Pages">

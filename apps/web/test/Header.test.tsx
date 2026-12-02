@@ -112,7 +112,7 @@ describe("Header", () => {
     render(<Header page="overview" />);
     expect(
       screen.getByRole("status", {
-        name: "Signed out. Use the Mission Control tab that opened when the hub restarted.",
+        name: "Signed out after a hub restart: use the tab the hub just opened.",
       }),
     ).toBeTruthy();
   });
