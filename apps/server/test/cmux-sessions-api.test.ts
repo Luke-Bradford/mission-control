@@ -427,6 +427,7 @@ describe("the crew app routes", () => {
   const apps = () => ({
     start: vi.fn(async () => {}),
     stop: vi.fn(async () => {}),
+    stopWorktree: vi.fn(async () => {}),
     restart: vi.fn(async () => {}),
     status: vi.fn(async () => ""),
     tick: vi.fn(async () => {}),

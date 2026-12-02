@@ -1497,6 +1497,8 @@ export type SessionEvent =
       code: number | null;
       signal: string | null;
       reason?: string;
+      /** When the run ended, where earlier than this event: a hub stop made outside its session (#2441). */
+      at?: number;
       /** The run did not end on its own (its keeper was lost, or a reattach could not confirm the CLI in time): the supervisor takes it back once instead of failing it. */
       retake?: true;
       /** A Claude in cmux never came up (or quit before it did) and is gone: the run goes on under a keeper. */

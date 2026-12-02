@@ -14,6 +14,8 @@ import {
 const HYP: AllowedPackage = { name: "hyparquet", version: "1.33.2", licence: "MIT" };
 const WRITER: AllowedPackage = { name: "hyparquet-writer", version: "0.18.1", licence: "MIT" };
 const CONSTRUCTOR: AllowedPackage = { name: "constructor", version: "1.0.0", licence: "MIT" };
+const WS: AllowedPackage = { name: "ws", version: "8.17.1", licence: "MIT" };
+const ROUTER: AllowedPackage = { name: "react-router", version: "7.5.2", licence: "MIT" };
 
 const manifest = (deps: Record<string, string>, extra: Record<string, unknown> = {}) =>
   `${JSON.stringify({ name: "x", version: "1.0.0", ...extra, dependencies: deps }, null, 2)}\n`;
@@ -76,6 +78,30 @@ describe("manifestChange", () => {
     ).toEqual(["changes something besides the added dependencies"]);
   });
 
+  it("accepts an allowed dependency upgrade and override at its named version", () => {
+    expect(
+      manifestChange(
+        manifest({ hyparquet: "1.32.0" }, { pnpm: { overrides: { hyparquet: "1.32.0" } } }),
+        manifest({ hyparquet: "1.33.2" }, { pnpm: { overrides: { hyparquet: "1.33.2" } } }),
+        [HYP],
+      ),
+    ).toEqual({ problems: [], added: [] });
+    expect(
+      manifestChange(
+        manifest({ hyparquet: "1.32.0" }, { pnpm: { overrides: { hyparquet: "1.32.0" } } }),
+        manifest({ hyparquet: "1.33.2" }, { pnpm: { overrides: { hyparquet: "1.33.3" } } }),
+        [HYP],
+      ).problems,
+    ).toEqual(["changes hyparquet in pnpm overrides"]);
+    expect(
+      manifestChange(
+        manifest({}, { overrides: { hyparquet: "1.32.0" } }),
+        manifest({}, { overrides: { hyparquet: "1.33.2" } }),
+        [HYP],
+      ),
+    ).toEqual({ problems: [], added: [] });
+  });
+
   it("refuses an added field that uses an inherited prototype-shaped key", () => {
     expect(
       manifestChange(
@@ -113,6 +139,131 @@ const lock = (deps: Record<string, { specifier: string; version: string }>, pack
 });
 
 describe("lockfileProblems", () => {
+  it("accepts prescribed overrides and their snapshot dependency upgrades", () => {
+    const before = {
+      ...lock({}, { "ws@8.17.0": { resolution: { integrity: "sha512-old" } } }),
+      overrides: { ws: "8.17.0" },
+      snapshots: {
+        "jsdom@25.0.0": { dependencies: { ws: "8.17.0" } },
+        "ws@8.17.0": {},
+      },
+    };
+    const after = {
+      ...lock({}, { "ws@8.17.1": { resolution: { integrity: "sha512-new" } } }),
+      overrides: { ws: "8.17.1" },
+      snapshots: {
+        "jsdom@25.0.0": { dependencies: { ws: "8.17.1" } },
+        "ws@8.17.1": {},
+      },
+    };
+    expect(lockfileProblems(before, after, [WS])).toEqual([]);
+    expect(lockfileProblems(before, { ...after, overrides: { ws: "8.18.0" } }, [WS])).toEqual([
+      "changes ws in overrides",
+    ]);
+    expect(
+      lockfileProblems(
+        { ...before, overrides: { zod: "1" } },
+        { ...after, overrides: { zod: "2" } },
+        [WS],
+      ),
+    ).toEqual(["changes zod in overrides"]);
+    expect(lockfileProblems(before, { ...after, overrides: {} }, [WS])).toEqual([
+      "removes ws from overrides",
+    ]);
+    expect(
+      lockfileProblems(
+        before,
+        {
+          ...before,
+          snapshots: { ...before.snapshots, "jsdom@25.0.0": { dependencies: { ws: "8.18.0" } } },
+        },
+        [WS],
+      ),
+    ).toEqual(["changes snapshots jsdom@25.0.0"]);
+  });
+
+  it("accepts orphaned transitive records removed by an allowed direct upgrade", () => {
+    const before = {
+      ...lock(
+        { "react-router": { specifier: "7.5.0", version: "7.5.0" } },
+        {
+          "react-router@7.5.0": { resolution: { integrity: "sha512-router-old" } },
+          "cookie@1.0.1": { resolution: { integrity: "sha512-cookie-old" } },
+        },
+      ),
+      snapshots: {
+        "react-router@7.5.0": { dependencies: { cookie: "1.0.1" } },
+        "cookie@1.0.1": {},
+      },
+    };
+    const after = {
+      ...lock(
+        { "react-router": { specifier: "7.5.2", version: "7.5.2" } },
+        {
+          "react-router@7.5.2": { resolution: { integrity: "sha512-router-new" } },
+          "cookie@1.0.2": { resolution: { integrity: "sha512-cookie-new" } },
+        },
+      ),
+      snapshots: {
+        "react-router@7.5.2": { dependencies: { cookie: "1.0.2" } },
+        "cookie@1.0.2": {},
+      },
+    };
+    expect(lockfileProblems(before, after, [ROUTER])).toEqual([]);
+    expect(
+      lockfileProblems(
+        before,
+        {
+          ...after,
+          packages: {
+            ...after.packages,
+            "other@1.0.0": { resolution: { integrity: "sha512-other" } },
+          },
+          snapshots: {
+            ...after.snapshots,
+            "cookie@1.0.1": {},
+            "other@1.0.0": { dependencies: { cookie: "1.0.1" } },
+          },
+        },
+        [ROUTER],
+      ),
+    ).toEqual(["removes packages cookie@1.0.1"]);
+  });
+
+  it("accepts orphaned records below the first transitive dependency", () => {
+    const before = {
+      ...lock(
+        { "react-router": { specifier: "7.5.0", version: "7.5.0" } },
+        {
+          "react-router@7.5.0": { resolution: { integrity: "sha512-router-old" } },
+          "middleware@1.0.0": { resolution: { integrity: "sha512-middleware-old" } },
+          "cookie@1.0.1": { resolution: { integrity: "sha512-cookie-old" } },
+        },
+      ),
+      snapshots: {
+        "react-router@7.5.0": { dependencies: { middleware: "1.0.0" } },
+        "middleware@1.0.0": { dependencies: { cookie: "1.0.1" } },
+        "cookie@1.0.1": {},
+      },
+    };
+    const after = {
+      ...lock(
+        { "react-router": { specifier: "7.5.2", version: "7.5.2" } },
+        {
+          "react-router@7.5.2": { resolution: { integrity: "sha512-router-new" } },
+          "middleware@1.1.0": { resolution: { integrity: "sha512-middleware-new" } },
+          "cookie@1.0.2": { resolution: { integrity: "sha512-cookie-new" } },
+        },
+      ),
+      snapshots: {
+        "react-router@7.5.2": { dependencies: { middleware: "1.1.0" } },
+        "middleware@1.1.0": { dependencies: { cookie: "1.0.2" } },
+        "cookie@1.0.2": {},
+      },
+    };
+    expect(lockfileProblems(before, after, [ROUTER])).toEqual([]);
+  });
+
   it("accepts importer entries added for named packages, with new transitive packages", () => {
     const before = lock({ zod: { specifier: "^4.0.0", version: "4.1.0" } });
     const after = lock(
@@ -157,17 +308,13 @@ describe("lockfileProblems", () => {
     ).toEqual([]);
   });
 
-  it("refuses removal of Object prototype-shaped importers and lock records", () => {
+  it("accepts unreferenced prototype-shaped lock records but refuses an importer", () => {
     const before = {
       ...lock({}, { constructor: {} }),
       importers: { constructor: {} },
       snapshots: { constructor: {} },
     };
-    expect(lockfileProblems(before, lock({}), [])).toEqual([
-      "removes packages constructor",
-      "removes snapshots constructor",
-      "removes importer constructor",
-    ]);
+    expect(lockfileProblems(before, lock({}), [])).toEqual(["removes importer constructor"]);
   });
 
   it("refuses a named package resolved at another version", () => {
@@ -214,9 +361,7 @@ describe("lockfileProblems", () => {
         [HYP],
       ),
     ).toEqual(["changes snapshots zod@4.1.0"]);
-    expect(lockfileProblems(before, { ...grown, snapshots: {} }, [HYP])).toEqual([
-      "removes snapshots zod@4.1.0",
-    ]);
+    expect(lockfileProblems(before, { ...grown, snapshots: {} }, [HYP])).toEqual([]);
   });
 
   it("refuses a new snapshot without its package record", () => {
@@ -301,7 +446,7 @@ describe("lockfileProblems", () => {
             [MYSQL2],
           ),
         ).toEqual([
-          `removes snapshots drizzle-orm@${OLD_DRIZZLE}`,
+          ...(version === rebased ? [] : [`removes snapshots drizzle-orm@${OLD_DRIZZLE}`]),
           ...(version === rebased
             ? [`adds snapshots drizzle-orm@${version} without a packages record`]
             : []),

@@ -773,6 +773,22 @@ describe("a review-check-missing park", () => {
   });
 });
 
+describe("a silent park", () => {
+  const park = { kind: "silent", reason: "stopped after 3 carry-on resumes without reporting" };
+  const idle = (): FlightState => ({ ...busyBoard(), questions: [], tickets: [] });
+
+  it("wakes FLIGHT for a parked seat's run", () => {
+    const before = idle();
+    expect(pending(before)).toBe(false);
+    const s = idle();
+    const seat = s.seats[0];
+    if (!seat) throw new Error("missing seat");
+    seat.parked = park;
+    expect(pending(s)).toBe(true);
+    expect(wakeFacts(s)).not.toBe(wakeFacts(before));
+  });
+});
+
 describe("wake facts that name a seat or tickets", () => {
   const withFreeSeat = (): FlightState => {
     const s = busyBoard();

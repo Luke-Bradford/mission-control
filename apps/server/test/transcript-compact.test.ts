@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Run } from "@mc/core";
+import { LIVE_DETAIL_MAX, type Run } from "@mc/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { foldTranscript } from "../src/run/streamjson.ts";
 import {
@@ -169,7 +169,7 @@ describe("delta heartbeats", () => {
     const first = compactTranscriptLine(delta(0), hb);
     expect(parse(first)).toEqual({
       method: "item/commandExecution/outputDelta",
-      params: { threadId: "th", turnId: "tu", itemId: "cmd" },
+      params: { threadId: "th", turnId: "tu", itemId: "cmd", progress: "output" },
       timestamp: new Date(start).toISOString(),
     });
     expect(compactTranscriptLine(delta(30), hb)).toBeNull();
@@ -177,6 +177,18 @@ describe("delta heartbeats", () => {
     expect(compactTranscriptLine(delta(DELTA_HEARTBEAT_MS / 1000), hb)).not.toBeNull();
     expect(compactTranscriptLine(first as string, hb)).toBe(first);
     expect(compactTranscriptLine(first as string)).toBe(first);
+  });
+
+  it("keeps only the last non-empty output line, bounded for a live command", () => {
+    const hb = deltaHeartbeats();
+    const line = JSON.stringify({
+      method: "item/commandExecution/outputDelta",
+      params: { itemId: "cmd", delta: `first\n${"x".repeat(LIVE_DETAIL_MAX + 20)}\n` },
+      timestamp: new Date(start).toISOString(),
+    });
+    expect(parse(compactTranscriptLine(line, hb)).params.progress).toBe(
+      "x".repeat(LIVE_DETAIL_MAX),
+    );
   });
 
   it("forgets an item when it completes, and prunes a long list of idle ones", () => {

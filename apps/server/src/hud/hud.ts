@@ -55,6 +55,7 @@ import {
   isHardRulesFlagKey,
   isNoReportNoteKey,
   isReadyHardRuleNoteKey,
+  LIVE_COMMAND_MAX,
   LOCK_WAITING_TEXT,
   type LoopWait,
   laneOwner,
@@ -124,6 +125,7 @@ import {
 import { asideWakeDue } from "../engine/aside.ts";
 import { FILE_MINOR_SUFFIX, reviewerOf } from "../engine/engine.ts";
 import { accountAtStop } from "../engine/queue.ts";
+import { silentHeldRuns } from "../engine/silent-hold.ts";
 import { runawayLiftedAt, runawayTrip, runawayWait } from "../flight/runaway.ts";
 import { flightRunsUpdate } from "../flight/seat.ts";
 import { crewSeatIds, flightLive, flightSeat, ownReply } from "../flight/state.ts";
@@ -1293,6 +1295,34 @@ function otherLogin(
   return logins.find((l): l is string => l !== null && l !== hubLogin) ?? null;
 }
 
+/** `30m`, or `1h 5m` from an hour: a span in the stalled item's text. */
+function spanText(ms: number): string {
+  const m = Math.max(0, Math.floor(ms / 60_000));
+  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+/**
+ * What a stalled seat is doing, so FLIGHT can tell a long test from a dead loop (#2458): the open
+ * call, its command (cut at LIVE_COMMAND_MAX), how long it has run, any repeating output, and when
+ * the transcript last grew. With no open call it is the bare STALL_TEXT.
+ */
+export function stalledText(
+  digest: RunDigest | null | undefined,
+  now: number,
+  lastWriteAt: number,
+): string {
+  const live = digest?.liveTool;
+  if (!live) return STALL_TEXT;
+  const command = live.command ?? live.detail;
+  const parts = [
+    STALL_TEXT,
+    `in ${live.name} for ${spanText(now - live.since)}${command ? `: ${Array.from(command).slice(0, LIVE_COMMAND_MAX).join("")}` : ""}`,
+  ];
+  if (live.repeating) parts.push(`repeating output: ${live.repeating}`);
+  parts.push(`transcript last written ${spanText(now - lastWriteAt)} ago`);
+  return parts.join(" · ");
+}
+
 /**
  * Needs-you items: every escalation, every stalled loop (keyed by run and last output, so a new
  * stall, on a new run or later in the same one, pulses again) and every loop in error (keyed by
@@ -1485,7 +1515,7 @@ function buildAttentionItems(
         kind: "stalled",
         agentId: row.id,
         repoId: row.repoId,
-        text: STALL_TEXT,
+        text: stalledText(row.digest, now, stalledAt),
         tool: row.digest?.liveTool?.name ?? null,
         at: stalledAt,
         url: null,
@@ -1529,6 +1559,8 @@ function buildAttentionItems(
     rows.filter((r) => r.run?.status === "running" && r.ticket !== null).map((r) => r.ticket),
   );
   for (const ticket of store.activeTickets()) working.add(ticket);
+  // a run the hub set aside for not reporting left its PR with nobody: it needs a run at once
+  const silentHeld = new Set(silentHeldRuns(store).map((x) => x.run.ticket));
   for (const repo of config.repos) {
     // a paused, parked or stopped loop's PRs wait on nobody: they stay on its card
     const loopRow = rows.find((r) => r.kind === "loop" && r.repoId === repo.id);
@@ -1546,7 +1578,7 @@ function buildAttentionItems(
     );
     for (const pr of store.openPullRequests(repo.id).sort((a, b) => b.number - a.number)) {
       if (pr.ticket === null || !onBoard.has(pr.ticket)) continue;
-      const action = prYouAction(pr, working.has(pr.ticket), now);
+      const action = prYouAction(pr, working.has(pr.ticket), now, silentHeld.has(pr.ticket));
       if (action === null) continue;
       // a draft another login's run opened is that lane's to decide
       const lane = pr.isDraft ? otherLogin(pr, hubLogin) : null;

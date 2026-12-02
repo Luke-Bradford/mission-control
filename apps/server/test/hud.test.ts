@@ -51,6 +51,7 @@ import {
   markHubStarted,
   NO_LOCK,
   pinned,
+  stalledText,
 } from "../src/hud/hud.ts";
 import { INSTRUCTION_FOCUS_NOTE_PREFIX } from "../src/instructions/notices.ts";
 import { PREFIX as QUEUE_REORDER_PREFIX } from "../src/queue/queue-reorder.ts";
@@ -653,7 +654,15 @@ describe("attention items", () => {
     store.upsertRun(run({ id: "r7", transcriptPath: path }));
     store.setDigest(
       "r7",
-      digest({ lastEventAt: NOW - 25 * MIN, liveTool: { name: "Bash", since: NOW - 30 * MIN } }),
+      digest({
+        lastEventAt: NOW - 25 * MIN,
+        liveTool: {
+          name: "Bash",
+          since: NOW - 30 * MIN,
+          detail: "until [ -s out ]; do sleep 5; done",
+          command: "until [ -s out ]; do sleep 5; done",
+        },
+      }),
     );
     // studio-builder's collector failing, never having succeeded.
     statusAt(NOW - 5 * MIN, "studio-loop:studio-builder", false, "logs dir missing");
@@ -674,7 +683,7 @@ describe("attention items", () => {
       kind: "stalled",
       agentId: "shop-app-ta",
       repoId: "shop-app",
-      text: "No output",
+      text: "No output · in Bash for 30m: until [ -s out ]; do sleep 5; done · transcript last written 20m ago",
       tool: "Bash",
       at: NOW - 20 * MIN,
       url: null,
@@ -835,6 +844,28 @@ describe("attention items", () => {
       kind: "stalled",
       acked: false,
     });
+  });
+});
+
+describe("stalledText (#2458)", () => {
+  const live = { name: "Bash", since: NOW - 42 * MIN, command: "until [ -s f ]; do sleep 5; done" };
+  it("names the open call, its command, how long it has run and the last transcript write", () => {
+    const d = digest({ liveTool: live });
+    expect(stalledText(d, NOW, NOW - 41 * MIN)).toBe(
+      "No output · in Bash for 42m: until [ -s f ]; do sleep 5; done · transcript last written 41m ago",
+    );
+  });
+  it("names repeating output", () => {
+    const d = digest({ liveTool: { ...live, repeating: "zsh: no matches found: a" } });
+    expect(stalledText(d, NOW, NOW - 41 * MIN)).toContain(
+      "repeating output: zsh: no matches found: a",
+    );
+  });
+  it("cuts the command at 200 characters and falls back to the bare text with no open call", () => {
+    const long = digest({ liveTool: { ...live, command: "x".repeat(300) } });
+    expect(stalledText(long, NOW, NOW)).toContain(`${"x".repeat(200)} ·`);
+    expect(stalledText(null, NOW, NOW)).toBe("No output");
+    expect(stalledText(digest(), NOW, NOW)).toBe("No output");
   });
 });
 
@@ -1033,6 +1064,40 @@ describe("attentionItems: PRs waiting on you", () => {
     expect(prItems()).toEqual([]);
     store.upsertRun(run({ ticket: "shop-app#42", status: "ok", endedAt: NOW - MIN }));
     expect(prItems().map((i) => i.text)).toEqual(["PR #7 · shop-app-ta: decide on the draft"]);
+  });
+
+  it("a run set aside for not reporting leaves its PR needing a run at once", () => {
+    seed([pr({ updatedAt: NOW - MIN })]);
+    store.upsertRun(run({ ticket: "shop-app#42", status: "ok", endedAt: NOW - MIN }));
+    store.setRunLoop(
+      "r1",
+      {
+        ...NEW_LOOP,
+        prNumber: 7,
+        phase: "parked",
+        hold: {
+          kind: "silent",
+          reason: "stopped after 3 carry-on resumes without reporting",
+          ended: true,
+          worktree: null,
+          wake: false,
+        },
+      },
+      NOW - MIN,
+    );
+    expect(prItems().map((i) => i.text)).toEqual(["PR #7 · shop-app-ta: decide on the draft"]);
+    // another park keeps the ticket the crew's
+    store.setRunLoop(
+      "r1",
+      {
+        ...NEW_LOOP,
+        prNumber: 7,
+        phase: "parked",
+        hold: { kind: "budget", reason: "x", ended: false, worktree: null, wake: false },
+      },
+      NOW - MIN,
+    );
+    expect(prItems()).toEqual([]);
   });
 
   it("a PR's item clears once its ticket is closed on the board", () => {
@@ -2183,6 +2248,29 @@ describe("crew seats in the rows", () => {
     store.setDigest("c1", digest({ lastEventAt: NOW - 11 * MIN }));
     const stall = attentionItems(c, store, NOW).find((i) => i.agentId === "GUIDO-1");
     expect(stall).toMatchObject({ kind: "stalled", key: `stall:GUIDO-1:c1:${NOW - 11 * MIN}` });
+  });
+
+  it("carries a stalled call's command, elapsed time and last transcript write into Attention", () => {
+    const c = withCrew();
+    store.upsertRun(crewRun());
+    store.setSeatSession(seat({}));
+    store.setDigest(
+      "c1",
+      digest({
+        lastEventAt: NOW - 11 * MIN,
+        liveTool: {
+          name: "Bash",
+          since: NOW - 42 * MIN,
+          detail: "until [ -s out ]; do sleep 5; done",
+          command: "until [ -s out ]; do sleep 5; done",
+        },
+      }),
+    );
+    expect(attentionItems(c, store, NOW).find((i) => i.agentId === "GUIDO-1")).toMatchObject({
+      key: `stall:GUIDO-1:c1:${NOW - 11 * MIN}`,
+      at: NOW - 11 * MIN,
+      text: "No output · in Bash for 42m: until [ -s out ]; do sleep 5; done · transcript last written 11m ago",
+    });
   });
 
   it("firstRunToday counts a crew run", () => {
