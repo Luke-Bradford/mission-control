@@ -8,8 +8,8 @@ import {
   SEAT_LAST_MESSAGE_MAX,
 } from "@mc/core";
 import { describe, expect, it, vi } from "vitest";
-import { compactTranscriptLine, deltaHeartbeats } from "../src/runtime/transcript-compact.ts";
 import { CMUX_CLEAR_MARK, foldTranscript } from "../src/run/streamjson.ts";
+import { compactTranscriptLine, deltaHeartbeats } from "../src/runtime/transcript-compact.ts";
 
 const lines = readFileSync(resolve(import.meta.dirname, "fixtures/iteration.sample.log"), "utf8")
   .split("\n")
@@ -949,7 +949,10 @@ describe("foldTranscript live tool detail and last text", () => {
     expect(plain?.repeating ?? null).toBeNull();
   });
   it("folds repeated output from the persisted Codex command runtime format", () => {
-    const raw = readFileSync(resolve(import.meta.dirname, "fixtures/stream/codex-loop.jsonl"), "utf8")
+    const raw = readFileSync(
+      resolve(import.meta.dirname, "fixtures/stream/codex-loop.jsonl"),
+      "utf8",
+    )
       .trim()
       .split("\n");
     const heartbeats = deltaHeartbeats();

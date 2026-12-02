@@ -778,7 +778,8 @@ function foldCodex(
   } else if (ev.method === "item/commandExecution/outputDelta") {
     const itemId = str(p.itemId);
     const output = str(p.progress);
-    if (itemId !== null && output !== null) digestProgressOutput(d, `${p.threadId}:${itemId}`, output);
+    if (itemId !== null && output !== null)
+      digestProgressOutput(d, `${p.threadId}:${itemId}`, output);
   } else if (ev.method === "thread/started" && isObj(p.thread)) {
     facts.sessionId = str(p.thread.id) ?? facts.sessionId;
     d.cwd = cleanStr(p.thread.cwd) ?? d.cwd;
