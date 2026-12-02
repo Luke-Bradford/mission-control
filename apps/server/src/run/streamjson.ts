@@ -340,7 +340,7 @@ function digestProgress(d: DigestState, ev: Json): void {
   const data = isObj(ev.data) ? ev.data : null;
   const id = str(ev.parentToolUseID) ?? str(ev.toolUseID);
   const use = id === null ? undefined : d.pending.get(id);
-  if (!data || data.type !== "bash_progress" || id === null || !use?.command) return;
+  if (data?.type !== "bash_progress" || id === null || !use?.command) return;
   if (!SHELL_LOOP.test(use.command)) return;
   const output = typeof data.fullOutput === "string" ? data.fullOutput : str(data.output);
   const lines = (output ?? "")

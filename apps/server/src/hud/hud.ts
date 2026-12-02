@@ -55,11 +55,11 @@ import {
   isHardRulesFlagKey,
   isNoReportNoteKey,
   isReadyHardRuleNoteKey,
+  LIVE_COMMAND_MAX,
   LOCK_WAITING_TEXT,
   type LoopWait,
   laneOwner,
   lastMessageOf,
-  LIVE_COMMAND_MAX,
   lockBlockedText,
   loopText,
   modeOfSeat,
@@ -85,7 +85,6 @@ import {
   runawayTriageDetail,
   SESSION_NOTE_PREFIX,
   type SeatSessionRow,
-  LIVE_COMMAND_MAX,
   STALL_TEXT,
   seatCallSign,
   seatWaiting,
@@ -1307,7 +1306,11 @@ function spanText(ms: number): string {
  * call, its command (cut at LIVE_COMMAND_MAX), how long it has run, any repeating output, and when
  * the transcript last grew. With no open call it is the bare STALL_TEXT.
  */
-export function stalledText(digest: RunDigest | null | undefined, now: number, lastWriteAt: number): string {
+export function stalledText(
+  digest: RunDigest | null | undefined,
+  now: number,
+  lastWriteAt: number,
+): string {
   const live = digest?.liveTool;
   if (!live) return STALL_TEXT;
   const command = live.command ?? live.detail;
