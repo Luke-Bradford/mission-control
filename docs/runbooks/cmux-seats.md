@@ -153,4 +153,4 @@ guido-1: start took 7311ms (event loop stalled up to 1480ms): read the ticket 22
 
 To find the cause of a slow hub, start two seats together and grep the log for `start took`. The slowest step in the line is the one to fix. The stall figure is one maximum over the whole start, shared by starts that overlap, so it says the loop was blocked, not which step blocked it; a stall near zero means the slow step was waiting on GitHub or a process.
 
-A run whose `mc` tools did not load (failed, or still pending after 60 s) puts "the seat's Mission Control tools did not load" on the seat and calls FLIGHT. Which runs are started again is decided in `mcpToolsNotLoaded` in `apps/server/src/runtime/supervisor.ts`.
+A run whose `mc` tools did not load (failed, or still pending after 60 s) is handled by `mcpToolsNotLoaded` in `apps/server/src/runtime/supervisor.ts`, which decides by run kind whether it is started again; the error it records reads "the seat's Mission Control tools did not load".
