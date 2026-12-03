@@ -396,11 +396,20 @@ describe("claudeShownOnScreen", () => {
       claudeShownOnScreen([...frame.slice(0, 3), "  ⏵⏵ bypass permissions on"].join("\n")),
     ).toBe(true);
     expect(claudeShownOnScreen("✻ Working… (esc to interrupt)")).toBe(true);
+    // a footer that wraps over two lines is still Claude's
+    expect(
+      claudeShownOnScreen(
+        [...frame.slice(0, 3), "  ⏵⏵ bypass permissions", "  on (shift+tab to cycle)"].join("\n"),
+      ),
+    ).toBe(true);
   });
 
   it("does not take an exited Claude's frame, left above the shell's prompt, for a live one (#2456)", () => {
     expect(claudeShownOnScreen([...frame, "guido-1-2438 $ "].join("\n"))).toBe(false);
     expect(claudeShownOnScreen([...frame, "", "guido-1-2438 $ "].join("\n"))).toBe(false);
+    // a frame with no footer, the shell's prompt right under its lower rule
+    expect(claudeShownOnScreen([...frame.slice(0, 3), "guido-1-2438 $ "].join("\n"))).toBe(false);
+    expect(claudeShownOnScreen([...frame.slice(0, 3), "guido-1-2438 %"].join("\n"))).toBe(false);
   });
 });
 
