@@ -142,3 +142,15 @@ the seat's allowlist does not run and the seat never shows as waiting on a perso
 closes. It also says whether cmux kept a record of the session. `cmux-live-check.ts` checks the cmux
 wrapper alone. No seat can run either: its sandbox has no cmux. Whoever merges a cmux change runs
 them, and then starts one real seat from the hub and watches it.
+
+## A seat start that is slow, or stalls the hub
+
+The hub times each ticket start (not watch or audit starts) by step (the ticket read, rules and commands, eligibility checks, worktree, docs and skills, reference index, claim, launch) and watches the event loop meanwhile. A start of 5 s or more, or a loop stall of 1 s or more, writes one line to the hub log:
+
+```
+guido-1: start took 7311ms (event loop stalled up to 1480ms): read the ticket 220ms, rules and commands 40ms, ...
+```
+
+To find the cause of a slow hub, start two seats together and grep the log for `start took`. The slowest step in the line is the one to fix. The stall figure is one maximum over the whole start, shared by starts that overlap, so it says the loop was blocked, not which step blocked it; a stall near zero means the slow step was waiting on GitHub or a process.
+
+A run whose `mc` tools did not load (failed, or still pending after 60 s) is handled by `mcpToolsNotLoaded` in `apps/server/src/runtime/supervisor.ts`, which decides by run kind whether it is started again; the error it records reads "the seat's Mission Control tools did not load".
