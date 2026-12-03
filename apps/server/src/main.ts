@@ -133,8 +133,8 @@ import {
 import {
   controllerTokenForBoot,
   newOperatorToken,
+  operatorTokenForBoot,
   operatorTokenMatches,
-  writeOperatorToken,
 } from "./operator.ts";
 import { peerIsSeat } from "./peer-process.ts";
 import { createPrEvidence, evidenceReviewDeps } from "./pr-evidence/capture.ts";
@@ -231,6 +231,8 @@ import {
 } from "./watchdog.ts";
 
 export const HOST = LOOPBACK_HOST;
+/** One sign-in tab per this long: a signed-out page cannot open a pile of tabs. */
+const SIGN_IN_TAB_MIN_GAP_MS = 10_000;
 /** `pnpm build` output of apps/web, served by this process. */
 const WEB_ROOT = fileURLToPath(new URL("../../web/dist", import.meta.url));
 
@@ -286,9 +288,32 @@ export async function main(): Promise<void> {
   const hubRoot = findHubRoot();
   mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
   chmodSync(dirname(dbPath), 0o700); // tighten a directory that already existed, too
-  const operatorToken = newOperatorToken(); // per boot; FLIGHT alone also receives it in memory
-  let bootstrapCapability: string | undefined = newOperatorToken();
-  writeOperatorToken(dirname(dbPath), operatorToken);
+  // Kept across restarts while the sign-in lasts, so an open tab stays signed in; FLIGHT alone also
+  // receives it in memory. A new token (first start, or lapsed) is the one case that opens a tab.
+  const { token: operatorToken, reused: signInKept } = operatorTokenForBoot(
+    dirname(dbPath),
+    Date.now(),
+  );
+  let bootstrapCapability: string | undefined; // set only when a sign-in tab is opened
+  /**
+   * Opens one tab on a fresh one-time sign-in link, replacing any earlier unused link. The bootstrap
+   * route still verifies the browser request and consumes the capability once. False when this hub
+   * must not open a browser, or opened one a moment ago.
+   */
+  let lastSignInTabAt = 0;
+  const openSignInTab = (): boolean => {
+    if (preview || !mayOpenBrowser()) return false;
+    const at = Date.now();
+    if (at - lastSignInTabAt < SIGN_IN_TAB_MIN_GAP_MS) return false;
+    lastSignInTabAt = at;
+    bootstrapCapability = newOperatorToken();
+    const operatorUrl = `http://${HOST}:${port}/?bootstrap=${encodeURIComponent(bootstrapCapability)}`;
+    process.stdout.write(`Open Mission Control: ${operatorUrl}\n`);
+    execFile("open", [operatorUrl], (error) => {
+      if (error) log(`could not open the operator sign-in tab: ${error.message}`);
+    });
+    return true;
+  };
   const controllerToken = controllerTokenForBoot(dirname(dbPath));
   const hubStartedAt = Date.now();
   markHubStarted(hubStartedAt);
@@ -1553,6 +1578,7 @@ export async function main(): Promise<void> {
     operatorToken,
     controllerToken,
     seatPeer: peerIsSeat,
+    openSignInTab,
     consumeBootstrapCapability: (capability) => {
       if (bootstrapCapability === undefined) return false;
       if (!operatorTokenMatches(bootstrapCapability, capability)) return false;
@@ -1721,15 +1747,8 @@ export async function main(): Promise<void> {
   watchdogTick();
   watchdogTimer = setInterval(watchdogTick, WATCHDOG_INTERVAL_MS);
   watchdogTimer.unref();
-  if (!preview && bootstrapCapability !== undefined && mayOpenBrowser()) {
-    const operatorUrl = `http://${HOST}:${port}/?bootstrap=${encodeURIComponent(bootstrapCapability)}`;
-    process.stdout.write(`Open Mission Control: ${operatorUrl}\n`);
-    // This one-time, loopback-only URL gives the operator a signed-in tab after a restart.
-    // The bootstrap route still verifies the browser request and consumes the capability once.
-    execFile("open", [operatorUrl], (error) => {
-      if (error) log(`could not open the operator sign-in tab: ${error.message}`);
-    });
-  }
+  // No valid sign-in (first start, or one that lapsed): open the one tab that signs the operator in.
+  if (!signInKept) openSignInTab();
   // External service tooling can identify this hub without inspecting a process command line.
   if (!preview) {
     const pidPath = join(dirname(dbPath), "server.pid");

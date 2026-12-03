@@ -101,8 +101,13 @@ Open that complete URL, not the bare address. The one-time capability signs the 
 page removes it from the address. With no repository the hub opens on the Sessions page, which
 lists the live cmux workspaces. Pages that need a repository say so in one line.
 
-At every start the hub writes a new operator token to `$MC_DATA/operator-token`. The browser does
-not read that file; only scripts that call the API need it. Stop the hub with Control-C.
+The hub keeps the operator token in `$MC_DATA/operator-token` across restarts, so an open tab stays
+signed in and a restart or Update opens no new tab. `$MC_DATA/operator-session` holds when the
+sign-in lapses: 7 days, renewed at every start. Only when no valid sign-in exists (a first start, or
+one that lapsed) does the start open one sign-in tab. To sign out everywhere, delete
+`operator-token` and restart: the next start writes a new token and opens one sign-in tab. Both
+files are 0600. The browser does not read the file; only scripts that call the API need it. Stop the
+hub with Control-C.
 
 ## 5. Run it under launchd
 
