@@ -1068,14 +1068,32 @@ Setup's board action also creates the board's fields and the repo's type labels,
   not on this PR. Its checks are: ...": fix the name, then Resume. `verdict: check` treats a
   passing check as approval; use it when the workflow fails unless the bot approves (a failure
   shows on GitHub as a failed run). `verdict: output` reads the check run's title instead, so the
-  bot can conclude `neutral` when it asks for changes and show no failed run. A title containing
+  bot can conclude `action_required` when it asks for changes and show no failed run. A title containing
   "Changes requested", or a `failure` or `action_required` conclusion, asks for changes. Only the
   title "Approved", exactly (any case, no other words), approves; any other title that speaks of
   approval or changes ("Review not approved", "Approved: no findings") gives no verdict, so the
   run waits. A title that says nothing of a verdict falls back to the conclusion: `success` approves.
   A cancelled, skipped or timed-out run gives no verdict.
   The workflow sets the title by creating its own check run through the Checks API with that
-  name, since an Actions job's own run cannot conclude `neutral`. `verdict: comment` needs a review from `actor`, or a comment from
+  name, since an Actions job's own run cannot conclude `action_required`. The job itself ends with
+  success, and its last step posts the verdict. Give the job a name other than `review`, so the
+  posted check is the only one called `review`, and give it `permissions: checks: write`:
+
+  ```yaml
+  - name: Post the review verdict
+    env:
+      GH_TOKEN: ${{ github.token }}
+      APPROVED: ${{ steps.review.outputs.approved }} # "true" when the bot approves
+    run: |
+      if [ "$APPROVED" = "true" ]; then conclusion=success title=Approved
+      else conclusion=action_required title="Changes requested"; fi
+      gh api "repos/${{ github.repository }}/check-runs" \
+        -f name=review -f head_sha="${{ github.event.pull_request.head.sha }}" \
+        -f status=completed -f conclusion="$conclusion" \
+        -f "output[title]=$title" -f "output[summary]=$title"
+  ```
+
+  `verdict: comment` needs a review from `actor`, or a comment from
   `actor` that contains the full head commit SHA and a verdict ("approved", "changes requested"
   and the like). The GraphQL API the hub reads reports bot logins without the `[bot]` suffix
   (`github-actions`). The bot check is not also a CI gate: a failed check becomes an Important
@@ -1084,7 +1102,7 @@ Setup's board action also creates the board's fields and the repo's type labels,
   the current repositories:
 
   ```yaml
-  # eBull (verdict: output once its review workflow concludes neutral with the verdict in the title)
+  # eBull (verdict: output once its review workflow concludes action_required with the verdict in the title)
   review: { kind: repo-bot, check: review, verdict: check }
   # autonomy-engine
   review: { kind: repo-bot, check: review, verdict: check }

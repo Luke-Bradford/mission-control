@@ -23,7 +23,27 @@ export function openStream(path: string): StreamSource {
 
 let operatorToken: string | undefined;
 let operatorTokenLoad: Promise<void> | undefined;
+let operatorSignedOut = false;
+const operatorSessionListeners = new Set<() => void>();
 const OPERATOR_TOKEN_STORAGE_KEY = "mission-control:operator-token";
+
+function setOperatorSignedOut(signedOut: boolean): void {
+  if (operatorSignedOut === signedOut) return;
+  operatorSignedOut = signedOut;
+  for (const listener of operatorSessionListeners) listener();
+}
+
+/** Whether this tab needs the operator to continue in the tab opened by the restarted hub. */
+export const isOperatorSignedOut = (): boolean => operatorSignedOut;
+
+/** Lets the shell show a recovery instruction as soon as authentication can no longer recover. */
+export const subscribeOperatorSession = (listener: () => void): (() => void) => {
+  operatorSessionListeners.add(listener);
+  return () => operatorSessionListeners.delete(listener);
+};
+
+/** Records a terminal operator-token refusal. Exported so every protected request shares one state. */
+export const markOperatorSignedOut = (): void => setOperatorSignedOut(true);
 
 function storedOperatorToken(): string | undefined {
   try {
@@ -57,7 +77,7 @@ function takeBootstrapCapability(): string | undefined {
 }
 
 /** Share the page-load bootstrap with early writes; an unavailable bootstrap is harmless. */
-export function loadOperatorToken(): Promise<void> {
+export function loadOperatorToken(recovering = false): Promise<void> {
   if (isDemo()) return Promise.resolve();
   if (operatorTokenLoad) return operatorTokenLoad;
   const capability = takeBootstrapCapability();
@@ -74,10 +94,12 @@ export function loadOperatorToken(): Promise<void> {
       if (typeof body?.token === "string") {
         operatorToken = body.token;
         rememberOperatorToken(body.token);
+        setOperatorSignedOut(false);
       }
     })
     .catch(() => {
       // A preview or an older hub may not provide the bootstrap route.
+      if (recovering) markOperatorSignedOut();
     })
     .finally(() => {
       operatorTokenLoad = undefined;
@@ -87,8 +109,23 @@ export function loadOperatorToken(): Promise<void> {
 
 export function forgetOperatorToken(): void {
   operatorToken = undefined;
+  setOperatorSignedOut(false);
   try {
     globalThis.localStorage.removeItem(OPERATOR_TOKEN_STORAGE_KEY);
+  } catch {
+    // Storage may be unavailable; in-memory access is still cleared.
+  }
+}
+
+/** Drops the token this request sent without erasing a newer token another tab has stored. */
+function forgetRefusedOperatorToken(refusedToken: string | undefined): void {
+  if (operatorToken !== refusedToken) return;
+  operatorToken = undefined;
+  setOperatorSignedOut(false);
+  if (refusedToken === undefined) return;
+  try {
+    if (globalThis.localStorage.getItem(OPERATOR_TOKEN_STORAGE_KEY) === refusedToken)
+      globalThis.localStorage.removeItem(OPERATOR_TOKEN_STORAGE_KEY);
   } catch {
     // Storage may be unavailable; in-memory access is still cleared.
   }
@@ -142,15 +179,16 @@ export async function apiOperatorGet<T>(path: string): Promise<T> {
   if (!path.startsWith("/api/") || path.includes("\\"))
     throw new Error("Invalid private API path.");
   await loadOperatorToken();
-  const read = () =>
+  const read = (token: string | undefined) =>
     request<T>(path, {
       headers: {
         accept: "application/json",
-        ...(operatorToken ? { [OPERATOR_HEADER]: operatorToken } : {}),
+        ...(token ? { [OPERATOR_HEADER]: token } : {}),
       },
     });
+  const token = operatorToken;
   try {
-    return await read();
+    return await read(token);
   } catch (error) {
     if (
       !(error instanceof ApiError) ||
@@ -158,9 +196,9 @@ export async function apiOperatorGet<T>(path: string): Promise<T> {
       (error.body as { error?: unknown } | undefined)?.error !== OPERATOR_TOKEN_REQUIRED
     )
       throw error;
-    forgetOperatorToken();
-    await loadOperatorToken();
-    return read();
+    forgetRefusedOperatorToken(token);
+    await loadOperatorToken(true);
+    return read(operatorToken);
   }
 }
 
@@ -185,16 +223,17 @@ const PNG_TYPE = /^image\/png/;
 
 async function operatorPng(path: string): Promise<Blob> {
   await loadOperatorToken();
-  const read = () =>
+  const read = (token: string | undefined) =>
     send(path, {
       credentials: "same-origin",
-      headers: operatorToken ? { [OPERATOR_HEADER]: operatorToken } : {},
+      headers: token ? { [OPERATOR_HEADER]: token } : {},
     });
-  let response = await read();
+  const token = operatorToken;
+  let response = await read(token);
   if (response.status === 401) {
-    forgetOperatorToken();
-    await loadOperatorToken();
-    response = await read();
+    forgetRefusedOperatorToken(token);
+    await loadOperatorToken(true);
+    response = await read(operatorToken);
   }
   if (!response.ok) throw await errorOf(response);
   const type = response.headers.get("content-type") ?? "";
@@ -224,18 +263,19 @@ async function apiWrite<T>(
 ): Promise<T> {
   if (operatorTokenLoad) await operatorTokenLoad;
   const jsonBody = method === "DELETE" ? undefined : JSON.stringify(body);
-  const write = () =>
+  const write = (token: string | undefined) =>
     request<T>(path, {
       method,
       headers: {
         ...(method === "DELETE" ? {} : { "content-type": "application/json" }),
         accept: "application/json",
-        ...(operatorToken === undefined ? {} : { [OPERATOR_HEADER]: operatorToken }),
+        ...(token === undefined ? {} : { [OPERATOR_HEADER]: token }),
       },
       ...(method === "DELETE" ? {} : { body: jsonBody }),
     });
+  const token = operatorToken;
   try {
-    return await write();
+    return await write(token);
   } catch (error) {
     // request parsed the error body once; preserve it for callers if this is not recoverable.
     if (
@@ -244,8 +284,8 @@ async function apiWrite<T>(
       (error.body as { error?: unknown } | undefined)?.error !== OPERATOR_TOKEN_REQUIRED
     )
       throw error;
-    forgetOperatorToken();
-    await loadOperatorToken();
-    return write(); // Only one retry, including when the bootstrap failed.
+    forgetRefusedOperatorToken(token);
+    await loadOperatorToken(true);
+    return write(operatorToken); // Only one retry, including when the bootstrap failed.
   }
 }
