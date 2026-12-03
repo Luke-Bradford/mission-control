@@ -1379,6 +1379,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       seatMode: deps.seatMode ?? (() => "read-only"),
       ...(deps.seatGrants === undefined ? {} : { seatGrants: deps.seatGrants }),
       ...(deps.runGrants === undefined ? {} : { runGrants: deps.runGrants }),
+      onToolsList: (runId) => deps.supervisor?.mcpToolsListed?.(runId),
       onToolCall: (c) => store.recordToolCall({ ...c, at: now() }),
     });
   }
