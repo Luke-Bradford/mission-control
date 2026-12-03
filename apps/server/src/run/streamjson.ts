@@ -114,6 +114,7 @@ interface DigestState {
   taskCalls: Map<string, { name: string; input: Json }>;
   appliedTasks: Set<string>;
   lastEventAt: number | null;
+  lastOutputAt: number | null;
   contextTokens: number | null;
   /** Codex reports its context limit independently of a model name. */
   contextWindow: number | null;
@@ -190,6 +191,7 @@ const emptyDigestState = (): DigestState => ({
   taskCalls: new Map(),
   appliedTasks: new Set(),
   lastEventAt: null,
+  lastOutputAt: null,
   contextTokens: null,
   contextWindow: null,
   windows: null,
@@ -463,6 +465,11 @@ function noteMessageText(d: DigestState, id: string | null, text: string): void 
   d.lastMessage = cleanText(d.lastMessageParts.join(" "), SEAT_LAST_MESSAGE_MAX);
 }
 
+/** Moves the assistant-output time forward. */
+function noteOutput(d: DigestState, at: number): void {
+  if (d.lastOutputAt === null || at > d.lastOutputAt) d.lastOutputAt = at;
+}
+
 /** An assistant or user frame's content blocks: tool calls, tool results, usage, timestamps. */
 function digestFrame(d: DigestState, ev: Json): void {
   const at = timeOf(ev.timestamp);
@@ -470,6 +477,7 @@ function digestFrame(d: DigestState, ev: Json): void {
   const top = isTopLevel(ev);
   const msg = isObj(ev.message) ? ev.message : null;
   const content = msg && Array.isArray(msg.content) ? msg.content : [];
+  if (ev.type === "assistant" && top && at !== null) noteOutput(d, at);
 
   if (ev.type === "user" && top && at !== null) d.asked = at;
   if (ev.type === "assistant" && top && msg) {
@@ -663,6 +671,7 @@ function buildDigest(d: DigestState, model: string | null): RunDigest {
     toolCalls: d.toolCalls,
     turns: d.turns.size,
     lastEventAt: d.lastEventAt,
+    lastOutputAt: d.lastOutputAt,
     model,
     contextTokens: d.contextTokens,
     contextWindow: d.contextWindow ?? window ?? null,
@@ -725,6 +734,7 @@ function foldCodex(
         : (d.codexTurns.get(threadId) ?? null);
   if ((ev.method === "item/started" || ev.method === "item/completed") && isObj(p.item)) {
     const item = p.item;
+    if (item.type !== "userMessage") noteOutput(d, at);
     const id = str(item.id);
     if (id === null) return;
     const key = `${p.threadId}:${id}`;
@@ -772,6 +782,7 @@ function foldCodex(
       }
     }
   } else if (ev.method === "item/commandExecution/outputDelta") {
+    noteOutput(d, at);
     const itemId = str(p.itemId);
     const output = str(p.progress);
     if (itemId !== null && output !== null)
