@@ -98,6 +98,7 @@ import {
   loopStepSetting,
   loopStepSettingRefusedText,
   MC_TMP_DIR_NAME,
+  MC_TOOLS_NOT_LOADED,
   MCP_PATH,
   type McToolName,
   type ModelAdvice,
@@ -719,6 +720,9 @@ interface AccountTransfer {
   handoffSessionId?: string;
   queued?: [string, string][];
 }
+
+/** A second `mc` load failure on one ticket within this window is the restart's, not a new first. */
+const MCP_LOAD_RETRY_WINDOW_MS = 10 * 60_000;
 
 export interface StartRunOptions {
   loop?: RunLoop;
@@ -2078,6 +2082,51 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     dialogTimers.set(runId, timer);
   }
 
+  /** Tickets whose run already lost its `mc` tools once: a second failure is FLIGHT's to read. */
+  const mcpLoadFailures = new Map<string, { n: number; at: number }>();
+
+  /**
+   * A run whose `mc` server failed to load cannot commit, test or report. End it with the named
+   * reason and start the ticket again once; the second failure leaves the seat in error and calls
+   * FLIGHT. The restart is the ordinary start, so its checks still apply.
+   */
+  async function mcpToolsNotLoaded(l: Live): Promise<void> {
+    const { run, info } = l;
+    const seatId = info.seat.id;
+    if (runGone(run.id, seatId) || l.ending !== null) return;
+    const key = `${seatId}:${run.ticket ?? run.id}`;
+    const prior = mcpLoadFailures.get(key);
+    const failures = prior !== undefined && now() - prior.at < MCP_LOAD_RETRY_WINDOW_MS ? 2 : 1;
+    mcpLoadFailures.set(key, { n: failures, at: now() });
+    const issue = run.ticket === null ? NaN : Number(run.ticket.split("#").pop());
+    noteMissingReport(
+      info,
+      run,
+      { code: null, signal: null, lastStderr: null, error: MC_TOOLS_NOT_LOADED },
+      null,
+      now(),
+    );
+    await endRunByEngine(run.id);
+    let again = "";
+    if (failures === 1 && Number.isInteger(issue)) {
+      try {
+        await startRun(seatId, issue);
+        return;
+      } catch (err) {
+        again = `; starting it again failed: ${errText(err)}`;
+      }
+    }
+    mcpLoadFailures.delete(key);
+    setSeat(seatId, { state: "error", reason: MC_TOOLS_NOT_LOADED });
+    recordSeatCall(store, info.repo.id, {
+      seat: seatId,
+      reason: `${MC_TOOLS_NOT_LOADED} (run #${run.seq}, started again once)${again}`,
+      ref: run.ticket,
+      at: now(),
+    });
+    bus.emit("attention");
+  }
+
   function onEvent(l: Live, e: SessionEvent): void {
     switch (e.kind) {
       case "init":
@@ -2087,6 +2136,11 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
           store.upsertRun(l.run);
           setSeat(l.info.seat.id, { cliSessionId: e.sessionId });
         }
+        break;
+      case "mcp-load-failed":
+        void mcpToolsNotLoaded(l).catch((err: unknown) =>
+          log(`${l.info.seat.id}: could not handle failed mc tools: ${errText(err)}`),
+        );
         break;
       case "needs-input":
         l.inTurn = true;
