@@ -445,11 +445,15 @@ export function parsePanes(text: string): string[] {
   return out;
 }
 
-/** The panels `cmux list-panels` names, across the JSON shapes released so far. */
+/**
+ * The panels `cmux list-panels` names. cmux prints them under `surfaces`, each with a `ref` such as
+ * `surface:3` (the id `close-surface` takes) and no url; `panels` is read as the older shape.
+ */
 export function parsePanels(text: string): CmuxPanel[] {
   const out: CmuxPanel[] = [];
-  for (const panel of rowsOf(text, "panels")) {
-    const id = pick(panel, "id", "uuid", "surface_id", "surfaceId", "ref", "handle");
+  const surfaces = rowsOf(text, "surfaces");
+  for (const panel of surfaces.length > 0 ? surfaces : rowsOf(text, "panels")) {
+    const id = pick(panel, "ref", "handle", "id", "uuid", "surface_id", "surfaceId");
     if (typeof id !== "string" || id === "") continue;
     const type = pick(panel, "type", "surface_type", "surfaceType", "kind");
     const url = pick(panel, "url", "address");
@@ -798,7 +802,15 @@ export function createCmux(
     async panels(ws) {
       const r = await cmux(["--json", "list-panels", "--workspace", ws]);
       if (r.code !== 0) throw failed("list-panels", r);
-      return parsePanels(r.stdout);
+      const panels = parsePanels(r.stdout);
+      // The list carries no url: ask each browser surface for its own
+      for (const panel of panels) {
+        if (panel.type !== "browser" || panel.url !== null) continue;
+        const u = await cmux(["browser", "url", "--surface", panel.id]);
+        const url = u.stdout.trim();
+        if (u.code === 0 && url !== "") panel.url = url;
+      }
+      return panels;
     },
     async ensure() {
       let state = await ping();

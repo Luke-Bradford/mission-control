@@ -8,6 +8,7 @@ import {
   parseCmuxEvent,
   parseHookSessions,
   parseInbox,
+  parsePanels,
   parsePanes,
   parseStatuses,
   parseWindows,
@@ -120,6 +121,25 @@ describe("cmux parsers", () => {
       { workspaceId: "w", text: "hi", read: false },
       { workspaceId: "v", text: "old", read: true },
     ]);
+  });
+
+  it("reads list-panels' surfaces by ref, not by their uuid, with no url", () => {
+    const text = JSON.stringify({
+      surfaces: [
+        { id: "8a1b2c3d-0000-4000-8000-000000000001", ref: "surface:3", type: "terminal" },
+        { id: "9c2d3e4f-0000-4000-8000-000000000002", ref: "surface:4", type: "browser" },
+      ],
+    });
+    expect(parsePanels(text)).toEqual([
+      { id: "surface:3", type: "terminal", url: null },
+      { id: "surface:4", type: "browser", url: null },
+    ]);
+  });
+
+  it("still reads the older panels shape, with its url", () => {
+    expect(
+      parsePanels(JSON.stringify({ panels: [{ id: "p1", type: "browser", url: "http://x" }] })),
+    ).toEqual([{ id: "p1", type: "browser", url: "http://x" }]);
   });
 
   it("reads the windows cmux has open", () => {
