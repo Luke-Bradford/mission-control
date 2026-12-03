@@ -26,7 +26,6 @@ import {
 import {
   answerCmuxDialog,
   attachCmuxSession,
-  claudeShownOnScreen,
   CMUX_DIALOG_CHANGED,
   CMUX_DIALOG_GONE,
   CMUX_DIALOG_NO_OPTION,
@@ -42,6 +41,7 @@ import {
   CMUX_STOPPED_BY_HUB,
   CMUX_TOOL_REFUSED_TEXT,
   CMUX_TRUST_QUIT,
+  claudeShownOnScreen,
   claudeTranscript,
   cmuxDialogId,
   cmuxDialogReason,
@@ -392,9 +392,9 @@ describe("claudeShownOnScreen", () => {
   const frame = [rule, "❯ ", rule, "  ? for shortcuts"];
   it("sees a live Claude's frame at the bottom of the screen", () => {
     expect(claudeShownOnScreen(frame.join("\n"))).toBe(true);
-    expect(claudeShownOnScreen([...frame.slice(0, 3), "  ⏵⏵ bypass permissions on"].join("\n"))).toBe(
-      true,
-    );
+    expect(
+      claudeShownOnScreen([...frame.slice(0, 3), "  ⏵⏵ bypass permissions on"].join("\n")),
+    ).toBe(true);
     expect(claudeShownOnScreen("✻ Working… (esc to interrupt)")).toBe(true);
   });
 
