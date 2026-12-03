@@ -2106,11 +2106,42 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     const run = store.run(l.run.id) ?? l.run;
     const seatId = info.seat.id;
     if (runGone(run.id, seatId) || l.ending !== null) return;
-    const key = `${seatId}:${run.ticket ?? run.id}`;
+    const reviewId = run.reviewId ?? null;
+    const key = `${seatId}:${reviewId === null ? (run.ticket ?? run.id) : `review-${reviewId}`}`;
     const prior = mcpLoadFailures.get(key);
     const failures = prior !== undefined && now() - prior.at < MCP_LOAD_RETRY_WINDOW_MS ? 2 : 1;
     mcpLoadFailures.set(key, { n: failures, at: now() });
     mcpToolsListed(run.id);
+    if (reviewId !== null) {
+      // a review starts again through the engine's own path: queued, then started once more
+      noteMissingReport(
+        info,
+        run,
+        { code: null, signal: null, lastStderr: null, error: MC_TOOLS_NOT_LOADED },
+        null,
+        now(),
+      );
+      await endRunByEngine(run.id);
+      const at = now();
+      if (failures === 1) {
+        store.setReviewState(reviewId, ["running", "starting"], "queued", { at });
+        bus.emit("attention");
+        return;
+      }
+      mcpLoadFailures.delete(key);
+      store.setReviewState(reviewId, ["running", "starting"], "failed", {
+        at,
+        failure: MC_TOOLS_NOT_LOADED,
+      });
+      recordSeatCall(store, info.repo.id, {
+        seat: seatId,
+        reason: `${MC_TOOLS_NOT_LOADED} (review run #${run.seq}, started again once)`,
+        ref: run.ticket,
+        at,
+      });
+      bus.emit("attention");
+      return;
+    }
     const issue = run.ticket === null ? NaN : Number(run.ticket.split("#").pop());
     const def = seatDef(info.seat);
     // Only a fresh ticket run starts over cleanly. A review, a resumed or woken run holds loop
