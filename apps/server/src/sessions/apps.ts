@@ -93,6 +93,7 @@ export interface CrewApps {
     workspace: string;
     worktree: string;
     panes: string[];
+    urls: string[];
   }[];
 }
 /** The id of the seat's own cmux workspace (named `<seat> · …`), or null when none is open. */
@@ -126,6 +127,16 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
       portStart: number;
       apps: { pane: string; url: string; answers: boolean | null }[];
       restartedAt?: number;
+    }
+  >();
+  /** A pane becomes visible before a start finishes. Reconciliation must retain it meanwhile. */
+  const starting = new Map<
+    string,
+    {
+      runId: string;
+      workspace: string;
+      worktree: string;
+      apps: { pane: string; url: string; answers: boolean | null }[];
     }
   >();
   const repoOf = (id: string) => deps.repos().find((repo) => repo.id === id);
@@ -287,6 +298,7 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
     const startPort = portStart(seat.id);
     const backendPort = startPort + BACKEND_OFFSET;
     const apps: { pane: string; url: string; answers: boolean | null }[] = [];
+    starting.set(seatId, { runId: seat.runId, workspace, worktree: seat.worktree, apps });
     // panes and both statuses are one start: any failure undoes all of it
     try {
       for (const [index, entry] of repo.commands.entries()) {
@@ -307,6 +319,7 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
       );
       await clearStatuses(workspace);
       reservedPorts.delete(seatId);
+      starting.delete(seatId);
       save();
       throw error;
     }
@@ -319,6 +332,7 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
       apps,
       restartedAt,
     });
+    starting.delete(seatId);
     save();
     deps.log?.(`Started ${seatId}'s ${repo.id} app panes.`);
   };
@@ -451,12 +465,13 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
       });
     },
     layout() {
-      return [...running].map(([seatId, app]) => ({
+      return [...running, ...starting].map(([seatId, app]) => ({
         seatId,
         runId: app.runId,
         workspace: app.workspace,
         worktree: app.worktree,
         panes: app.apps.map((entry) => entry.pane),
+        urls: app.apps.map((entry) => entry.url),
       }));
     },
   };

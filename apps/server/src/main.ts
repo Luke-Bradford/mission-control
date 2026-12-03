@@ -754,12 +754,29 @@ export async function main(): Promise<void> {
         });
   // one `cmux sessions` reading for the whole hub: every seat's driver and the Sessions page share it
   const cmuxSessions = createCmuxSessionsCache();
+  let crewApps: ReturnType<typeof createCrewApps> | null = null;
+  const liveAppLayout = () => {
+    const liveRuns = new Map(
+      store
+        .liveSeatRuns()
+        .map(({ seatId, worktree, run }) => [seatId, { worktree, runId: run.id }]),
+    );
+    return Object.fromEntries(
+      (crewApps?.layout() ?? []).flatMap((app) => {
+        const live = liveRuns.get(app.seatId);
+        if (live === undefined || live.runId !== app.runId || live.worktree !== app.worktree)
+          return [];
+        return [[app.seatId, { panes: app.panes, urls: app.urls }]];
+      }),
+    );
+  };
   supervisor = createSupervisor({
     // every Claude seat runs as a cmux workspace the operator can see, type into and clear
     // a preview hub never touches the live cmux: no anchor, tab, seat workspace or close
     ...(preview ? {} : { cmuxCommand: [CMUX_COMMAND] }),
     cmuxOptions: { sessions: cmuxSessions },
     hubUrl: `http://${HOST}:${port}`,
+    appLayout: liveAppLayout,
     auditPack: (seatId) =>
       buildAuditPack({ config, store, busy: supervisor.busy(), now: Date.now(), seatId }),
     flightEnvironment: async () => ({
@@ -883,7 +900,6 @@ export async function main(): Promise<void> {
       );
     });
   };
-  let crewApps: ReturnType<typeof createCrewApps> | null = null;
   let seatTerminal: SeatTerminal | null = null;
   const mcDeps: McToolsDeps = {
     crewApps: () => crewApps,
@@ -1223,19 +1239,6 @@ export async function main(): Promise<void> {
   const tidyCmuxWorkspaces = async () => {
     if (preview || config.crew === undefined) return;
     await liveCmux.ensure();
-    const liveRuns = new Map(
-      store
-        .liveSeatRuns()
-        .map(({ seatId, worktree, run }) => [seatId, { worktree, runId: run.id }]),
-    );
-    const appPanels = Object.fromEntries(
-      (crewApps?.layout() ?? []).flatMap((app) => {
-        const live = liveRuns.get(app.seatId);
-        if (live === undefined || live.runId !== app.runId || live.worktree !== app.worktree)
-          return [];
-        return [[app.seatId, app.panes]];
-      }),
-    );
     await reconcileCmuxSeatWorkspaces({
       cmux: liveCmux,
       store,
@@ -1248,9 +1251,18 @@ export async function main(): Promise<void> {
         }));
       }),
       hubUrl: `http://${HOST}:${port}`,
-      appPanels,
+      appLayout: liveAppLayout,
     });
   };
+  // App ownership ends with the run. Stop its panes first, then restore the one-pane layout now
+  // instead of waiting for the ten-minute safety sweep.
+  supervisor.on((event) => {
+    if (event.kind !== "run-ended" || preview) return;
+    void (async () => {
+      await crewApps?.tick();
+      await tidyCmuxWorkspaces();
+    })().catch((error) => log(`Cmux workspace tidy failed after run end: ${String(error)}`));
+  });
   const terminalDir = terminalScratchDir(dbPath);
   seatTerminal = createSeatTerminal({
     cmux,
@@ -1631,9 +1643,6 @@ export async function main(): Promise<void> {
       .catch((error) => log(`Seat terminal tick failed: ${String(error)}`));
     trackTimer(
       setInterval(() => {
-        void tidyCmuxWorkspaces().catch((error) =>
-          log(`Cmux workspace tidy failed: ${String(error)}`),
-        );
         void crewApps?.tick().catch((error) => log(`Crew app tick failed: ${String(error)}`));
         void seatTerminal
           ?.tick(

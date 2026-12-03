@@ -24,17 +24,36 @@ async function tidyPanels(
   input: { cmux: Cmux; store: Settings; hubUrl: string },
   workspace: string,
   keep: (panel: Awaited<ReturnType<Cmux["panels"]>>[number], index: number) => boolean,
-): Promise<void> {
+): Promise<boolean> {
   const panels = await input.cmux.panels(workspace);
+  let kept = false;
   for (const [index, panel] of panels.entries()) {
-    if (keep(panel, index)) continue;
+    if (keep(panel, index)) {
+      kept = true;
+      continue;
+    }
     await input.cmux.closePane(workspace, panel.id);
     input.store.addHubEvent(
       `Closed leftover cmux panel ${panel.id} in hub workspace ${workspace}.`,
       Date.now(),
     );
   }
+  return kept;
 }
+
+const sameOrigin = (left: string | null, right: string): boolean => {
+  if (left === null) return false;
+  try {
+    return new URL(left).origin === new URL(right).origin;
+  } catch {
+    return false;
+  }
+};
+
+export type CmuxSeatAppLayout = Readonly<{
+  panes: readonly string[];
+  urls: readonly string[];
+}>;
 
 /** Reconciles only workspace ids previously written by the hub; operator workspaces are not touched. */
 export async function reconcileCmuxSeatWorkspaces(input: {
@@ -42,8 +61,8 @@ export async function reconcileCmuxSeatWorkspaces(input: {
   store: Settings;
   seats: readonly { id: string; repo: string; cwd: string }[];
   hubUrl: string;
-  /** Surfaces the app tool recorded for runs still owned by a seat. */
-  appPanels?: Readonly<Record<string, readonly string[]>>;
+  /** Reads live app panes inside the serialized reconciliation, after any app start. */
+  appLayout?: () => Readonly<Record<string, CmuxSeatAppLayout>>;
 }): Promise<Record<string, string>> {
   const key = input.store as object;
   const previous = reconciliationTails.get(key) ?? Promise.resolve();
@@ -65,7 +84,7 @@ async function reconcile(input: {
   store: Settings;
   seats: readonly { id: string; repo: string; cwd: string }[];
   hubUrl: string;
-  appPanels?: Readonly<Record<string, readonly string[]>>;
+  appLayout?: () => Readonly<Record<string, CmuxSeatAppLayout>>;
 }): Promise<Record<string, string>> {
   const group = await input.cmux.ensureWorkspaceGroup({
     name: MISSION_CONTROL_GROUP_NAME,
@@ -105,20 +124,20 @@ async function reconcile(input: {
     present.delete(savedAnchor);
   }
   if (savedAnchor !== anchor) input.store.setSetting(anchorWorkspaceKey, anchor);
-  // The anchor can survive a failed browser open. Record browser setup only once cmux accepted it,
-  // so the next startup retries instead of leaving the hub page absent forever.
-  if (input.store.getSetting(browserAnchorWorkspaceKey) !== anchor) {
-    await input.cmux.openBrowser(anchor, input.hubUrl);
-    input.store.setSetting(browserAnchorWorkspaceKey, anchor);
-  }
   // The anchor is hub-owned: its one browser tab is the live hub page. Restored tabs have new ids,
-  // so select by the address, not a persisted surface id.
+  // so select by origin, not a persisted surface id or the current route.
   let keptHubPage = false;
   await tidyPanels(input, anchor, (panel) => {
-    if (panel.url !== input.hubUrl || keptHubPage) return false;
+    if (!sameOrigin(panel.url, input.hubUrl) || keptHubPage) return false;
     keptHubPage = true;
     return true;
   });
+  // A restored browser may be gone even though the old setup marker remains. Reopen it now,
+  // rather than leaving the anchor blank until another start.
+  if (!keptHubPage) {
+    await input.cmux.openBrowser(anchor, input.hubUrl);
+    input.store.setSetting(browserAnchorWorkspaceKey, anchor);
+  }
   if (!group.workspaceIds.includes(anchor)) await input.cmux.addToWorkspaceGroup(group.id, anchor);
   for (const seat of input.seats) {
     let workspace = known[seat.id];
@@ -138,8 +157,15 @@ async function reconcile(input: {
     // Pane ids change when cmux restores a workspace. The first panel is its session pane; no
     // other terminal or browser pane exists without a live app record, which a later app start
     // recreates. This deliberately does not inspect any unregistered operator workspace.
-    const appPanels = new Set(input.appPanels?.[seat.id] ?? []);
-    await tidyPanels(input, workspace, (panel, index) => index === 0 || appPanels.has(panel.id));
+    const app = input.appLayout?.()[seat.id];
+    const appPanels = new Set(app?.panes ?? []);
+    let keptAppBrowser = false;
+    await tidyPanels(input, workspace, (panel, index) => {
+      if (index === 0 || appPanels.has(panel.id)) return true;
+      if (keptAppBrowser || !app?.urls.some((url) => sameOrigin(panel.url, url))) return false;
+      keptAppBrowser = true;
+      return true;
+    });
     if (!group.workspaceIds.includes(workspace))
       await input.cmux.addToWorkspaceGroup(group.id, workspace);
     const status = await input.cmux.statuses(workspace);

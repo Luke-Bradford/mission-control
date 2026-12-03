@@ -281,6 +281,7 @@ import {
   writeCliCheckTask,
 } from "./cli-check.ts";
 import { type Cmux, CmuxError, type CmuxOptions, createCmux } from "./cmux.ts";
+import type { CmuxSeatAppLayout } from "./cmux-seat-workspaces.ts";
 import { cmuxSeatWorkspaceKey, reconcileCmuxSeatWorkspaces } from "./cmux-seat-workspaces.ts";
 import {
   answerCmuxDialog,
@@ -608,6 +609,8 @@ export interface SupervisorDeps {
   cmuxOptions?: CmuxOptions;
   /** The browser surface shown in the Mission Control group anchor. */
   hubUrl?: string;
+  /** Live app panes and addresses, read inside cmux reconciliation's serialized tail. */
+  appLayout?: () => Readonly<Record<string, CmuxSeatAppLayout>>;
   /** Default "codex"; its version and app-server are run through the same binary. */
   codexCommand?: string;
   /** Defaults to ~/.codex/auth.json; tests supply an isolated fake login. */
@@ -1426,6 +1429,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         }));
       }),
       hubUrl: deps.hubUrl ?? "http://127.0.0.1",
+      appLayout: deps.appLayout,
     });
   }
 

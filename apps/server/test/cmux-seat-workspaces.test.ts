@@ -258,4 +258,83 @@ describe("durable cmux seat workspaces", () => {
     expect(fake.state().closedSurfaces).toEqual(["stray"]);
     store.close();
   });
+
+  it("keeps a hub sub-route and recreates a missing anchor browser", async () => {
+    dir = mkdtempSync(join(tmpdir(), "mc-cmux-seat-group-"));
+    const store = new Store(join(dir, "mc.sqlite"));
+    store.setSetting("cmux.mission-control-anchor", "anchor");
+    store.setSetting("cmux.mission-control-browser-anchor", "anchor");
+    const fake = fakeCmux(dir, {
+      workspaces: [{ id: "anchor", ref: "workspace:1", name: "Mission Control" }],
+      groups: [
+        {
+          ref: "workspace_group:1",
+          external_id: "mission-control",
+          name: "Mission Control",
+          anchor_workspace_ref: "workspace:1",
+          member_workspace_refs: ["workspace:1"],
+        },
+      ],
+      panels: [
+        { id: "hub", workspace_id: "anchor", type: "browser", url: "http://hub.test/tickets/1/" },
+      ],
+    });
+    await reconcileCmuxSeatWorkspaces({
+      cmux: fake.cmux,
+      store,
+      seats: [],
+      hubUrl: "http://hub.test",
+    });
+    expect(fake.state().closedSurfaces ?? []).toEqual([]);
+    fake.patch((state) => {
+      state.panels = [];
+    });
+    await reconcileCmuxSeatWorkspaces({
+      cmux: fake.cmux,
+      store,
+      seats: [],
+      hubUrl: "http://hub.test",
+    });
+    expect(fake.state().panes).toContainEqual({
+      ws: "anchor",
+      type: "browser",
+      url: "http://hub.test",
+    });
+    store.close();
+  });
+
+  it("keeps live app panes and one browser tab at the app address", async () => {
+    dir = mkdtempSync(join(tmpdir(), "mc-cmux-seat-group-"));
+    const store = new Store(join(dir, "mc.sqlite"));
+    const fake = fakeCmux(dir, {
+      workspaces: [{ id: "seat", ref: "workspace:1", name: "guido-1 · mission-control" }],
+      panels: [
+        { id: "session", workspace_id: "seat", type: "terminal" },
+        { id: "live-app", workspace_id: "seat", type: "terminal" },
+        {
+          id: "app-browser",
+          workspace_id: "seat",
+          type: "browser",
+          url: "http://127.0.0.1:3000/page",
+        },
+        {
+          id: "extra-browser",
+          workspace_id: "seat",
+          type: "browser",
+          url: "http://127.0.0.1:3000/other",
+        },
+      ],
+    });
+    store.setSetting("cmux.seat-workspaces", JSON.stringify({ "guido-1": "seat" }));
+    store.setSetting(cmuxSeatWorkspaceKey("guido-1"), "seat");
+    await reconcileCmuxSeatWorkspaces({
+      cmux: fake.cmux,
+      store,
+      seats: [{ id: "guido-1", repo: "mission-control", cwd: dir }],
+      hubUrl: "http://hub.test",
+      appLayout: () => ({ "guido-1": { panes: ["live-app"], urls: ["http://127.0.0.1:3000"] } }),
+    });
+    expect(fake.state().closedSurfaces).toEqual(["extra-browser"]);
+    store.close();
+  });
 });

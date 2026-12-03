@@ -74,6 +74,26 @@ describe("crew apps", () => {
       "http://127.0.0.1:5173 starting · http://127.0.0.1:5182 starting",
     );
   });
+  it("keeps a pane in the layout while its app start is still running", async () => {
+    const pane = cmux();
+    let finishSecond!: (pane: string) => void;
+    pane.newPane.mockResolvedValueOnce("first-pane").mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishSecond = resolve;
+        }),
+    );
+    const apps = createCrewApps({
+      cmux: pane,
+      repos: () => [{ id: "ebull", commands: CREW_APP_DEFAULTS.ebull ?? [] }],
+      seats: () => [seat],
+    });
+    const starting = apps.start(seat.id);
+    await vi.waitFor(() => expect(pane.newPane).toHaveBeenCalledTimes(2));
+    expect(apps.layout()).toMatchObject([{ seatId: seat.id, panes: ["first-pane"] }]);
+    finishSecond("second-pane");
+    await starting;
+  });
   it("closes panes only when their worktree is removed", async () => {
     const pane = cmux();
     const apps = createCrewApps({
