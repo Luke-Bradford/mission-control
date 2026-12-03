@@ -14,6 +14,9 @@ const PROCESS_SUITES = [
   "apps/server/test/runtime-session.test.ts",
 ];
 
+// Every server test file first runs this: no live cmux or browser reachable from a test (#2468).
+const SERVER_SETUP = ["apps/server/test/setup-no-live-cmux.ts"];
+
 // CI workers: the smaller of 2 and cores - 1 (Vitest's default), never below 1.
 const CI_WORKERS = Math.max(1, Math.min(2, availableParallelism() - 1));
 // Logged so the CI log shows the real runner size (#1468): on 2 CPUs the cap equals the default.
@@ -40,6 +43,7 @@ export default defineConfig({
           environment: "node",
           include: ["apps/server/test/**/*.test.ts"],
           exclude: PROCESS_SUITES,
+          setupFiles: SERVER_SETUP,
           // A loaded CI shard ran tests that take 0.1–0.5 s here past vitest's 5 s default (24 Oct).
           testTimeout: 15_000,
         },
@@ -49,6 +53,7 @@ export default defineConfig({
           name: "server-process",
           environment: "node",
           include: PROCESS_SUITES,
+          setupFiles: SERVER_SETUP,
           testTimeout: 15_000,
           // one fork runs the files in turn (a project can't set fileParallelism)
           poolOptions: { forks: { singleFork: true } },

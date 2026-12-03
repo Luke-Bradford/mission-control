@@ -1,4 +1,5 @@
 import "./temp-home.ts";
+import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +8,7 @@ import { OPERATOR_HEADER } from "@mc/core";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AppDeps } from "../src/api.ts";
+import { OPEN_STUBBED_ENV } from "../src/runtime/test-floor.ts";
 
 /**
  * A work Mac's hub (docs/runbooks/work-mac.md): a fresh clone started with no config file, a new
@@ -27,6 +29,22 @@ const seen = vi.hoisted(() => ({
   github: [] as { url: string; method: string; body: string }[],
   seatStarts: [] as string[],
 }));
+
+const openedUrls = vi.hoisted(() => vi.fn());
+// The live hub opens a one-time sign-in tab with `open`: record it, never run it.
+vi.mock("node:child_process", async (original) => {
+  const real = await original<typeof import("node:child_process")>();
+  return {
+    ...real,
+    execFile: ((...args: unknown[]) => {
+      if (args[0] !== "open") return (real.execFile as (...run: unknown[]) => unknown)(...args);
+      openedUrls(args[1]);
+      const callback = typeof args[2] === "function" ? args[2] : args[3];
+      if (typeof callback === "function") callback(null, "", "");
+      return undefined as unknown as ChildProcess;
+    }) as typeof real.execFile,
+  };
+});
 
 vi.mock("../src/api.ts", async (original) => {
   const real = await original<typeof import("../src/api.ts")>();
@@ -111,6 +129,7 @@ const realFetch = globalThis.fetch;
 
 beforeEach(async () => {
   vi.resetModules();
+  openedUrls.mockClear();
   Object.assign(seen, {
     app: null,
     deps: null,
@@ -150,6 +169,7 @@ beforeEach(async () => {
   vi.stubEnv("MC_LIVE_PORT", String(PORT));
   vi.stubEnv("MC_NO_LOOP_WRITES", "");
   vi.stubEnv("MC_CREW", "");
+  vi.stubEnv(OPEN_STUBBED_ENV, "1");
   signals = new Map(["SIGINT", "SIGTERM"].map((s) => [s, process.listeners(s)]));
 });
 
@@ -210,6 +230,11 @@ it("a hub started with no config writes the sessions-only starter, comes up on i
   expect(githubWrites()).toEqual([]);
   expect(seen.gh.filter((args) => args[0] !== "auth")).toEqual([]);
   expect(seen.seatStarts).toEqual([]);
+  // A live hub opens its one-time sign-in tab: it reached only the `open` stand-in, which ran
+  // nothing, so no tab reached a real browser.
+  expect(openedUrls).toHaveBeenCalledOnce();
+  const [[url]] = openedUrls.mock.calls[0] as [string[]];
+  expect(new URL(url ?? "").origin).toBe(`http://127.0.0.1:${PORT}`);
   // No seat or session was opened in cmux either.
   const cmuxLog = existsSync(`${seen.cmuxState}.log`)
     ? readFileSync(`${seen.cmuxState}.log`, "utf8")

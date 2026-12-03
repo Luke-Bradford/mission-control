@@ -181,6 +181,7 @@ import { watchPreviewParent } from "./runtime/preview-parent.ts";
 import { installHubErrorHandlers } from "./runtime/process-errors.ts";
 import { restoreRuns } from "./runtime/restore.ts";
 import { createSupervisor, type Supervisor } from "./runtime/supervisor.ts";
+import { mayOpenBrowser } from "./runtime/test-floor.ts";
 import { endUnconfiguredRuns, UNCONFIGURED_RUN_REASON } from "./runtime/unconfigured-runs.ts";
 import { createScheduler, refreshOnSeatFree } from "./scheduler.ts";
 import {
@@ -1720,7 +1721,7 @@ export async function main(): Promise<void> {
   watchdogTick();
   watchdogTimer = setInterval(watchdogTick, WATCHDOG_INTERVAL_MS);
   watchdogTimer.unref();
-  if (!preview && bootstrapCapability !== undefined) {
+  if (!preview && bootstrapCapability !== undefined && mayOpenBrowser()) {
     const operatorUrl = `http://${HOST}:${port}/?bootstrap=${encodeURIComponent(bootstrapCapability)}`;
     process.stdout.write(`Open Mission Control: ${operatorUrl}\n`);
     // This one-time, loopback-only URL gives the operator a signed-in tab after a restart.
