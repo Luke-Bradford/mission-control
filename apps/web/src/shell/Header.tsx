@@ -6,9 +6,10 @@ import {
   LOCK_HEADER_TITLE,
   lockHeaderText,
   type MachineSample,
+  OPERATOR_SIGN_IN_TAB_PATH,
 } from "@mc/core";
 import { type ReactNode, useEffect, useSyncExternalStore } from "react";
-import { isOperatorSignedOut, subscribeOperatorSession } from "../api.ts";
+import { apiPost, isOperatorSignedOut, subscribeOperatorSession } from "../api.ts";
 import { useNeedsCount } from "../attention.ts";
 import { useSecond } from "../clock.ts";
 import { useTestLock } from "../components/LockLines.tsx";
@@ -49,14 +50,7 @@ export function Header({ page }: { page: Page | null }) {
   return (
     <header className="top">
       {demo ? <DemoMarker /> : <span className="brand">MISSION CONTROL</span>}
-      {signedOut && (
-        <span
-          role="status"
-          aria-label="Signed out after a hub restart: use the tab the hub just opened."
-        >
-          Signed out after a hub restart: use the tab the hub just opened.
-        </span>
-      )}
+      {signedOut && <SignedOutNotice />}
       <nav className="tabs" aria-label="Pages">
         {TABS.map((t) =>
           t.page === "needs" ? (
@@ -84,6 +78,28 @@ export function Header({ page }: { page: Page | null }) {
         <Met />
       </span>
     </header>
+  );
+}
+
+const SIGNED_OUT_TEXT = "Signed out: your sign-in has expired.";
+
+/** The signed-out notice: its button asks the hub to open one sign-in tab. */
+function SignedOutNotice() {
+  const signIn = async () => {
+    try {
+      const { opened } = await apiPost<{ opened: boolean }>(OPERATOR_SIGN_IN_TAB_PATH);
+      if (!opened) toast("A sign-in tab was just opened; use it.");
+    } catch {
+      toast("The hub could not open a sign-in tab.");
+    }
+  };
+  return (
+    <span role="status" aria-label={SIGNED_OUT_TEXT}>
+      {SIGNED_OUT_TEXT}{" "}
+      <button type="button" className="ghost" onClick={() => void signIn()}>
+        Sign in
+      </button>
+    </span>
   );
 }
 
