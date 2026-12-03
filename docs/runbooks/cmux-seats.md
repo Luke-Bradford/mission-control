@@ -145,7 +145,7 @@ them, and then starts one real seat from the hub and watches it.
 
 ## A seat start that is slow, or stalls the hub
 
-The hub times each ticket run's start (not watch or audit starts) by step (the ticket read, rules and commands, eligibility checks, worktree, docs and skills, reference index, claim, launch) and watches the event loop meanwhile. A start of 5 s or more, or a loop stall of 1 s or more, writes one line to the hub log:
+The hub times each ticket start, failed ones included (not watch or audit starts), by step (the ticket read, rules and commands, eligibility checks, worktree, docs and skills, reference index, claim, launch) and watches the event loop meanwhile. A start of 5 s or more, or a loop stall of 1 s or more, writes one line to the hub log:
 
 ```
 guido-1: start took 7311ms (event loop stalled up to 1480ms): read the ticket 220ms, rules and commands 40ms, ...
@@ -153,4 +153,4 @@ guido-1: start took 7311ms (event loop stalled up to 1480ms): read the ticket 22
 
 To find the cause of a slow hub, start two seats together and grep the log for `start took`. The slowest step in the line is the one to fix. The stall figure is one maximum over the whole start, shared by starts that overlap, so it says the loop was blocked, not which step blocked it; a stall near zero means the slow step was waiting on GitHub or a process.
 
-A run whose `mc` tools did not load (failed, or still pending after 60 s) is ended with "the seat's Mission Control tools did not load". A fresh ticket run is started once more, and a second failure within 10 minutes leaves the seat in error and calls FLIGHT. A review is queued once more, and a second failure fails the review and calls FLIGHT. Any other run (resumed, woken, no ticket, or a scratch, watch or audit seat) is not restarted: the seat goes to error at once and FLIGHT is called.
+A run whose `mc` tools did not load (failed, or still pending after 60 s) is handled by kind. A fresh ticket run is ended with "the seat's Mission Control tools did not load" and started once more. A review is ended with that message and queued once more. A second failure within 10 minutes, or a restart that itself fails, puts the seat in error (for a review, fails the review) and calls FLIGHT. Any other run (resumed, woken, no ticket, or a scratch, watch or audit seat) is left as it is: the seat shows that message as an error and FLIGHT is called at once.
