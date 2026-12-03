@@ -132,6 +132,23 @@ describe("a seat run whose mc tools did not load", () => {
     }
   });
 
+  it("leaves a run alone when its tools were listed before the init that says mc is pending", async () => {
+    const s = fakeSessions();
+    const { sup } = make({ mcpPendingMs: 100 });
+    sup.start();
+    try {
+      const { runId } = await sup.startRun("guido-1", 42);
+      sup.mcpToolsListed?.(runId);
+      s.pend(0);
+      await new Promise((r) => setTimeout(r, 500));
+      expect(s.all).toHaveLength(1);
+      expect(store.run(runId)?.endedAt).toBeNull();
+    } finally {
+      await sup.stopAll();
+      s.launch.mockRestore();
+    }
+  });
+
   it("does not end or restart a run that is no fresh ticket run: the seat errors and FLIGHT is called", async () => {
     const s = fakeSessions();
     const { sup } = make();

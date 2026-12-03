@@ -398,6 +398,8 @@ export const SEAT_WORKSPACE_BUSY = "a Claude still runs in the seat's workspace 
 const CLOSE_SENT_WAIT_MS = 1000;
 /** A seat start slower than this, or one that stalls the event loop for LOOP_STALL_MS, is logged with its steps. */
 const START_SLOW_MS = 5000;
+/** How long a run is remembered as having listed its `mc` tools. */
+const MCP_LISTED_KEEP_MS = 10 * 60_000;
 const LOOP_STALL_MS = 1000;
 const RESUME_MODE_CHANGED = "could not resume: the seat's mode changed";
 /**
@@ -2095,9 +2097,23 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
   const mcpLoadFailures = new Map<string, { n: number; at: number }>();
   /** Runs whose `mc` was pending at init, until their CLI lists the tools. */
   const mcpPending = new Map<string, ReturnType<typeof setTimeout>>();
-  function mcpToolsListed(runId: string): void {
+  /**
+   * Runs whose CLI already listed the tools, with when. Under load the hub can answer `tools/list`
+   * before it reads the init line that says `mc` is pending; that late init must arm no timer.
+   * Entries older than MCP_LISTED_KEEP_MS are dropped as new ones come in.
+   */
+  const mcpListed = new Map<string, number>();
+  function clearMcpPending(runId: string): void {
     clearTimeout(mcpPending.get(runId));
     mcpPending.delete(runId);
+  }
+  function mcpToolsListed(runId: string): void {
+    const at = now();
+    for (const [id, listedAt] of mcpListed) {
+      if (at - listedAt > MCP_LISTED_KEEP_MS) mcpListed.delete(id);
+    }
+    mcpListed.set(runId, at);
+    clearMcpPending(runId);
   }
 
   /**
@@ -2115,7 +2131,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     const prior = mcpLoadFailures.get(key);
     const failures = prior !== undefined && now() - prior.at < MCP_LOAD_RETRY_WINDOW_MS ? 2 : 1;
     mcpLoadFailures.set(key, { n: failures, at: now() });
-    mcpToolsListed(run.id);
+    clearMcpPending(run.id);
     if (reviewId !== null) {
       // a review starts again through the engine's own path: queued, then started once more
       noteMissingReport(
@@ -2208,6 +2224,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         break;
       case "mcp-load-pending": {
         const runId = l.run.id;
+        if (mcpListed.has(runId)) break;
         const timer = setTimeout(() => {
           mcpPending.delete(runId);
           void mcpToolsNotLoaded(l).catch((err: unknown) =>
