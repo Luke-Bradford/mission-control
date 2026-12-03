@@ -8,6 +8,7 @@ import {
   appCommand,
   CREW_APP_DEFAULTS,
   createCrewApps,
+  liveCmuxAppLayout,
 } from "../src/sessions/apps.ts";
 
 const seat = {
@@ -26,6 +27,41 @@ const cmux = () => ({
   readPane: vi.fn().mockResolvedValue("ready"),
 });
 describe("crew apps", () => {
+  it("keeps only app panes still owned by a live run and worktree", () => {
+    const layout = liveCmuxAppLayout(
+      [{ seatId: "guido-eb", runId: "run-now", worktree: "/crew/now" }],
+      [
+        {
+          seatId: "guido-eb",
+          runId: "run-now",
+          workspace: "ws",
+          worktree: "/crew/now",
+          panes: ["live-pane"],
+          urls: ["http://127.0.0.1:5173"],
+        },
+        {
+          seatId: "guido-old",
+          runId: "old-run",
+          workspace: "old",
+          worktree: "/crew/old",
+          panes: ["stale-pane"],
+          urls: ["http://127.0.0.1:5174"],
+        },
+        {
+          seatId: "guido-eb",
+          runId: "run-now",
+          workspace: "ws",
+          worktree: "/crew/old",
+          panes: ["wrong-worktree"],
+          urls: ["http://127.0.0.1:5175"],
+        },
+      ],
+    );
+    expect(layout).toEqual({
+      "guido-eb": { panes: ["live-pane"], urls: ["http://127.0.0.1:5173"] },
+    });
+  });
+
   it("executes an app command with its assigned eBull environment", () => {
     const cwd = mkdtempSync(join(tmpdir(), "mc-crew-app-command-"));
     mkdirSync(join(cwd, "frontend"));

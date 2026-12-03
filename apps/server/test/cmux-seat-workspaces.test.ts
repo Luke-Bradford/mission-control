@@ -303,6 +303,41 @@ describe("durable cmux seat workspaces", () => {
     store.close();
   });
 
+  it("opens the hub page before closing an anchor's only terminal", async () => {
+    dir = mkdtempSync(join(tmpdir(), "mc-cmux-seat-group-"));
+    const store = new Store(join(dir, "mc.sqlite"));
+    store.setSetting("cmux.mission-control-anchor", "anchor");
+    const fake = fakeCmux(dir, {
+      workspaces: [{ id: "anchor", ref: "workspace:1", name: "Mission Control" }],
+      groups: [
+        {
+          ref: "workspace_group:1",
+          external_id: "mission-control",
+          name: "Mission Control",
+          anchor_workspace_ref: "workspace:1",
+          member_workspace_refs: ["workspace:1"],
+        },
+      ],
+      panels: [{ id: "t1", workspace_id: "anchor", type: "terminal" }],
+    });
+    await reconcileCmuxSeatWorkspaces({
+      cmux: fake.cmux,
+      store,
+      seats: [],
+      hubUrl: "http://hub.test",
+    });
+    const calls = fake.log().map((argv) => argv.join(" "));
+    expect(calls.findIndex((call) => call.includes("new-pane"))).toBeLessThan(
+      calls.findIndex((call) => call.includes("close-surface")),
+    );
+    expect(fake.state().panes).toContainEqual({
+      ws: "anchor",
+      type: "browser",
+      url: "http://hub.test",
+    });
+    store.close();
+  });
+
   it("keeps live app panes and one browser tab at the app address", async () => {
     dir = mkdtempSync(join(tmpdir(), "mc-cmux-seat-group-"));
     const store = new Store(join(dir, "mc.sqlite"));

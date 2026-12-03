@@ -87,14 +87,31 @@ export interface CrewApps {
     apps: { url: string; answers: boolean | null }[];
   }[];
   /** The live panel ids the workspace reconciler is allowed to retain. */
-  layout(): {
-    seatId: string;
-    runId: string | undefined;
-    workspace: string;
-    worktree: string;
-    panes: string[];
-    urls: string[];
-  }[];
+  layout(): CrewAppLayout[];
+}
+export interface CrewAppLayout {
+  seatId: string;
+  runId: string | undefined;
+  workspace: string;
+  worktree: string;
+  panes: string[];
+  urls: string[];
+}
+
+/** Keeps only app surfaces that still belong to the seat's current run and worktree. */
+export function liveCmuxAppLayout(
+  liveRuns: readonly { seatId: string; runId: string; worktree: string | null }[],
+  apps: readonly CrewAppLayout[],
+): Record<string, { panes: string[]; urls: string[] }> {
+  const current = new Map(liveRuns.map((run) => [run.seatId, run]));
+  return Object.fromEntries(
+    apps.flatMap((app) => {
+      const live = current.get(app.seatId);
+      if (live === undefined || live.runId !== app.runId || live.worktree !== app.worktree)
+        return [];
+      return [[app.seatId, { panes: app.panes, urls: app.urls }]];
+    }),
+  );
 }
 /** The id of the seat's own cmux workspace (named `<seat> · …`), or null when none is open. */
 export async function seatWorkspace(

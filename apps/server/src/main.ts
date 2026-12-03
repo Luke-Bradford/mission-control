@@ -183,7 +183,12 @@ import { restoreRuns } from "./runtime/restore.ts";
 import { createSupervisor, type Supervisor } from "./runtime/supervisor.ts";
 import { endUnconfiguredRuns, UNCONFIGURED_RUN_REASON } from "./runtime/unconfigured-runs.ts";
 import { createScheduler, refreshOnSeatFree } from "./scheduler.ts";
-import { CREW_APP_DEFAULTS, CREW_APP_STATE_SETTING, createCrewApps } from "./sessions/apps.ts";
+import {
+  CREW_APP_DEFAULTS,
+  CREW_APP_STATE_SETTING,
+  createCrewApps,
+  liveCmuxAppLayout,
+} from "./sessions/apps.ts";
 import { createSessionChecks } from "./sessions/checks.ts";
 import { applyCmuxSessionEvent, startCmuxEvents } from "./sessions/events.ts";
 import { createBranchPrs } from "./sessions/pr.ts";
@@ -755,21 +760,15 @@ export async function main(): Promise<void> {
   // one `cmux sessions` reading for the whole hub: every seat's driver and the Sessions page share it
   const cmuxSessions = createCmuxSessionsCache();
   let crewApps: ReturnType<typeof createCrewApps> | null = null;
-  const liveAppLayout = () => {
-    const liveRuns = new Map(
-      store
-        .liveSeatRuns()
-        .map(({ seatId, worktree, run }) => [seatId, { worktree, runId: run.id }]),
+  const liveAppLayout = () =>
+    liveCmuxAppLayout(
+      store.liveSeatRuns().map(({ seatId, worktree, run }) => ({
+        seatId,
+        worktree,
+        runId: run.id,
+      })),
+      crewApps?.layout() ?? [],
     );
-    return Object.fromEntries(
-      (crewApps?.layout() ?? []).flatMap((app) => {
-        const live = liveRuns.get(app.seatId);
-        if (live === undefined || live.runId !== app.runId || live.worktree !== app.worktree)
-          return [];
-        return [[app.seatId, { panes: app.panes, urls: app.urls }]];
-      }),
-    );
-  };
   supervisor = createSupervisor({
     // every Claude seat runs as a cmux workspace the operator can see, type into and clear
     // a preview hub never touches the live cmux: no anchor, tab, seat workspace or close

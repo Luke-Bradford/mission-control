@@ -126,6 +126,14 @@ async function reconcile(input: {
   if (savedAnchor !== anchor) input.store.setSetting(anchorWorkspaceKey, anchor);
   // The anchor is hub-owned: its one browser tab is the live hub page. Restored tabs have new ids,
   // so select by origin, not a persisted surface id or the current route.
+  // Open it before closing anything: a newly created anchor starts with one zsh surface, and cmux
+  // can remove a workspace whose final surface closes.
+  const anchorPanels = await input.cmux.panels(anchor);
+  const openedHubPage = !anchorPanels.some((panel) => sameOrigin(panel.url, input.hubUrl));
+  if (openedHubPage) {
+    await input.cmux.openBrowser(anchor, input.hubUrl);
+    input.store.setSetting(browserAnchorWorkspaceKey, anchor);
+  }
   let keptHubPage = false;
   await tidyPanels(input, anchor, (panel) => {
     if (!sameOrigin(panel.url, input.hubUrl) || keptHubPage) return false;
@@ -134,7 +142,7 @@ async function reconcile(input: {
   });
   // A restored browser may be gone even though the old setup marker remains. Reopen it now,
   // rather than leaving the anchor blank until another start.
-  if (!keptHubPage) {
+  if (!keptHubPage && !openedHubPage) {
     await input.cmux.openBrowser(anchor, input.hubUrl);
     input.store.setSetting(browserAnchorWorkspaceKey, anchor);
   }

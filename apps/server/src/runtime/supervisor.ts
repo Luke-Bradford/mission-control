@@ -3096,7 +3096,10 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
               if (store.run(run.id)?.endedAt !== null) return;
               const workspace = store.getSetting(cmuxSeatWorkspaceKey(info.seat.id));
               if (workspace !== null) {
-                const state = join(runDir, "cmux-view-state");
+                // This note remains in the seat panel after the run's private files are removed.
+                const viewDir = join(dirname(deps.dbPath), "cmux-views");
+                mkdirSync(viewDir, { recursive: true, mode: 0o700 });
+                const state = join(viewDir, `${run.id}.state`);
                 store.setSetting(codexCmuxViewKey(run.id), state);
                 await startCodexCmuxView({
                   cmux,
