@@ -1467,6 +1467,8 @@ export type SessionEvent =
   | { kind: "init"; sessionId: string; model: string | null }
   /** The stream's init line reports these MCP servers (always including `mc`) as failed to load. */
   | { kind: "mcp-load-failed"; servers: string[] }
+  /** The init line lists `mc` as still pending: its tools may never load. */
+  | { kind: "mcp-load-pending" }
   | { kind: "turn-start" }
   /** The Claude in cmux waits on the operator: a question or a permission dialog is open. */
   | {

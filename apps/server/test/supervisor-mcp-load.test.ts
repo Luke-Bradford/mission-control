@@ -43,10 +43,13 @@ function fakeSessions() {
     };
     return session;
   });
+  const pend = (n: number) => {
+    for (const l of [...(all[n]?.listeners ?? [])]) l({ kind: "mcp-load-pending" });
+  };
   const fail = (n: number) => {
     for (const l of [...(all[n]?.listeners ?? [])]) l({ kind: "mcp-load-failed", servers: ["mc"] });
   };
-  return { all, launch, fail };
+  return { all, launch, fail, pend };
 }
 
 const calls = () =>
@@ -91,6 +94,60 @@ describe("a seat run whose mc tools did not load", () => {
       expect(store.run(second ?? "")?.noReport?.error).toBe(MC_TOOLS_NOT_LOADED);
       expect(seatState("guido-1")).toBe("error");
       expect(store.seatSession("guido-1")?.reason).toContain(MC_TOOLS_NOT_LOADED);
+    } finally {
+      await sup.stopAll();
+      s.launch.mockRestore();
+    }
+  });
+
+  it("treats an mc still pending after the window as failed and starts again", async () => {
+    const s = fakeSessions();
+    const { sup } = make({ mcpPendingMs: 100 });
+    sup.start();
+    try {
+      const { runId } = await sup.startRun("guido-1", 42);
+      s.pend(0);
+      await until(() => expect(s.all).toHaveLength(2));
+      expect(store.run(runId)?.noReport?.error).toBe(MC_TOOLS_NOT_LOADED);
+    } finally {
+      await sup.stopAll();
+      s.launch.mockRestore();
+    }
+  });
+
+  it("leaves a pending mc alone once its tools are listed", async () => {
+    const s = fakeSessions();
+    const { sup } = make({ mcpPendingMs: 300 });
+    sup.start();
+    try {
+      const { runId } = await sup.startRun("guido-1", 42);
+      s.pend(0);
+      sup.mcpToolsListed?.(runId);
+      await new Promise((r) => setTimeout(r, 600));
+      expect(s.all).toHaveLength(1);
+      expect(store.run(runId)?.endedAt).toBeNull();
+    } finally {
+      await sup.stopAll();
+      s.launch.mockRestore();
+    }
+  });
+
+  it("does not end or restart a run that is no fresh ticket run: the seat errors and FLIGHT is called", async () => {
+    const s = fakeSessions();
+    const { sup } = make();
+    sup.start();
+    try {
+      const { runId } = await sup.startRun("guido-1", 42);
+      // a run that is no fresh ticket run (a review, a resume, a watch) keeps what it holds: only a
+      // fresh ticket run starts over
+      (store as unknown as { db: { prepare(sql: string): { run(...a: unknown[]): void } } }).db
+        .prepare("UPDATE runs SET ticket = NULL WHERE id = ?")
+        .run(runId);
+      s.fail(0);
+      await until(() => expect(calls()).toHaveLength(1));
+      expect(s.all).toHaveLength(1);
+      expect(store.run(runId)?.endedAt).toBeNull();
+      expect(seatState("guido-1")).toBe("error");
     } finally {
       await sup.stopAll();
       s.launch.mockRestore();

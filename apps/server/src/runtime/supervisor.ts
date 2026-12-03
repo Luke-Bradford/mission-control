@@ -606,6 +606,8 @@ export interface SupervisorDeps {
   messageTypedWaitMs?: number;
   /** How long a cmux dialog stays open before FLIGHT is called about it (default 20 s). */
   cmuxDialogReportMs?: number;
+  /** How long an `mc` server may stay pending before its run counts as without tools (default 60 s). */
+  mcpPendingMs?: number;
   /** How cmux is started when it is not running (tests give a stand-in and a short wait). */
   cmuxOptions?: CmuxOptions;
   /** The browser surface shown in the Mission Control group anchor. */
@@ -722,6 +724,7 @@ interface AccountTransfer {
 }
 
 /** A second `mc` load failure on one ticket within this window is the restart's, not a new first. */
+const MCP_PENDING_MS = 60_000;
 const MCP_LOAD_RETRY_WINDOW_MS = 10 * 60_000;
 
 export interface StartRunOptions {
@@ -803,6 +806,8 @@ export interface Supervisor {
    * does not run crew (disabled, or without the crew lock).
    */
   endRunByEngine(runId: string, reason?: "superseded"): Promise<void>;
+  /** The run's CLI listed the hub's tools: its `mc` server loaded. */
+  mcpToolsListed?(runId: string): void;
   /**
    * Takes the run off its seat while it is in review: the process is closed, the worktree kept and
    * the seat left idle with no run; the run is not ended and no event is emitted. Null (nothing
@@ -2084,6 +2089,12 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
 
   /** Tickets whose run already lost its `mc` tools once: a second failure is FLIGHT's to read. */
   const mcpLoadFailures = new Map<string, { n: number; at: number }>();
+  /** Runs whose `mc` was pending at init, until their CLI lists the tools. */
+  const mcpPending = new Map<string, ReturnType<typeof setTimeout>>();
+  function mcpToolsListed(runId: string): void {
+    clearTimeout(mcpPending.get(runId));
+    mcpPending.delete(runId);
+  }
 
   /**
    * A run whose `mc` server failed to load cannot commit, test or report. End it with the named
@@ -2091,14 +2102,37 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
    * FLIGHT. The restart is the ordinary start, so its checks still apply.
    */
   async function mcpToolsNotLoaded(l: Live): Promise<void> {
-    const { run, info } = l;
+    const { info } = l;
+    const run = store.run(l.run.id) ?? l.run;
     const seatId = info.seat.id;
     if (runGone(run.id, seatId) || l.ending !== null) return;
     const key = `${seatId}:${run.ticket ?? run.id}`;
     const prior = mcpLoadFailures.get(key);
     const failures = prior !== undefined && now() - prior.at < MCP_LOAD_RETRY_WINDOW_MS ? 2 : 1;
     mcpLoadFailures.set(key, { n: failures, at: now() });
+    mcpToolsListed(run.id);
     const issue = run.ticket === null ? NaN : Number(run.ticket.split("#").pop());
+    const def = seatDef(info.seat);
+    // Only a fresh ticket run starts over cleanly. A review, a resumed or woken run holds loop
+    // state a new run would lose, and a scratch or watch seat has no ticket start.
+    const restartable =
+      Number.isInteger(issue) &&
+      run.reviewId == null &&
+      l.resumedAt === null &&
+      def.mode !== "scratch" &&
+      def.loop !== "watch" &&
+      def.loop !== "audit";
+    if (!restartable) {
+      setSeat(seatId, { state: "error", reason: MC_TOOLS_NOT_LOADED });
+      recordSeatCall(store, info.repo.id, {
+        seat: seatId,
+        reason: `${MC_TOOLS_NOT_LOADED} (run #${run.seq}); this kind of run is not started again automatically, and it is left as it is`,
+        ref: run.ticket,
+        at: now(),
+      });
+      bus.emit("attention");
+      return;
+    }
     noteMissingReport(
       info,
       run,
@@ -2137,6 +2171,19 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
           setSeat(l.info.seat.id, { cliSessionId: e.sessionId });
         }
         break;
+      case "mcp-load-pending": {
+        const runId = l.run.id;
+        const timer = setTimeout(() => {
+          mcpPending.delete(runId);
+          void mcpToolsNotLoaded(l).catch((err: unknown) =>
+            log(`${l.info.seat.id}: could not handle pending mc tools: ${errText(err)}`),
+          );
+        }, deps.mcpPendingMs ?? MCP_PENDING_MS);
+        timer.unref?.();
+        clearTimeout(mcpPending.get(runId));
+        mcpPending.set(runId, timer);
+        break;
+      }
       case "mcp-load-failed":
         void mcpToolsNotLoaded(l).catch((err: unknown) =>
           log(`${l.info.seat.id}: could not handle failed mc tools: ${errText(err)}`),
@@ -7027,6 +7074,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     endRun,
 
     endRunByEngine,
+    mcpToolsListed,
 
     setAside,
 

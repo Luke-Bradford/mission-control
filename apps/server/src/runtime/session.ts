@@ -56,6 +56,15 @@ import {
 
 export type { SessionEvent };
 
+/** Whether an init line lists `mc` as still pending (it has not said whether its tools loaded). */
+export function mcpLoadPending(ev: unknown): boolean {
+  if (!isObj(ev) || ev.type !== "system" || ev.subtype !== "init") return false;
+  return (
+    Array.isArray(ev.mcp_servers) &&
+    ev.mcp_servers.some((e) => isObj(e) && e.name === MC_MCP_SERVER && e.status === "pending")
+  );
+}
+
 /**
  * The failed MCP servers an init line reports when `mc` is one of them (a Claude without its
  * `mc` tools cannot commit, test or report); null when `mc` loaded or the line is no init.
@@ -397,6 +406,7 @@ function createDriver(i: {
     if (ev.type === "system" && ev.subtype === "init") {
       const failed = mcpLoadFailure(ev);
       if (failed !== null) emit({ kind: "mcp-load-failed", servers: failed });
+      else if (mcpLoadPending(ev)) emit({ kind: "mcp-load-pending" });
       const sessionId = str(ev.session_id);
       const model = str(ev.model);
       if (sessionId !== null) {
