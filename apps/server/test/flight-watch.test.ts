@@ -68,6 +68,7 @@ import {
   questionAgainAsk,
   RULING_PARK,
   type Run,
+  type RunDigest,
   type SeatSessionRow,
   STUCK_PARK,
   wakeLine,
@@ -2632,11 +2633,11 @@ describe("the FLIGHT watcher", () => {
         background: [],
         compactions: 0,
       };
-      const silentHour = async () => {
+      const silentHour = async (startup?: (at: number) => RunDigest) => {
         const runId = store.seatSession("flight-1")?.runId ?? "r-flight";
         store.upsertRun(run(runId, "flight-1", { startedAt: nowMs }));
         // the startup input frame is on the digest; it is not output
-        store.setDigest(runId, { ...startupDigest, lastEventAt: nowMs });
+        store.setDigest(runId, startup?.(nowMs) ?? { ...startupDigest, lastEventAt: nowMs });
         if (recreate) makeWatch();
         facts = { inTurn: true, resumedAt: null, rateLimitedUntil: null };
         nowMs += FLIGHT_STALL_RESTART_MS - MIN;
@@ -2671,6 +2672,22 @@ describe("the FLIGHT watcher", () => {
         ]);
       });
 
+      it("is not reset by a Codex turn-start frame with no assistant item", async () => {
+        live("flight-1", "r-flight");
+        for (let i = 0; i < FLIGHT_STALL_RESTARTS_MAX + 2; i++) {
+          await silentHour((at) => {
+            const turnStart = JSON.stringify({
+              method: "turn/started",
+              timestamp: new Date(at).toISOString(),
+              params: { threadId: "t", turn: { id: "x" } },
+            });
+            return foldTranscript(null, [turnStart], at, "codex").digest;
+          });
+        }
+        expect(startCalls).toHaveLength(FLIGHT_STALL_RESTARTS_MAX);
+        expect(notesOpen()).toHaveLength(1);
+      });
+
       it("keeps the count across a hub restart", async () => {
         live("flight-1", "r-flight");
         recreate = true;
@@ -2688,6 +2705,7 @@ describe("the FLIGHT watcher", () => {
           toolCalls: 1,
           turns: 1,
           lastEventAt: nowMs,
+          lastOutputAt: nowMs,
           model: "opus",
           contextTokens: 100,
           contextWindow: null,

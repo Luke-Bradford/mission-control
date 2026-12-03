@@ -698,9 +698,13 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
         );
       else clearDown(t);
       // assistant output from a run after the one ended for silence means the restart worked; the
-      // startup input frame sets lastEventAt but is not output
+      // startup input and turn-start frames set lastEventAt but are not output
       let stalls = readStalls();
-      if ((digest?.turns ?? 0) > 0 && run.id !== stalls.lastRunId && stalls.count > 0) {
+      if (
+        (digest?.lastOutputAt ?? null) !== null &&
+        run.id !== stalls.lastRunId &&
+        stalls.count > 0
+      ) {
         stalls = { count: 0, lastRunId: null };
         writeStalls(stalls);
       }
