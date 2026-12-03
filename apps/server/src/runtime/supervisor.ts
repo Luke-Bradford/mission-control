@@ -43,6 +43,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 import {
   AWAY_QUOTA_REFUSED,
   adviceStepOf,
@@ -395,6 +396,9 @@ const seatClaudeKey = (seatId: string) => `cmux.seatClaude:${seatId}`;
 export const SEAT_WORKSPACE_BUSY = "a Claude still runs in the seat's workspace and would not stop";
 /** How long `stopAll` waits for a Stop's `close` line to reach its keeper's socket. */
 const CLOSE_SENT_WAIT_MS = 1000;
+/** A seat start slower than this, or one that stalls the event loop for LOOP_STALL_MS, is logged with its steps. */
+const START_SLOW_MS = 5000;
+const LOOP_STALL_MS = 1000;
 const RESUME_MODE_CHANGED = "could not resume: the seat's mode changed";
 /**
  * A resumed process that exits this soon after its spawn failed to resume. The real CLI prints
@@ -5024,6 +5028,36 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     return moving;
   }
 
+  /**
+   * Times the steps of one seat start (GitHub reads, rules, worktree and docs, the claim) and the
+   * longest the event loop stood still meanwhile. A start that takes over START_SLOW_MS, or stalls
+   * the loop over LOOP_STALL_MS, writes one line to the log, so a slow hub names its cause.
+   */
+  function startTimings(seatId: string) {
+    const loop = monitorEventLoopDelay({ resolution: 10 });
+    loop.enable();
+    const began = performance.now();
+    let last = began;
+    const steps: string[] = [];
+    return {
+      step(name: string): void {
+        const at = performance.now();
+        steps.push(`${name} ${Math.round(at - last)}ms`);
+        last = at;
+      },
+      done(): void {
+        loop.disable();
+        const total = performance.now() - began;
+        const stall = loop.max / 1e6;
+        if (total >= START_SLOW_MS || stall >= LOOP_STALL_MS) {
+          log(
+            `${seatId}: start took ${Math.round(total)}ms (event loop stalled up to ${Math.round(stall)}ms): ${steps.join(", ")}`,
+          );
+        }
+      },
+    };
+  }
+
   async function startRun(seatId: string, issue: number, opts?: StartRunOptions) {
     const info = need(seatId);
     const unavailable = seatUnavailable(info.seat);
@@ -5082,10 +5116,12 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     }
     starting.add(seatId);
     let startedWorktree: string | null = null;
+    const timings = startTimings(seatId);
     try {
       let ticket: TicketView | null;
       try {
         ticket = await deps.fetchTicket(info.repo, issue);
+        timings.step("read the ticket");
       } catch (e) {
         throw new SupervisorError(502, `could not read ${info.repo.github}#${issue} from GitHub`, {
           cause: e,
@@ -5098,6 +5134,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       const rules = await deps.rules(info.repo.id);
       if (rules instanceof RepoRulesError) throw new SupervisorError(502, START_NO_RULES);
       const commands = await commandsOf(info.repo);
+      timings.step("rules and commands");
       const profiles = deps.profiles?.() ?? DEFAULT_PROFILES;
       const chosen = chooseRunProfile(
         profiles,
@@ -5176,6 +5213,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         waits: waitReader(store, info.repo.id)(card),
       });
       if (refusal !== null) throw new SupervisorError(422, refusal);
+      timings.step("eligibility checks");
       // Files the ticket lists outside the seat's area (or that a protected-file rule covers) are
       // written only on FLIGHT's logged approval; the run holds exactly those.
       const grants: string[] = [];
@@ -5231,16 +5269,17 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
                   clearPending: (path) => store.clearCheckoutPending(path),
                 },
               });
+        timings.step("worktree");
         // still under the clone lock: the tidy never sees the gap before the run row exists
         if (!planner && !readOnly) {
           startedWorktree = c.path;
           startingWorktrees.add(c.path);
         }
-        return {
-          checkout: c,
-          repoDocs: await readDocs(info.session.checkout, c.baseSha, info.repo.id),
-          references: await repoReferenceIndex(info.session.checkout, c.baseSha),
-        };
+        const repoDocs = await readDocs(info.session.checkout, c.baseSha, info.repo.id);
+        timings.step("docs and skills");
+        const references = await repoReferenceIndex(info.session.checkout, c.baseSha);
+        timings.step("reference index");
+        return { checkout: c, repoDocs, references };
       });
       if (stopping) throw new SupervisorError(409, SHUTTING_DOWN);
       // A writer claims the ticket for this hub (another hub on the board skips an assigned card);
@@ -5255,6 +5294,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
           });
         }
       }
+      timings.step("claim");
       if (stopping) throw new SupervisorError(409, SHUTTING_DOWN);
 
       const on = await startedOn(info);
@@ -5599,6 +5639,8 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         throw e;
       }
     } finally {
+      timings.step("launch");
+      timings.done();
       starting.delete(seatId);
       if (reservesTicket) startingTickets.delete(ref);
       if (startedWorktree !== null) startingWorktrees.delete(startedWorktree);
