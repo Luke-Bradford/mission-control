@@ -3,7 +3,13 @@ import { DEFAULT_AWAY, LOCK_HEADER_TITLE, type TestLockState } from "@mc/core";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { useEffect } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { apiPost, forgetOperatorToken, loadOperatorToken, markOperatorSignedOut } from "../src/api.ts";
+import {
+  apiPost,
+  forgetOperatorToken,
+  loadOperatorToken,
+  markOperatorSignedOut,
+} from "../src/api.ts";
+import { ACTIONS } from "../src/data.ts";
 import { Header } from "../src/shell/Header.tsx";
 import { setFlightUnread } from "../src/shell/overlays.ts";
 import { useSession } from "../src/shell/session.ts";
@@ -11,7 +17,6 @@ import { Toast } from "../src/shell/Toast.tsx";
 import { THEME_KEY } from "../src/storage.ts";
 import { setTheme } from "../src/theme.ts";
 import { stubFetch } from "./fetchStub.ts";
-import { ACTIONS } from "../src/data.ts";
 import {
   brief,
   CONFIG,
