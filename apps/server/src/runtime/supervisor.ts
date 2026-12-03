@@ -308,6 +308,7 @@ import {
   withKeeperFallback,
 } from "./cmux-session.ts";
 import { createCodexApprover } from "./codex-approval.ts";
+import { codexCmuxViewKey, endCodexCmuxView, startCodexCmuxView } from "./codex-cmux-view.ts";
 import { codexSeatConfig } from "./codex-floor.ts";
 import { attachCodexSession, CODEX_OUTBOX_FILE, startCodexSession } from "./codex-session.ts";
 import { probeCodexVersion } from "./codex-version.ts";
@@ -1875,6 +1876,11 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         });
     }
     clearDialog(l);
+    const viewState = store.getSetting(codexCmuxViewKey(l.run.id));
+    if (viewState !== null) {
+      endCodexCmuxView(viewState, new Date(e.at ?? now()));
+      store.deleteSetting(codexCmuxViewKey(l.run.id));
+    }
     if (live.get(seatId) === l) live.delete(seatId);
     writeSeatSidebarStatus(seatId, "Idle");
     if (stopping && l.ending === null) {
@@ -3078,6 +3084,28 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
             }
           },
         });
+        if (cmux !== null) {
+          void (async () => {
+            try {
+              await cmux.ensure();
+              await reconcileCmuxWorkspaces();
+              if (store.run(run.id)?.endedAt !== null) return;
+              const workspace = store.getSetting(cmuxSeatWorkspaceKey(info.seat.id));
+              if (workspace !== null) {
+                const state = join(runDir, "cmux-view-state");
+                store.setSetting(codexCmuxViewKey(run.id), state);
+                await startCodexCmuxView({
+                  cmux,
+                  workspace,
+                  transcript: run.transcriptPath,
+                  state,
+                });
+              }
+            } catch (error) {
+              log(`${info.seat.id}: could not prepare its Codex cmux view: ${errText(error)}`);
+            }
+          })();
+        }
       } else {
         const skillsDir = crewSkillsDir(deps.dbPath, run.id);
         // a resume has no skills read; the folder the start built is still there

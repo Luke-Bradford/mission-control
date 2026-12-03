@@ -172,7 +172,10 @@ import { EVIDENCE_FOLDERS, keepOutOfSpotlight } from "./repo/no-index.ts";
 import { branchOwned, createExternalReviews, readExternalSubject } from "./review/external.ts";
 import { rotatingLog } from "./run/rotating-log.ts";
 import { CMUX_COMMAND, createCmux, createCmuxSessionsCache, readOnlyCmux } from "./runtime/cmux.ts";
-import { cmuxSeatWorkspaceKey } from "./runtime/cmux-seat-workspaces.ts";
+import {
+  cmuxSeatWorkspaceKey,
+  reconcileCmuxSeatWorkspaces,
+} from "./runtime/cmux-seat-workspaces.ts";
 import { startCodexDiscovery } from "./runtime/codex-discovery.ts";
 import { watchPreviewParent } from "./runtime/preview-parent.ts";
 import { installHubErrorHandlers } from "./runtime/process-errors.ts";
@@ -1216,6 +1219,38 @@ export async function main(): Promise<void> {
       set: (value) => store.setSetting(CREW_APP_STATE_SETTING, value),
     },
   });
+  /** Restored cmux panes receive new ids, so reconcile the hub's recorded layout on every boot and tick. */
+  const tidyCmuxWorkspaces = async () => {
+    if (preview || config.crew === undefined) return;
+    await liveCmux.ensure();
+    const liveRuns = new Map(
+      store
+        .liveSeatRuns()
+        .map(({ seatId, worktree, run }) => [seatId, { worktree, runId: run.id }]),
+    );
+    const appPanels = Object.fromEntries(
+      (crewApps?.layout() ?? []).flatMap((app) => {
+        const live = liveRuns.get(app.seatId);
+        if (live === undefined || live.runId !== app.runId || live.worktree !== app.worktree)
+          return [];
+        return [[app.seatId, app.panes]];
+      }),
+    );
+    await reconcileCmuxSeatWorkspaces({
+      cmux: liveCmux,
+      store,
+      seats: config.crew.sessions.flatMap((session) => {
+        const repo = config.repos.find((candidate) => candidate.id === session.repoId);
+        return session.seats.map((seat) => ({
+          id: seat.id,
+          repo: repo?.github ?? session.repoId,
+          cwd: session.checkout,
+        }));
+      }),
+      hubUrl: `http://${HOST}:${port}`,
+      appPanels,
+    });
+  };
   const terminalDir = terminalScratchDir(dbPath);
   seatTerminal = createSeatTerminal({
     cmux,
@@ -1585,6 +1620,7 @@ export async function main(): Promise<void> {
   if (!preview) sessionChecks.start();
   app.addHook("onClose", async () => sessionChecks.stop());
   if (!preview) {
+    void tidyCmuxWorkspaces().catch((error) => log(`Cmux workspace tidy failed: ${String(error)}`));
     void crewApps.tick().catch((error) => log(String(error)));
     void seatTerminal
       .tick(
@@ -1595,6 +1631,9 @@ export async function main(): Promise<void> {
       .catch((error) => log(`Seat terminal tick failed: ${String(error)}`));
     trackTimer(
       setInterval(() => {
+        void tidyCmuxWorkspaces().catch((error) =>
+          log(`Cmux workspace tidy failed: ${String(error)}`),
+        );
         void crewApps?.tick().catch((error) => log(`Crew app tick failed: ${String(error)}`));
         void seatTerminal
           ?.tick(
@@ -1604,6 +1643,15 @@ export async function main(): Promise<void> {
           )
           .catch((error) => log(`Seat terminal tick failed: ${String(error)}`));
       }, 60_000),
+    ).unref();
+    trackTimer(
+      setInterval(
+        () =>
+          void tidyCmuxWorkspaces().catch((error) =>
+            log(`Cmux workspace tidy failed: ${String(error)}`),
+          ),
+        10 * 60_000,
+      ),
     ).unref();
   }
   app.addHook("onClose", async () => {

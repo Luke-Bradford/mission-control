@@ -194,4 +194,68 @@ describe("durable cmux seat workspaces", () => {
     expect(fake.state().statuses?.seat?.["mc-seat"]).toBe("Running · mc#2278");
     store.close();
   });
+
+  it("removes restored extra and stale app panels while keeping the seat panel", async () => {
+    dir = mkdtempSync(join(tmpdir(), "mc-cmux-seat-group-"));
+    const store = new Store(join(dir, "mc.sqlite"));
+    const fake = fakeCmux(dir, {
+      workspaces: [
+        { id: "seat", ref: "workspace:1", name: "guido-1 · mission-control" },
+        { id: "operator", ref: "workspace:2", name: "Notes" },
+      ],
+      panels: [
+        { id: "restored-session", workspace_id: "seat", type: "terminal" },
+        { id: "restored-extra", workspace_id: "seat", type: "terminal" },
+        { id: "restored-stale-app", workspace_id: "seat", type: "terminal" },
+        { id: "operator-panel", workspace_id: "operator", type: "terminal" },
+      ],
+    });
+    store.setSetting("cmux.seat-workspaces", JSON.stringify({ "guido-1": "seat" }));
+    store.setSetting(cmuxSeatWorkspaceKey("guido-1"), "seat");
+
+    await reconcileCmuxSeatWorkspaces({
+      cmux: fake.cmux,
+      store,
+      seats: [{ id: "guido-1", repo: "mission-control", cwd: dir }],
+      hubUrl: "http://hub.test",
+    });
+
+    expect(fake.state().closedSurfaces).toEqual(["restored-extra", "restored-stale-app"]);
+    expect(fake.state().closedSurfaces).not.toContain("restored-session");
+    expect(fake.state().closedSurfaces).not.toContain("operator-panel");
+    store.close();
+  });
+
+  it("keeps only the live hub page in the owned anchor workspace", async () => {
+    dir = mkdtempSync(join(tmpdir(), "mc-cmux-seat-group-"));
+    const store = new Store(join(dir, "mc.sqlite"));
+    store.setSetting("cmux.mission-control-anchor", "anchor");
+    store.setSetting("cmux.mission-control-browser-anchor", "anchor");
+    const fake = fakeCmux(dir, {
+      workspaces: [{ id: "anchor", ref: "workspace:1", name: "Mission Control" }],
+      groups: [
+        {
+          ref: "workspace_group:1",
+          external_id: "mission-control",
+          name: "Mission Control",
+          anchor_workspace_ref: "workspace:1",
+          member_workspace_refs: ["workspace:1"],
+        },
+      ],
+      panels: [
+        { id: "hub", workspace_id: "anchor", type: "browser", url: "http://hub.test" },
+        { id: "stray", workspace_id: "anchor", type: "browser", url: "http://stray.test" },
+      ],
+    });
+
+    await reconcileCmuxSeatWorkspaces({
+      cmux: fake.cmux,
+      store,
+      seats: [],
+      hubUrl: "http://hub.test",
+    });
+
+    expect(fake.state().closedSurfaces).toEqual(["stray"]);
+    store.close();
+  });
 });

@@ -86,6 +86,14 @@ export interface CrewApps {
     running: boolean;
     apps: { url: string; answers: boolean | null }[];
   }[];
+  /** The live panel ids the workspace reconciler is allowed to retain. */
+  layout(): {
+    seatId: string;
+    runId: string | undefined;
+    workspace: string;
+    worktree: string;
+    panes: string[];
+  }[];
 }
 /** The id of the seat's own cmux workspace (named `<seat> · …`), or null when none is open. */
 export async function seatWorkspace(
@@ -441,6 +449,15 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
           },
         ];
       });
+    },
+    layout() {
+      return [...running].map(([seatId, app]) => ({
+        seatId,
+        runId: app.runId,
+        workspace: app.workspace,
+        worktree: app.worktree,
+        panes: app.apps.map((entry) => entry.pane),
+      }));
     },
   };
 }

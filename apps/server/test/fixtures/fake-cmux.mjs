@@ -55,6 +55,7 @@ const READ_ONLY = new Set([
   "list-status",
   "list-windows",
   "list-panes",
+  "list-panels",
   "agent inbox",
   "workspace-group list",
 ]);
@@ -389,6 +390,13 @@ switch (cmd) {
     break;
   case "list-panes":
     ok(JSON.stringify({ panes: (state.paneIds ?? ["pane:1"]).map((id) => ({ id })) }));
+    break;
+  case "list-panels":
+    ok(
+      JSON.stringify({
+        panels: (state.panels ?? []).filter((panel) => panel.workspace_id === flag("--workspace")),
+      }),
+    );
     break;
   case "new-surface":
     state.panes ??= [];

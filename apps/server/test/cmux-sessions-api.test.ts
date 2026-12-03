@@ -432,6 +432,7 @@ describe("the crew app routes", () => {
     status: vi.fn(async () => ""),
     tick: vi.fn(async () => {}),
     view: vi.fn(() => VIEW),
+    layout: vi.fn(() => []),
   });
   const restart = async (crewApps: ReturnType<typeof apps> | undefined) => {
     await app.close();

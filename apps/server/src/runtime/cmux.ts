@@ -62,6 +62,13 @@ export interface CmuxWorkspace {
   cwd: string | null;
 }
 
+/** One visible cmux panel, including a terminal surface or browser tab. */
+export interface CmuxPanel {
+  id: string;
+  type: string | null;
+  url: string | null;
+}
+
 /** A pinned cmux workspace group and the workspaces it owns. */
 export interface CmuxWorkspaceGroup {
   id: string;
@@ -153,6 +160,8 @@ export interface Cmux {
   agentMessage(ws: string, text: string, from: string): Promise<void>;
   /** Opens `url` in a browser pane of the workspace. */
   openBrowser(ws: string, url: string): Promise<void>;
+  /** Every panel in one workspace, in its visible order. */
+  panels(ws: string): Promise<CmuxPanel[]>;
   newWorkspace(i: CmuxWorkspaceInput): Promise<string>;
   /** Opens a terminal pane in `cwd` running `command`, unfocused, and returns its surface. */
   newPane(ws: string, cwd: string, command: string): Promise<string>;
@@ -423,6 +432,23 @@ export function parsePanes(text: string): string[] {
   for (const o of rowsOf(text, "panes")) {
     const id = pick(o, "id", "uuid", "pane_id", "paneId", "ref", "handle");
     if (typeof id === "string" && id !== "") out.push(id);
+  }
+  return out;
+}
+
+/** The panels `cmux list-panels` names, across the JSON shapes released so far. */
+export function parsePanels(text: string): CmuxPanel[] {
+  const out: CmuxPanel[] = [];
+  for (const panel of rowsOf(text, "panels")) {
+    const id = pick(panel, "id", "uuid", "surface_id", "surfaceId", "ref", "handle");
+    if (typeof id !== "string" || id === "") continue;
+    const type = pick(panel, "type", "surface_type", "surfaceType", "kind");
+    const url = pick(panel, "url", "address");
+    out.push({
+      id,
+      type: typeof type === "string" ? type : null,
+      url: typeof url === "string" ? url : null,
+    });
   }
   return out;
 }
@@ -759,6 +785,11 @@ export function createCmux(
         "true",
       ]);
       if (r.code !== 0) throw failed("new-pane", r);
+    },
+    async panels(ws) {
+      const r = await cmux(["--json", "list-panels", "--workspace", ws]);
+      if (r.code !== 0) throw failed("list-panels", r);
+      return parsePanels(r.stdout);
     },
     async ensure() {
       let state = await ping();
