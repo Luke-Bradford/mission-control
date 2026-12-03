@@ -667,12 +667,14 @@ describe("guardDecision: cmux layout", () => {
   ])("denies %s as cmux-layout", (c) => {
     expect(ruleOf(bash(c))).toBe("cmux-layout");
   });
-  it.each(["cmux list-panels", "cmux identify", "cmux read-screen --surface surface:3", "echo cmux"])(
-    "allows the read %s",
-    (c) => {
-      expect(ruleOf(bash(c))).not.toBe("cmux-layout");
-    },
-  );
+  it.each([
+    "cmux list-panels",
+    "cmux identify",
+    "cmux read-screen --surface surface:3",
+    "echo cmux",
+  ])("allows the read %s", (c) => {
+    expect(ruleOf(bash(c))).not.toBe("cmux-layout");
+  });
 });
 
 describe("guardDecision: network and background work are allowed for a writer", () => {
