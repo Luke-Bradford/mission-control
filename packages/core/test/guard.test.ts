@@ -533,7 +533,7 @@ describe("GUARD_RULES", () => {
     expect(GUARD_RULES.unreadable).toBe("Commands the guard cannot read to the end are refused");
     // github-write is retired: no guard path produced it once gh got its own rule
     expect(Object.keys(GUARD_RULES)).not.toContain("github-write");
-    expect(Object.keys(GUARD_RULES)).toHaveLength(12);
+    expect(Object.keys(GUARD_RULES)).toHaveLength(11);
     expect(FREE_SUITE_HINT).toBe("the same command with a test file path");
   });
 });
@@ -651,30 +651,6 @@ describe("guardDecision: gh, network", () => {
       );
     },
   );
-});
-
-describe("guardDecision: cmux layout", () => {
-  it.each([
-    "cmux new-pane --workspace workspace:2",
-    "cmux new-surface --type browser",
-    "cmux new-workspace --name x",
-    "cmux browser open https://example.test",
-    "cmux close-surface --surface surface:4",
-    "cmux --socket /tmp/s new-split right",
-    "/Applications/cmux.app/Contents/Resources/bin/cmux new-pane",
-    "env FOO=1 cmux new-pane",
-    "echo hi && cmux new-pane",
-  ])("denies %s as cmux-layout", (c) => {
-    expect(ruleOf(bash(c))).toBe("cmux-layout");
-  });
-  it.each([
-    "cmux list-panels",
-    "cmux identify",
-    "cmux read-screen --surface surface:3",
-    "echo cmux",
-  ])("allows the read %s", (c) => {
-    expect(ruleOf(bash(c))).not.toBe("cmux-layout");
-  });
 });
 
 describe("guardDecision: network and background work are allowed for a writer", () => {

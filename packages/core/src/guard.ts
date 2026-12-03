@@ -15,8 +15,6 @@ export const GUARD_RULES = {
   "git-env": "Git reads must keep the seat’s isolated environment and stay in its worktree",
   "git-write":
     "git writes only through the mc commit tool; report with mc report_evidence and Mission Control pushes and opens the PR",
-  "cmux-layout":
-    "A seat never opens, closes or types into cmux panes, tabs or workspaces; an app pane comes only from the mc app tool",
   "gh-cli": "The GitHub CLI is not available to seats; GitHub goes through Mission Control",
   "merge-push":
     "No merging, force-push or pushes to protected branches; a PR leaves draft only for a safe PR in away mode",
@@ -1914,26 +1912,6 @@ function ghText(args: readonly string[]): string {
   return verb !== undefined && GH_VERBS.has(verb) ? `gh ${group} ${verb}` : `gh ${group}`;
 }
 
-/** The `cmux` subcommands a seat may run: they only read. */
-const CMUX_READS = new Set([
-  "list-panels",
-  "list-workspaces",
-  "list-panes",
-  "list-surfaces",
-  "tree",
-  "identify",
-  "read-screen",
-  "ping",
-  "version",
-  "capabilities",
-]);
-
-/** A cmux command that changes the layout (or anything the read list leaves out). */
-const cmuxChangesLayout = (args: readonly string[]): boolean => {
-  const sub = args.find((a) => !a.startsWith("-"));
-  return sub === undefined || !CMUX_READS.has(sub);
-};
-
 const deny = (rule: GuardRule, what: string): GuardVerdict => ({
   kind: "deny",
   rule,
@@ -2491,8 +2469,6 @@ export function guardDecision(
         return deny("git-env", "git environment or path override");
     } else if (program === "gh") {
       githubDenied ??= ghText(args);
-    } else if (baseName(program) === "cmux" && cmuxChangesLayout(args)) {
-      return deny("cmux-layout", "cmux");
     }
     // a suite handed to a launcher, started in the background or in a multiplexer still takes the lock
     const launched = launchedSuite(argv, e.input.command ?? "", ctx.fullSuite);
