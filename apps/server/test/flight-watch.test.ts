@@ -40,6 +40,9 @@ import {
   FLIGHT_RETROSPECTIVE_SETTING,
   FLIGHT_REWORK_UNSENT_MS,
   FLIGHT_ROTATIONS_MAX,
+  FLIGHT_STALL_RESTART_MS,
+  FLIGHT_STALL_RESTARTS_MAX,
+  flightStallLoopText,
   FLIGHT_RUN_TOOLS_SETTING,
   FLIGHT_RUNAWAY_AUTO_LIFT_MS,
   FLIGHT_RUNAWAY_SETTING,
@@ -2610,6 +2613,69 @@ describe("the FLIGHT watcher", () => {
       facts = { inTurn: false, resumedAt: null, rateLimitedUntil: null };
       await watch.check();
       expect(down()).toEqual([]);
+    });
+
+    describe("a FLIGHT run silent in a turn for an hour", () => {
+      const silentHour = async () => {
+        const runId = store.seatSession("flight-1")?.runId ?? "r-flight";
+        store.upsertRun(run(runId, "flight-1", { startedAt: nowMs }));
+        facts = { inTurn: true, resumedAt: null, rateLimitedUntil: null };
+        nowMs += FLIGHT_STALL_RESTART_MS - MIN;
+        await watch.check();
+        nowMs += 2 * MIN;
+        await watch.check(); // ends the run
+        await watch.check(); // starts the fresh one
+      };
+
+      it("is ended and replaced by the hub, with no operator action", async () => {
+        live("flight-1", "r-flight");
+        await silentHour();
+        expect(endCalls).toEqual(["r-flight"]);
+        expect(startCalls).toHaveLength(1);
+        expect(notesOpen()).toEqual([]);
+      });
+
+      it("is not ended before the hour is up", async () => {
+        live("flight-1", "r-flight");
+        facts = { inTurn: true, resumedAt: null, rateLimitedUntil: null };
+        nowMs = T0 + FLIGHT_STALL_RESTART_MS - MIN;
+        await watch.check();
+        expect(endCalls).toEqual([]);
+      });
+
+      it("stops after two restarts with no output between, and raises one operator item", async () => {
+        live("flight-1", "r-flight");
+        for (let i = 0; i < FLIGHT_STALL_RESTARTS_MAX + 2; i++) await silentHour();
+        expect(startCalls).toHaveLength(FLIGHT_STALL_RESTARTS_MAX);
+        expect(notesOpen().map((n) => n.text)).toEqual([
+          flightStallLoopText(FLIGHT_STALL_RESTARTS_MAX),
+        ]);
+      });
+
+      it("counts again once a run has written output", async () => {
+        live("flight-1", "r-flight");
+        for (let i = 0; i < FLIGHT_STALL_RESTARTS_MAX; i++) await silentHour();
+        const runId = store.seatSession("flight-1")?.runId ?? "";
+        store.setDigest(runId, {
+          toolCalls: 1,
+          turns: 1,
+          lastEventAt: nowMs,
+          model: "opus",
+          contextTokens: 100,
+          contextWindow: null,
+          liveTool: null,
+          tools: {},
+          subagents: [],
+          minuteTokens: [],
+          turnUsage: [],
+          background: [],
+          compactions: 0,
+        });
+        await watch.check();
+        await silentHour();
+        expect(startCalls).toHaveLength(FLIGHT_STALL_RESTARTS_MAX + 1);
+        expect(notesOpen()).toEqual([]);
+      });
     });
 
     it("uses the last turn line rather than a transcript touch while FLIGHT is in a turn", async () => {

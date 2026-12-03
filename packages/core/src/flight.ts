@@ -1593,6 +1593,10 @@ export const FLIGHT_NOTE_KEY = "flight:start-failed";
  */
 export const FLIGHT_DOWN_NOTE_KEY = "flight:down";
 export const FLIGHT_DOWN_STALL_MS = 30 * 60_000;
+/** A FLIGHT run in a turn with no output this long is ended, and the hub starts a fresh one. */
+export const FLIGHT_STALL_RESTART_MS = 60 * 60_000;
+/** Restarts of a silent FLIGHT in a row, with no output between, before the hub asks the operator. */
+export const FLIGHT_STALL_RESTARTS_MAX = 2;
 /**
  * How long FLIGHT's run may stay with no live session after the watch's take-back, before the
  * watch ends it and starts FLIGHT afresh (#798).
@@ -1651,6 +1655,8 @@ export function flightNotTriagingText(
 }
 export const flightDownText = (reason: string): string =>
   `FLIGHT is down: ${reason}. Nothing is triaging the crew until it is back.`;
+export const flightStallLoopText = (restarts: number): string =>
+  `FLIGHT cannot start: it wrote nothing for an hour in a turn, and ${restarts} fresh runs did the same. The hub has stopped restarting it; start it from FLIGHT's dock once the cause is cleared.`;
 export const flightStartFailedText = (
   reason: string,
   retryMs: number = FLIGHT_GUARD_AGAIN_COOLDOWN_MS,

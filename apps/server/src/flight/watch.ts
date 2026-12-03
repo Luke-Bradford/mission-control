@@ -33,6 +33,8 @@ import {
   FLIGHT_REWORK_UNSENT_MS,
   FLIGHT_ROTATIONS_MAX,
   FLIGHT_RUN_TOOLS_SETTING,
+  FLIGHT_STALL_RESTART_MS,
+  FLIGHT_STALL_RESTARTS_MAX,
   FLIGHT_STARTS_MAX,
   FLIGHT_TICK_MS,
   FLIGHT_TOOLS,
@@ -40,6 +42,7 @@ import {
   type FlightState,
   flightDownText,
   flightRotationLoopText,
+  flightStallLoopText,
   flightStartFailedText,
   flightWakeId,
   freshStartLine,
@@ -211,6 +214,8 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
   /** Each run's context at its first turn, so the handover line is growth, not the start's size. */
   const firstContext = new BoundedMap<string, number>(FIRST_CONTEXT_MAX);
   let rotationRequested = false;
+  /** Restarts of a silent run in a row; the run last ended for it, to tell new output from old. */
+  let stalls: { count: number; lastRunId: string | null } = { count: 0, lastRunId: null };
   /** The failure in plain words for the operator's alert; the raw error stays in the hub log. */
   let lastReason: string | null = null;
   /**
@@ -675,6 +680,34 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
           t,
         );
       else clearDown(t);
+      // output from a run after the one ended for silence means the restart worked
+      if (digest?.lastEventAt != null && run.id !== stalls.lastRunId) stalls.count = 0;
+      // the hub ends a hung run itself: nothing is waiting on the hung FLIGHT to triage it
+      if (facts.inTurn && t - output >= Math.max(FLIGHT_STALL_RESTART_MS, limit)) {
+        const tripped = stalls.count >= FLIGHT_STALL_RESTARTS_MAX;
+        log(
+          `flight watch: run #${run.seq} wrote nothing for ${Math.floor((t - output) / 60_000)} min in a turn; ending it${tripped ? "" : " to start FLIGHT afresh"}`,
+        );
+        if (tripped) {
+          clearDown(t);
+          store.raiseNote({
+            key: FLIGHT_NOTE_KEY,
+            kind: "blocked",
+            runId: null,
+            seatId: id,
+            repoId: found.session.repoId,
+            text: flightStallLoopText(stalls.count),
+            at: t,
+          });
+          stalls = { count: 0, lastRunId: null };
+          bus.emit("attention");
+        } else {
+          stalls = { count: stalls.count + 1, lastRunId: run.id };
+          rotating = true;
+        }
+        await supervisor.endRunByEngine(run.id);
+        return;
+      }
     }
     if (runId == null || facts === null || facts.inTurn) return;
     if (facts.rateLimitedUntil !== null && facts.rateLimitedUntil > t) return;
