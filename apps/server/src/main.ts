@@ -1308,17 +1308,20 @@ export async function main(): Promise<void> {
     writes: !preview,
     log: (m) => log(m),
   });
-  const cmuxEvents = startCmuxEvents({
-    cmux,
-    cursorFile: join(dirname(dbPath), "cmux-events.cursor"),
-    onChange: (event) => {
-      cmuxSessions.changed();
-      if (event.kind === "session") return;
-      if (sessionSidebar !== null)
-        applyCmuxSessionEvent({ sessions, bus, sidebar: sessionSidebar });
-    },
-    log: (m) => log(m),
-  });
+  // a preview hub opens no cmux event stream: the Sessions page reads cmux on demand
+  const cmuxEvents = preview
+    ? { stop() {} }
+    : startCmuxEvents({
+        cmux,
+        cursorFile: join(dirname(dbPath), "cmux-events.cursor"),
+        onChange: (event) => {
+          cmuxSessions.changed();
+          if (event.kind === "session") return;
+          if (sessionSidebar !== null)
+            applyCmuxSessionEvent({ sessions, bus, sidebar: sessionSidebar });
+        },
+        log: (m) => log(m),
+      });
 
   // FLIGHT's mc tools: after the engine, which later tools wake.
   const flightTools = createFlightTools({
