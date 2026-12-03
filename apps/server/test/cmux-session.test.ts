@@ -26,6 +26,7 @@ import {
 import {
   answerCmuxDialog,
   attachCmuxSession,
+  claudeShownOnScreen,
   CMUX_DIALOG_CHANGED,
   CMUX_DIALOG_GONE,
   CMUX_DIALOG_NO_OPTION,
@@ -385,6 +386,23 @@ const trustScreen = (cursor: "no" | "yes", numbered = false) =>
     "",
     " Enter to confirm · Esc to cancel",
   ].join("\n");
+
+describe("claudeShownOnScreen", () => {
+  const rule = "─".repeat(60);
+  const frame = [rule, "❯ ", rule, "  ? for shortcuts"];
+  it("sees a live Claude's frame at the bottom of the screen", () => {
+    expect(claudeShownOnScreen(frame.join("\n"))).toBe(true);
+    expect(claudeShownOnScreen([...frame.slice(0, 3), "  ⏵⏵ bypass permissions on"].join("\n"))).toBe(
+      true,
+    );
+    expect(claudeShownOnScreen("✻ Working… (esc to interrupt)")).toBe(true);
+  });
+
+  it("does not take an exited Claude's frame, left above the shell's prompt, for a live one (#2456)", () => {
+    expect(claudeShownOnScreen([...frame, "guido-1-2438 $ "].join("\n"))).toBe(false);
+    expect(claudeShownOnScreen([...frame, "", "guido-1-2438 $ "].join("\n"))).toBe(false);
+  });
+});
 
 describe("trustMenu", () => {
   it("knows where the cursor is on the trust prompt's menu", () => {

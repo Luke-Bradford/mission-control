@@ -96,22 +96,21 @@ const CLAUDE_PROMPT = /\? for shortcuts|^\s*[│|]?\s*❯(?!\s*(?:\d+\.\s+)?(?:Y
 /** What Claude shows while a turn runs (its spinner line), tools included. */
 const CLAUDE_BUSY = /esc to interrupt/i;
 /**
- * Whether the screen's last lines are a live Claude's: its shortcuts hint, its spinner line, or its
- * `❯` box between rules. A shell's own `❯` prompt is no Claude, and a finished Claude's frame left
- * above the shell's prompt is not in the last lines.
+ * Whether the screen's bottom is a live Claude's: its shortcuts hint or spinner line on the last
+ * line, or its `❯` box with the lower rule just above the last line. A shell's own `❯` prompt is
+ * no Claude, and an exited Claude's frame left above the shell's prompt is not at the bottom
+ * (#2456: that frame, read as a live Claude, kept the seat on the keeper).
  */
 export function claudeShownOnScreen(screen: string): boolean {
-  const tail = screen
+  const lines = screen
     .split("\n")
     .map((l) => l.trimEnd())
-    .filter((l) => l.trim() !== "")
-    .slice(-4)
-    .join("\n");
-  return (
-    /\? for shortcuts/.test(tail) ||
-    CLAUDE_BUSY.test(tail) ||
-    (/─{8,}/.test(tail) && /^\s*[│|]?\s*❯/m.test(tail))
-  );
+    .filter((l) => l.trim() !== "");
+  const last = lines.at(-1) ?? "";
+  if (/\? for shortcuts/.test(last) || CLAUDE_BUSY.test(last)) return true;
+  const tail = lines.slice(-4);
+  const rule = tail.findLastIndex((l) => /─{8,}/.test(l));
+  return rule >= tail.length - 2 && rule > 0 && /^\s*[│|]?\s*❯/.test(tail[rule - 1] ?? "");
 }
 
 /**
