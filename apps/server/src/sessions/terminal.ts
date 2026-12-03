@@ -28,7 +28,13 @@ import { type Cmux, shellQuote } from "../runtime/cmux.ts";
 import { seatWorkspace } from "./apps.ts";
 
 /** How long `terminal_run` waits by default before it answers with the output so far. */
-export const TERMINAL_TIMEOUT_DEFAULT_MS = 10 * 60_000;
+export const TERMINAL_TIMEOUT_DEFAULT_MS = 9 * 60_000;
+/**
+ * The longest `terminal_run` holds its answer, whatever `timeoutSeconds` says. A seat's MCP client
+ * gives up at 600 s, and the hub runs a run's mc calls one at a time, so a longer wait would hold
+ * every later call of that run. The command keeps running in the pane past it.
+ */
+export const TERMINAL_ANSWER_MAX_MS = 9 * 60_000;
 /** A pane runner must create its output file promptly or no command was started. */
 export const TERMINAL_START_TIMEOUT_MS = 30_000;
 /** The most of a command's output one answer carries: its end. */

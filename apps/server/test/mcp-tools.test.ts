@@ -360,10 +360,68 @@ describe("seat terminal tools", () => {
     const result = await tool("terminal_run", make({ terminalRun })).call(CTX, {
       command: "make up",
     });
-    expect(terminalRun).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 600_000 }));
+    expect(terminalRun).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 540_000 }));
     expect(result.text).toBe(
-      "Still running after 600 s; it keeps running in this seat's terminal pane.\nbooting\n",
+      "Still running after 540 s; it keeps running in this seat's terminal pane.\nbooting\n",
     );
+  });
+
+  it("answers within the client's limit however long a timeout it is given", async () => {
+    liveSeat("guido-1", RUN);
+    store.setSeatSession({
+      seatId: "guido-1",
+      runId: RUN,
+      cliSessionId: null,
+      state: "running",
+      reason: null,
+      worktree: "/crew/seat",
+      updatedAt: NOW,
+    });
+    const terminalRun = vi
+      .fn()
+      .mockResolvedValue({ output: "building\n", exitCode: null, timedOut: true });
+    const result = await tool("terminal_run", make({ terminalRun })).call(CTX, {
+      command: "pnpm -s test",
+      timeoutSeconds: 2700,
+    });
+    expect(terminalRun).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 540_000 }));
+    expect(result.text).toBe(
+      "Still running after 540 s; it keeps running in this seat's terminal pane.\nbuilding\n",
+    );
+  });
+
+  it("answers a long command in time for the run's next call", async () => {
+    liveSeat("guido-1", RUN);
+    store.setSeatSession({
+      seatId: "guido-1",
+      runId: RUN,
+      cliSessionId: null,
+      state: "running",
+      reason: null,
+      worktree: "/crew/seat",
+      updatedAt: NOW,
+    });
+    vi.useFakeTimers();
+    try {
+      // a command that runs 45 minutes: the pane answers when the wait ends
+      const terminalRun = vi.fn(
+        ({ timeoutMs }: { timeoutMs: number }) =>
+          new Promise((r) =>
+            setTimeout(() => r({ output: "", exitCode: null, timedOut: true }), timeoutMs),
+          ),
+      );
+      let answered = false;
+      const call = tool("terminal_run", make({ terminalRun: terminalRun as never }))
+        .call(CTX, { command: "pnpm -s test", timeoutSeconds: 2700 })
+        .then(() => {
+          answered = true;
+        });
+      await vi.advanceTimersByTimeAsync(540_000);
+      await call;
+      expect(answered).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("names a terminal refusal as an error", async () => {
