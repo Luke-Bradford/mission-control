@@ -1597,6 +1597,8 @@ export const FLIGHT_DOWN_STALL_MS = 30 * 60_000;
 export const FLIGHT_STALL_RESTART_MS = 60 * 60_000;
 /** Restarts of a silent FLIGHT in a row, with no output between, before the hub asks the operator. */
 export const FLIGHT_STALL_RESTARTS_MAX = 2;
+/** The setting that keeps the restart count and the run last ended for silence across hub restarts. */
+export const FLIGHT_STALL_SETTING = "flight.stall";
 /**
  * How long FLIGHT's run may stay with no live session after the watch's take-back, before the
  * watch ends it and starts FLIGHT afresh (#798).

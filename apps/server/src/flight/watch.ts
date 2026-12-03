@@ -35,6 +35,7 @@ import {
   FLIGHT_RUN_TOOLS_SETTING,
   FLIGHT_STALL_RESTART_MS,
   FLIGHT_STALL_RESTARTS_MAX,
+  FLIGHT_STALL_SETTING,
   FLIGHT_STARTS_MAX,
   FLIGHT_TICK_MS,
   FLIGHT_TOOLS,
@@ -215,7 +216,23 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
   const firstContext = new BoundedMap<string, number>(FIRST_CONTEXT_MAX);
   let rotationRequested = false;
   /** Restarts of a silent run in a row; the run last ended for it, to tell new output from old. */
-  let stalls: { count: number; lastRunId: string | null } = { count: 0, lastRunId: null };
+  interface Stalls {
+    count: number;
+    lastRunId: string | null;
+  }
+  /** Stored, so a hub restart keeps the count. */
+  const readStalls = (): Stalls => {
+    const kept = parseJson(store.getSetting(FLIGHT_STALL_SETTING), null) as {
+      count?: unknown;
+      lastRunId?: unknown;
+    } | null;
+    return {
+      count: typeof kept?.count === "number" && Number.isFinite(kept.count) ? kept.count : 0,
+      lastRunId: typeof kept?.lastRunId === "string" ? kept.lastRunId : null,
+    };
+  };
+  const writeStalls = (v: Stalls): void =>
+    store.setSetting(FLIGHT_STALL_SETTING, JSON.stringify(v));
   /** The failure in plain words for the operator's alert; the raw error stays in the hub log. */
   let lastReason: string | null = null;
   /**
@@ -680,8 +697,13 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
           t,
         );
       else clearDown(t);
-      // output from a run after the one ended for silence means the restart worked
-      if (digest?.lastEventAt != null && run.id !== stalls.lastRunId) stalls.count = 0;
+      // assistant output from a run after the one ended for silence means the restart worked; the
+      // startup input frame sets lastEventAt but is not output
+      let stalls = readStalls();
+      if ((digest?.turns ?? 0) > 0 && run.id !== stalls.lastRunId && stalls.count > 0) {
+        stalls = { count: 0, lastRunId: null };
+        writeStalls(stalls);
+      }
       // the hub ends a hung run itself: nothing is waiting on the hung FLIGHT to triage it
       if (facts.inTurn && t - output >= Math.max(FLIGHT_STALL_RESTART_MS, limit)) {
         const tripped = stalls.count >= FLIGHT_STALL_RESTARTS_MAX;
@@ -699,10 +721,10 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
             text: flightStallLoopText(stalls.count),
             at: t,
           });
-          stalls = { count: 0, lastRunId: null };
+          writeStalls({ count: 0, lastRunId: null });
           bus.emit("attention");
         } else {
-          stalls = { count: stalls.count + 1, lastRunId: run.id };
+          writeStalls({ count: stalls.count + 1, lastRunId: run.id });
           rotating = true;
         }
         await supervisor.endRunByEngine(run.id);

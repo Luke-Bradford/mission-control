@@ -2616,9 +2616,28 @@ describe("the FLIGHT watcher", () => {
     });
 
     describe("a FLIGHT run silent in a turn for an hour", () => {
+      let recreate = false;
+      const startupDigest = {
+        toolCalls: 0,
+        turns: 0,
+        lastEventAt: null,
+        model: "opus",
+        contextTokens: null,
+        contextWindow: null,
+        liveTool: null,
+        tools: {},
+        subagents: [],
+        minuteTokens: [],
+        turnUsage: [],
+        background: [],
+        compactions: 0,
+      };
       const silentHour = async () => {
         const runId = store.seatSession("flight-1")?.runId ?? "r-flight";
         store.upsertRun(run(runId, "flight-1", { startedAt: nowMs }));
+        // the startup input frame is on the digest; it is not output
+        store.setDigest(runId, { ...startupDigest, lastEventAt: nowMs });
+        if (recreate) makeWatch();
         facts = { inTurn: true, resumedAt: null, rateLimitedUntil: null };
         nowMs += FLIGHT_STALL_RESTART_MS - MIN;
         await watch.check();
@@ -2650,6 +2669,15 @@ describe("the FLIGHT watcher", () => {
         expect(notesOpen().map((n) => n.text)).toEqual([
           flightStallLoopText(FLIGHT_STALL_RESTARTS_MAX),
         ]);
+      });
+
+      it("keeps the count across a hub restart", async () => {
+        live("flight-1", "r-flight");
+        recreate = true;
+        for (let i = 0; i < FLIGHT_STALL_RESTARTS_MAX + 2; i++) await silentHour();
+        recreate = false;
+        expect(startCalls).toHaveLength(FLIGHT_STALL_RESTARTS_MAX);
+        expect(notesOpen()).toHaveLength(1);
       });
 
       it("counts again once a run has written output", async () => {
