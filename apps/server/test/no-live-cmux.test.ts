@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import { CMUX_COMMAND, createCmux } from "../src/runtime/cmux.ts";
 import { mayOpenBrowser, OPEN_STUBBED_ENV, refusedCmuxCall } from "../src/runtime/test-floor.ts";
@@ -39,4 +40,19 @@ it("VITEST reaches child processes, so a spawned hub keeps the floor", async () 
     ),
   );
   expect(seen).not.toBe("");
+});
+
+it("the setup file strips CMUX_*, aims the socket nowhere and puts failing cmux and open first", async () => {
+  expect(Object.keys(process.env).filter((k) => k.startsWith("CMUX_"))).toEqual([
+    "CMUX_SOCKET_PATH",
+  ]);
+  expect(existsSync(process.env.CMUX_SOCKET_PATH ?? "")).toBe(false);
+  for (const name of ["cmux", "open"]) {
+    const code = await new Promise<number | null>((resolve) =>
+      execFile(name, ["-a", "cmux"], (e) =>
+        resolve(e === null ? 0 : typeof e.code === "number" ? e.code : -1),
+      ),
+    );
+    expect(code).toBe(1);
+  }
 });
