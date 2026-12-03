@@ -513,6 +513,7 @@ beforeEach(() => {
     inbox: async () => [],
     agentMessage: async () => {},
     openBrowser: async () => {},
+    panels: async () => [],
     newWorkspace: async (i) => {
       cmuxOpened.push({ name: i.name, cwd: i.cwd, command: i.command });
       const id = `${String(cmuxOpened.length).padStart(8, "0")}-0000-4000-8000-000000000000`;

@@ -281,6 +281,7 @@ import {
   writeCliCheckTask,
 } from "./cli-check.ts";
 import { type Cmux, CmuxError, type CmuxOptions, createCmux } from "./cmux.ts";
+import type { CmuxSeatAppLayout } from "./cmux-seat-workspaces.ts";
 import { cmuxSeatWorkspaceKey, reconcileCmuxSeatWorkspaces } from "./cmux-seat-workspaces.ts";
 import {
   answerCmuxDialog,
@@ -308,6 +309,7 @@ import {
   withKeeperFallback,
 } from "./cmux-session.ts";
 import { createCodexApprover } from "./codex-approval.ts";
+import { codexCmuxViewKey, endCodexCmuxView, startCodexCmuxView } from "./codex-cmux-view.ts";
 import { codexSeatConfig } from "./codex-floor.ts";
 import { attachCodexSession, CODEX_OUTBOX_FILE, startCodexSession } from "./codex-session.ts";
 import { probeCodexVersion } from "./codex-version.ts";
@@ -607,6 +609,8 @@ export interface SupervisorDeps {
   cmuxOptions?: CmuxOptions;
   /** The browser surface shown in the Mission Control group anchor. */
   hubUrl?: string;
+  /** Live app panes and addresses, read inside cmux reconciliation's serialized tail. */
+  appLayout?: () => Readonly<Record<string, CmuxSeatAppLayout>>;
   /** Default "codex"; its version and app-server are run through the same binary. */
   codexCommand?: string;
   /** Defaults to ~/.codex/auth.json; tests supply an isolated fake login. */
@@ -1425,6 +1429,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         }));
       }),
       hubUrl: deps.hubUrl ?? "http://127.0.0.1",
+      appLayout: deps.appLayout,
     });
   }
 
@@ -1875,6 +1880,11 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         });
     }
     clearDialog(l);
+    const viewState = store.getSetting(codexCmuxViewKey(l.run.id));
+    if (viewState !== null) {
+      endCodexCmuxView(viewState, new Date(e.at ?? now()));
+      store.deleteSetting(codexCmuxViewKey(l.run.id));
+    }
     if (live.get(seatId) === l) live.delete(seatId);
     writeSeatSidebarStatus(seatId, "Idle");
     if (stopping && l.ending === null) {
@@ -3078,6 +3088,31 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
             }
           },
         });
+        if (cmux !== null) {
+          void (async () => {
+            try {
+              await cmux.ensure();
+              await reconcileCmuxWorkspaces();
+              if (store.run(run.id)?.endedAt !== null) return;
+              const workspace = store.getSetting(cmuxSeatWorkspaceKey(info.seat.id));
+              if (workspace !== null) {
+                // This note remains in the seat panel after the run's private files are removed.
+                const viewDir = join(dirname(deps.dbPath), "cmux-views");
+                mkdirSync(viewDir, { recursive: true, mode: 0o700 });
+                const state = join(viewDir, `${run.id}.state`);
+                store.setSetting(codexCmuxViewKey(run.id), state);
+                await startCodexCmuxView({
+                  cmux,
+                  workspace,
+                  transcript: run.transcriptPath,
+                  state,
+                });
+              }
+            } catch (error) {
+              log(`${info.seat.id}: could not prepare its Codex cmux view: ${errText(error)}`);
+            }
+          })();
+        }
       } else {
         const skillsDir = crewSkillsDir(deps.dbPath, run.id);
         // a resume has no skills read; the folder the start built is still there

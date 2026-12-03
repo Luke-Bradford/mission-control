@@ -86,6 +86,32 @@ export interface CrewApps {
     running: boolean;
     apps: { url: string; answers: boolean | null }[];
   }[];
+  /** The live panel ids the workspace reconciler is allowed to retain. */
+  layout(): CrewAppLayout[];
+}
+export interface CrewAppLayout {
+  seatId: string;
+  runId: string | undefined;
+  workspace: string;
+  worktree: string;
+  panes: string[];
+  urls: string[];
+}
+
+/** Keeps only app surfaces that still belong to the seat's current run and worktree. */
+export function liveCmuxAppLayout(
+  liveRuns: readonly { seatId: string; runId: string; worktree: string | null }[],
+  apps: readonly CrewAppLayout[],
+): Record<string, { panes: string[]; urls: string[] }> {
+  const current = new Map(liveRuns.map((run) => [run.seatId, run]));
+  return Object.fromEntries(
+    apps.flatMap((app) => {
+      const live = current.get(app.seatId);
+      if (live === undefined || live.runId !== app.runId || live.worktree !== app.worktree)
+        return [];
+      return [[app.seatId, { panes: app.panes, urls: app.urls }]];
+    }),
+  );
 }
 /** The id of the seat's own cmux workspace (named `<seat> · …`), or null when none is open. */
 export async function seatWorkspace(
@@ -118,6 +144,16 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
       portStart: number;
       apps: { pane: string; url: string; answers: boolean | null }[];
       restartedAt?: number;
+    }
+  >();
+  /** A pane becomes visible before a start finishes. Reconciliation must retain it meanwhile. */
+  const starting = new Map<
+    string,
+    {
+      runId: string;
+      workspace: string;
+      worktree: string;
+      apps: { pane: string; url: string; answers: boolean | null }[];
     }
   >();
   const repoOf = (id: string) => deps.repos().find((repo) => repo.id === id);
@@ -279,6 +315,7 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
     const startPort = portStart(seat.id);
     const backendPort = startPort + BACKEND_OFFSET;
     const apps: { pane: string; url: string; answers: boolean | null }[] = [];
+    starting.set(seatId, { runId: seat.runId, workspace, worktree: seat.worktree, apps });
     // panes and both statuses are one start: any failure undoes all of it
     try {
       for (const [index, entry] of repo.commands.entries()) {
@@ -299,6 +336,7 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
       );
       await clearStatuses(workspace);
       reservedPorts.delete(seatId);
+      starting.delete(seatId);
       save();
       throw error;
     }
@@ -311,6 +349,7 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
       apps,
       restartedAt,
     });
+    starting.delete(seatId);
     save();
     deps.log?.(`Started ${seatId}'s ${repo.id} app panes.`);
   };
@@ -441,6 +480,16 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
           },
         ];
       });
+    },
+    layout() {
+      return [...running, ...starting].map(([seatId, app]) => ({
+        seatId,
+        runId: app.runId,
+        workspace: app.workspace,
+        worktree: app.worktree,
+        panes: app.apps.map((entry) => entry.pane),
+        urls: app.apps.map((entry) => entry.url),
+      }));
     },
   };
 }

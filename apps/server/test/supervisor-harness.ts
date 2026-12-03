@@ -391,6 +391,7 @@ function make(
     controlTimeoutMs?: number;
     now?: () => number;
     checks?: SupervisorDeps["checks"];
+    appLayout?: SupervisorDeps["appLayout"];
   } = {},
 ) {
   const fetchTicket = vi.fn(over.fetchTicket ?? anyTicket);
@@ -493,6 +494,7 @@ function make(
     tokens,
     lock,
     ...(over.checks === undefined ? {} : { checks: over.checks }),
+    ...(over.appLayout === undefined ? {} : { appLayout: over.appLayout }),
     ...(over.reviewPreviews === undefined ? {} : { reviewPreviews: over.reviewPreviews }),
     ...(over.evidence === undefined ? {} : { evidence: over.evidence }),
     hubPort: HUB_PORT,

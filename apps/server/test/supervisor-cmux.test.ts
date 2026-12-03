@@ -51,7 +51,14 @@ import {
 skipTestsIf(await blockedHere("crew-run"));
 
 interface FakeCmux {
-  workspaces: { id: string; name: string; cwd: string; command: string; goneAt?: number }[];
+  workspaces: {
+    id: string;
+    ref?: string;
+    name: string;
+    cwd: string;
+    command: string;
+    goneAt?: number;
+  }[];
   sessions: { session_id: string; lifecycle: string; pid: number; workspace_id: string }[];
   sent: { ws: string; text: string }[];
   keys: { key: string; force: boolean }[];
@@ -139,6 +146,28 @@ async function started(
 }
 
 describe("a Claude run in cmux", () => {
+  it("keeps a live app pane when supervisor reconciliation runs", async () => {
+    fakeCmux({
+      workspaces: [
+        { id: "seat", ref: "workspace:2", name: "guido-1 · mc", cwd: clone, command: "zsh" },
+      ],
+      panels: [
+        { id: "session", workspace_id: "seat", type: "terminal" },
+        { id: "live-app", workspace_id: "seat", type: "terminal" },
+      ],
+    });
+    store.setSetting("cmux.seat-workspaces", JSON.stringify({ "guido-1": "seat" }));
+    store.setSetting(cmuxSeatWorkspaceKey("guido-1"), "seat");
+    const { sup } = make({
+      cmuxState: stateFile(),
+      appLayout: () => ({
+        "guido-1": { panes: ["live-app"], urls: ["http://127.0.0.1:5173"] },
+      }),
+    });
+    await sup.reconcileCmuxWorkspaces?.();
+    expect(cmuxState().closedSurfaces ?? []).not.toContain("live-app");
+  });
+
   it("starts a Claude run in its seat's workspace", async () => {
     const { runId } = await started();
     const state = cmuxState();
