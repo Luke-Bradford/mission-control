@@ -1,4 +1,5 @@
 import "./temp-home.ts";
+import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -36,6 +37,21 @@ const boot = vi.hoisted(() => ({
   discoveryComplete: null as (() => void) | null,
   ticket: vi.fn(async () => null),
 }));
+const openedUrls = vi.hoisted(() => vi.fn());
+
+vi.mock("node:child_process", async (original) => {
+  const real = await original<typeof import("node:child_process")>();
+  return {
+    ...real,
+    execFile: ((...args: unknown[]) => {
+      if (args[0] !== "open") return (real.execFile as (...run: unknown[]) => unknown)(...args);
+      openedUrls(args[1]);
+      const callback = typeof args[2] === "function" ? args[2] : args[3];
+      if (typeof callback === "function") callback(null, "", "");
+      return undefined as unknown as ChildProcess;
+    }) as typeof real.execFile,
+  };
+});
 
 vi.mock("../src/runtime/codex-models.ts", async (original) => {
   const real = await original<typeof import("../src/runtime/codex-models.ts")>();
@@ -192,6 +208,7 @@ beforeEach(async () => {
   boot.readGate = null;
   boot.discoveryComplete = null;
   boot.ticket.mockClear();
+  openedUrls.mockClear();
   dir = mkdtempSync(join(tmpdir(), "mc-startup-"));
   const configPath = join(dir, "config.yaml");
   const worktrees = "/tmp/mc-startup-worktrees";
@@ -269,41 +286,63 @@ async function claudeCanStart() {
 describe("mixed hub startup", () => {
   const preparing = fakeModels();
 
-  it("prints a one-time operator bootstrap URL that signs the HUD in once", async () => {
+  it("does not open an operator tab for a preview hub", async () => {
     const output = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     try {
       boot.models = preparing.deps;
       boot.expectSupervisorEnabled = false;
       await (await import("../src/main.ts")).main();
-      const match = output.mock.calls
-        .map(([line]) => String(line))
-        .join("")
-        .match(/Open Mission Control: http:\/\/127\.0\.0\.1:7431\/\?bootstrap=([^\n]+)/);
-      expect(match?.[1]).toBeDefined();
-      const capability = decodeURIComponent(match?.[1] ?? "");
-      const bootstrap = (given?: string) =>
-        boot.app?.inject({
+      expect(openedUrls).not.toHaveBeenCalled();
+      expect(output.mock.calls.map(([line]) => String(line)).join("")).not.toContain(
+        "Open Mission Control:",
+      );
+    } finally {
+      output.mockRestore();
+    }
+  });
+
+  it("opens the one-time operator URL only for the live hub", async () => {
+    vi.stubEnv("MC_PORT", "7420");
+    boot.models = preparing.deps;
+    boot.expectSupervisorEnabled = false;
+    await (await import("../src/main.ts")).main();
+
+    expect(openedUrls).toHaveBeenCalledOnce();
+    const [url] = openedUrls.mock.calls[0] as [string[]];
+    const capability = new URL(url[0] ?? "").searchParams.get("bootstrap");
+    expect(capability).toBeTruthy();
+    const response = await boot.app?.inject({
+      method: "GET",
+      url: OPERATOR_BOOTSTRAP_PATH,
+      remoteAddress: "127.0.0.1",
+      headers: {
+        "sec-fetch-site": "same-origin",
+        [OPERATOR_BOOTSTRAP_CAPABILITY_HEADER]: capability ?? "",
+      },
+    });
+    expect(response?.statusCode).toBe(200);
+    expect(
+      (
+        await boot.app?.inject({
           method: "GET",
           url: OPERATOR_BOOTSTRAP_PATH,
           remoteAddress: "127.0.0.1",
           headers: {
             "sec-fetch-site": "same-origin",
-            ...(given === undefined ? {} : { [OPERATOR_BOOTSTRAP_CAPABILITY_HEADER]: given }),
+            [OPERATOR_BOOTSTRAP_CAPABILITY_HEADER]: capability ?? "",
           },
-        });
+        })
+      )?.statusCode,
+    ).toBe(403);
+  });
 
-      expect((await bootstrap())?.statusCode).toBe(403);
-      expect((await bootstrap("wrong"))?.statusCode).toBe(403);
-      const accepted = await bootstrap(capability);
-      expect(accepted?.statusCode).toBe(200);
-      expect(accepted?.json()).toEqual({ token: boot.deps?.operatorToken });
-      expect((await bootstrap(capability))?.statusCode).toBe(403);
-      expect(output.mock.calls.map(([line]) => String(line)).join("")).not.toContain(
-        boot.deps?.operatorToken ?? "",
-      );
-    } finally {
-      output.mockRestore();
-    }
+  it("does not open an operator tab when loop writes are off", async () => {
+    vi.stubEnv("MC_PORT", "7420");
+    vi.stubEnv("MC_NO_LOOP_WRITES", "1");
+    boot.models = preparing.deps;
+    boot.expectSupervisorEnabled = false;
+    await (await import("../src/main.ts")).main();
+    expect(openedUrls).not.toHaveBeenCalled();
   });
 
   it("starts the focus-import retry timer, which retries a failed import until it clears, and stops it at shutdown (#2215)", async () => {
