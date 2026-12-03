@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppDeps } from "../src/api.ts";
 import { EVIDENCE_FOLDERS, NO_INDEX_MARKER } from "../src/repo/no-index.ts";
 import type { CodexModels, ModelDeps } from "../src/runtime/codex-models.ts";
+import { OPEN_STUBBED_ENV } from "../src/runtime/test-floor.ts";
 import { fakeModels, MODEL_PAGES } from "./config-codex.ts";
 import { blockedHere, skipTestsIf } from "./sandbox-gaps.ts";
 
@@ -264,6 +265,7 @@ beforeEach(async () => {
   boot.cmuxWrites.length = 0;
   boot.cmuxCalls.length = 0;
   openedUrls.mockClear();
+  vi.stubEnv(OPEN_STUBBED_ENV, "1");
   dir = mkdtempSync(join(tmpdir(), "mc-startup-"));
   const configPath = join(dir, "config.yaml");
   const worktrees = "/tmp/mc-startup-worktrees";

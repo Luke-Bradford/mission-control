@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { isObj } from "@mc/core";
 import { parseJson, rethrowJson } from "../json.ts";
 import { sleep } from "../util.ts";
+import { refusedCmuxCall } from "./test-floor.ts";
 
 export const CMUX_COMMAND = "cmux";
 
@@ -204,6 +205,14 @@ interface Ran {
 
 function run(file: string, args: string[], timeout = CALL_TIMEOUT_MS, cwd?: string): Promise<Ran> {
   return new Promise((resolve) => {
+    if (refusedCmuxCall(file, args)) {
+      resolve({
+        code: null,
+        stdout: "",
+        stderr: "refused: a test run never reaches the live cmux",
+      });
+      return;
+    }
     execFile(
       file,
       args,
@@ -969,6 +978,7 @@ export function createCmux(
       if (r.code !== 0) throw failed("notify", r);
     },
     events(cursorFile, onLine) {
+      if (refusedCmuxCall(file, base)) return { stop() {}, ended: Promise.resolve() };
       const child = spawn(file, [...base, "events", "--reconnect", "--cursor-file", cursorFile], {
         stdio: ["ignore", "pipe", "ignore"],
       });
