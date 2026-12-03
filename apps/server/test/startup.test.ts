@@ -9,6 +9,7 @@ import {
   OPERATOR_BOOTSTRAP_CAPABILITY_HEADER,
   OPERATOR_BOOTSTRAP_PATH,
   OPERATOR_HEADER,
+  OPERATOR_SIGN_IN_TAB_PATH,
 } from "@mc/core";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -391,6 +392,86 @@ describe("mixed hub startup", () => {
         })
       )?.statusCode,
     ).toBe(403);
+  });
+
+  describe("a restart with a sign-in on file", () => {
+    const seed = (expiresAt: number) => {
+      const data = join(dir, "data");
+      mkdirSync(data, { recursive: true });
+      const token = "k".repeat(43);
+      writeFileSync(join(data, "operator-token"), `${token}\n`, { mode: 0o600 });
+      writeFileSync(join(data, "operator-session"), JSON.stringify({ expiresAt }), { mode: 0o600 });
+      return token;
+    };
+    const write = (token: string) =>
+      boot.app?.inject({
+        method: "POST",
+        url: "/api/nothing-here",
+        headers: { [OPERATOR_HEADER]: token, "content-type": "application/json" },
+        payload: {},
+      });
+
+    it("keeps the signed-in tab working and opens no new tab", async () => {
+      vi.stubEnv("MC_PORT", "7420");
+      const token = seed(Date.now() + 60_000);
+      boot.models = preparing.deps;
+      boot.expectSupervisorEnabled = false;
+      await (await import("../src/main.ts")).main();
+      expect(openedUrls).not.toHaveBeenCalled();
+      // a write the token authorises reaches routing (404), not the token check (401)
+      expect((await write(token))?.statusCode).toBe(404);
+      expect((await write("x".repeat(43)))?.statusCode).toBe(401);
+    });
+
+    it("opens exactly one sign-in tab when the sign-in has lapsed, with a new token", async () => {
+      vi.stubEnv("MC_PORT", "7420");
+      const old = seed(Date.now() - 1);
+      boot.models = preparing.deps;
+      boot.expectSupervisorEnabled = false;
+      await (await import("../src/main.ts")).main();
+      expect(openedUrls).toHaveBeenCalledOnce();
+      expect((await write(old))?.statusCode).toBe(401);
+    });
+
+    it("opens exactly one sign-in tab on a first start", async () => {
+      vi.stubEnv("MC_PORT", "7420");
+      boot.models = preparing.deps;
+      boot.expectSupervisorEnabled = false;
+      await (await import("../src/main.ts")).main();
+      expect(openedUrls).toHaveBeenCalledOnce();
+    });
+
+    it("opens one tab on demand for a signed-out page, and not twice in a row", async () => {
+      vi.stubEnv("MC_PORT", "7420");
+      seed(Date.now() + 60_000);
+      boot.models = preparing.deps;
+      boot.expectSupervisorEnabled = false;
+      await (await import("../src/main.ts")).main();
+      const ask = () =>
+        boot.app?.inject({
+          method: "POST",
+          url: OPERATOR_SIGN_IN_TAB_PATH,
+          headers: { "sec-fetch-site": "same-origin", "content-type": "application/json" },
+          payload: {},
+          remoteAddress: "127.0.0.1",
+        });
+      expect((await ask())?.json()).toEqual({ opened: true });
+      expect(openedUrls).toHaveBeenCalledOnce();
+      expect((await ask())?.json()).toEqual({ opened: false });
+      expect(openedUrls).toHaveBeenCalledOnce();
+      const [url] = openedUrls.mock.calls[0] as [string[]];
+      const capability = new URL(url[0] ?? "").searchParams.get("bootstrap");
+      const exchange = await boot.app?.inject({
+        method: "GET",
+        url: OPERATOR_BOOTSTRAP_PATH,
+        remoteAddress: "127.0.0.1",
+        headers: {
+          "sec-fetch-site": "same-origin",
+          [OPERATOR_BOOTSTRAP_CAPABILITY_HEADER]: capability ?? "",
+        },
+      });
+      expect(exchange?.statusCode).toBe(200);
+    });
   });
 
   it("does not open an operator tab when loop writes are off", async () => {

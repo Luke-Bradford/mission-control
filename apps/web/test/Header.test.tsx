@@ -1,5 +1,10 @@
 import type { AttentionItem, AwaySettings, Crew, LimitRow } from "@mc/core";
-import { DEFAULT_AWAY, LOCK_HEADER_TITLE, type TestLockState } from "@mc/core";
+import {
+  DEFAULT_AWAY,
+  LOCK_HEADER_TITLE,
+  OPERATOR_SIGN_IN_TAB_PATH,
+  type TestLockState,
+} from "@mc/core";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { useEffect } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -112,7 +117,7 @@ describe("Header chat button", () => {
 });
 
 describe("Header", () => {
-  it("shows the sign-in instruction when a restarted hub refuses an action", async () => {
+  it("shows the signed-out notice when the hub refuses an action", async () => {
     let bootstrap = 0;
     const fetchMock = vi.fn(async (path: string) => {
       if (path === "/api/operator/bootstrap")
@@ -138,20 +143,37 @@ describe("Header", () => {
 
     expect(
       screen.getByRole("status", {
-        name: "Signed out after a hub restart: use the tab the hub just opened.",
+        name: "Signed out: your sign-in has expired.",
       }),
     ).toBeTruthy();
   });
 
-  it("tells a tab signed out by a hub restart to use the new signed-in tab", () => {
+  it("tells a signed-out tab its sign-in expired", () => {
     routes();
     act(() => markOperatorSignedOut());
     render(<Header page="overview" />);
     expect(
       screen.getByRole("status", {
-        name: "Signed out after a hub restart: use the tab the hub just opened.",
+        name: "Signed out: your sign-in has expired.",
       }),
     ).toBeTruthy();
+  });
+
+  it("the Sign in button asks the hub to open one sign-in tab", async () => {
+    const fetchMock = stubFetch({
+      "/api/config": CONFIG,
+      "/api/repos": REPOS,
+      "/api/attention": [],
+      "POST /api/operator/sign-in-tab": { opened: true },
+    });
+    act(() => markOperatorSignedOut());
+    render(<Header page="overview" />);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+    await vi.waitFor(() => {
+      const hits = fetchMock.mock.calls.filter(([path]) => path === OPERATOR_SIGN_IN_TAB_PATH);
+      expect(hits).toHaveLength(1);
+      expect(hits[0]?.[1]?.method).toBe("POST");
+    });
   });
 
   it("shows the brand, the pages in order and marks the current one", () => {
