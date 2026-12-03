@@ -26,6 +26,7 @@ import {
   type RunView,
   reviewCheckPill,
   STALL_MS,
+  STALL_TEXT,
   seatCallSign,
   type TestLockState,
 } from "@mc/core";
@@ -422,10 +423,12 @@ export function needLine(
     const age = mss(now - stall.at);
     const holding = lock?.holder?.seatId === row.id;
     const waiting = new Set((lock?.waiting ?? []).map((w) => w.seatId)).size;
+    const hasDetail = stall.text.startsWith(`${STALL_TEXT} · `);
+    const summary = holding
+      ? `Stalled ${age} and holding the test lock${waiting > 0 ? `; ${waiting} waiting` : ""}`
+      : `Stalled ${age}${!hasDetail && stall.tool ? ` in ${stall.tool}` : ""}`;
     parts.push({
-      text: holding
-        ? `Stalled ${age} and holding the test lock${waiting > 0 ? `; ${waiting} waiting` : ""}`
-        : `Stalled ${age}${stall.tool ? ` in ${stall.tool}` : ""}`,
+      text: hasDetail ? `${summary} · ${stall.text}` : summary,
       // an observed loop is not ours to stop
       action: row.kind !== "crew" ? null : holding ? "stop" : "interrupt",
       key: stall.key,

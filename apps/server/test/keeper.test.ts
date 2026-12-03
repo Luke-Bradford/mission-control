@@ -926,7 +926,7 @@ describe("the compact transcript (#934)", () => {
     await until(() => expect(c.outs()).toHaveLength(50));
     const kept = lines().map((l) => JSON.parse(l));
     expect(kept).toHaveLength(1);
-    expect(kept[0].params).toEqual({ threadId: "t", turnId: "u", itemId: "c" });
+    expect(kept[0].params).toEqual({ threadId: "t", turnId: "u", itemId: "c", progress: "line 0" });
     expect(Number.isFinite(Date.parse(kept[0].timestamp))).toBe(true);
     c.say({ t: "close", graceMs: 300 });
     await k.done;

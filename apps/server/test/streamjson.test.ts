@@ -9,6 +9,7 @@ import {
 } from "@mc/core";
 import { describe, expect, it, vi } from "vitest";
 import { CMUX_CLEAR_MARK, foldTranscript } from "../src/run/streamjson.ts";
+import { compactTranscriptLine, deltaHeartbeats } from "../src/runtime/transcript-compact.ts";
 
 const lines = readFileSync(resolve(import.meta.dirname, "fixtures/iteration.sample.log"), "utf8")
   .split("\n")
@@ -378,6 +379,7 @@ describe("foldTranscript digest", () => {
       name: "Bash",
       since: T("2026-10-18T10:05:01Z"),
       detail: "gh pr view 7",
+      command: "gh pr view 7",
     });
     // Mid-run: the Agent call is live while its subagent works.
     const mid = foldTranscript(null, agentLines.slice(0, 18), 1).digest;
@@ -675,6 +677,7 @@ describe("foldTranscript digest", () => {
       toolCalls: 0,
       turns: 0,
       lastEventAt: null,
+      lastOutputAt: null,
       model: null,
       contextTokens: null,
       contextWindow: null,
@@ -911,6 +914,60 @@ describe("foldTranscript live tool detail and last text", () => {
     expect(LIVE_DETAIL_MAX).toBe(80);
     expect(detailOf("Bash", { command: "pnpm -s test\necho done" })).toBe("pnpm -s test");
     expect(detailOf("Bash", { command: "x".repeat(200) })).toBe(`${"x".repeat(79)}…`);
+  });
+  it("Bash: the live tool keeps the command whole to 200 characters, spaces folded", () => {
+    const live = (command: string) =>
+      foldTranscript(null, [init, use("Bash", { command })], 1).digest.liveTool;
+    expect(live("until [ -s f ]\ndo sleep 5\ndone")?.command).toBe(
+      "until [ -s f ] do sleep 5 done",
+    );
+    expect(live("x".repeat(300))?.command).toBe(`${"x".repeat(199)}…`);
+    expect(live(`${"word ".repeat(60)}`.trim())?.command?.endsWith("…")).toBe(true);
+    expect(live("x".repeat(200))?.command).toBe("x".repeat(200));
+    expect(live(`cd ${CWD} && make`)?.command).toBe("make");
+  });
+  const progress = (output: string) =>
+    JSON.stringify({
+      type: "progress",
+      parentToolUseID: "t1",
+      timestamp: "2026-10-21T10:01:00.000Z",
+      data: { type: "bash_progress", fullOutput: output },
+    });
+  it("a shell loop whose output repeats one line names it as repeating", () => {
+    const loop = { command: "until [ -s out ]; do sleep 5; done" };
+    const live = (lines: string[]) =>
+      foldTranscript(null, [init, use("Bash", loop), ...lines], 1).digest.liveTool;
+    expect(
+      live([
+        progress("zsh: no matches found: a\nzsh: no matches found: a\nzsh: no matches found: a\n"),
+      ])?.repeating,
+    ).toBe("zsh: no matches found: a");
+    expect(live([progress("one\ntwo\nthree\n")])?.repeating ?? null).toBeNull();
+    // not a shell loop: a build may print the same line
+    const plain = foldTranscript(
+      null,
+      [init, use("Bash", { command: "make" }), progress("a\na\na\n")],
+      1,
+    ).digest.liveTool;
+    expect(plain?.repeating ?? null).toBeNull();
+  });
+  it("folds repeated output from the persisted Codex command runtime format", () => {
+    const raw = readFileSync(
+      resolve(import.meta.dirname, "fixtures/stream/codex-loop.jsonl"),
+      "utf8",
+    )
+      .trim()
+      .split("\n");
+    const heartbeats = deltaHeartbeats();
+    const persisted = raw.flatMap((line) => {
+      const kept = compactTranscriptLine(line, heartbeats);
+      return kept === null ? [] : [kept];
+    });
+    expect(foldTranscript(null, persisted, 1, "codex").digest.liveTool).toMatchObject({
+      name: "Bash",
+      command: "until [ -s out ]; do sleep 5; done",
+      repeating: "zsh: no matches found: out",
+    });
   });
   it("Bash: skips blank lines, and a command with nothing on its lines has no detail", () => {
     expect(detailOf("Bash", { command: "\n  \n  pnpm -s lint  \nnext" })).toBe("pnpm -s lint");

@@ -766,6 +766,11 @@ export interface RunDigest {
   turns: number;
   /** Newest timestamp on any frame, subagents included. */
   lastEventAt: number | null;
+  /**
+   * Newest assistant output: assistant text, a tool call or a command's output. Input, startup
+   * and turn-start frames do not move it. Absent on older stored digests.
+   */
+  lastOutputAt?: number | null;
   model: string | null;
   contextTokens: number | null;
   /** From the latest `result` line; null while a run has none yet. */
@@ -775,7 +780,15 @@ export interface RunDigest {
    * Write: the path, relative to the run's cwd; Grep, Glob: the pattern; an mc tool: its name
    * without the prefix), else null; absent on a digest stored before it existed.
    */
-  liveTool: { name: string; since: number; detail?: string | null } | null;
+  liveTool: {
+    name: string;
+    since: number;
+    detail?: string | null;
+    /** Bash only: the whole command to LIVE_COMMAND_MAX characters, spaces folded (#2458). */
+    command?: string | null;
+    /** A shell loop's output line that repeats at the end of what it printed so far (#2458). */
+    repeating?: string | null;
+  } | null;
   /**
    * The first sentence of the newest top-level assistant text block (thinking never counts), else
    * null; absent on a digest stored before it existed.

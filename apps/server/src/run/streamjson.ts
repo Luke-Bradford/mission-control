@@ -2,6 +2,7 @@ import {
   type CrewVendor,
   cutAtWord,
   isObj,
+  LIVE_COMMAND_MAX,
   LIVE_DETAIL_MAX,
   type LiveTask,
   leadSentence,
@@ -113,6 +114,7 @@ interface DigestState {
   taskCalls: Map<string, { name: string; input: Json }>;
   appliedTasks: Set<string>;
   lastEventAt: number | null;
+  lastOutputAt: number | null;
   contextTokens: number | null;
   /** Codex reports its context limit independently of a model name. */
   contextWindow: number | null;
@@ -124,7 +126,18 @@ interface DigestState {
    * Tool calls without a result yet (every frame): id → name, timestamp, and `live`: a top-level
    * call made since the latest `result` line, so it can be the live tool.
    */
-  pending: Map<string, { name: string; at: number | null; live: boolean; detail: string | null }>;
+  pending: Map<
+    string,
+    {
+      name: string;
+      at: number | null;
+      live: boolean;
+      detail: string | null;
+      command?: string | null;
+      repeating?: string | null;
+      progress?: string[];
+    }
+  >;
   tools: RunDigest["tools"];
   /** Top-level message id → usage, in first-seen order. */
   turns: Map<string, { input: number; output: number; cacheRead: number }>;
@@ -178,6 +191,7 @@ const emptyDigestState = (): DigestState => ({
   taskCalls: new Map(),
   appliedTasks: new Set(),
   lastEventAt: null,
+  lastOutputAt: null,
   contextTokens: null,
   contextWindow: null,
   windows: null,
@@ -306,6 +320,42 @@ function toolDetail(name: string, input: unknown, cwd: string | null): string | 
   return detail === null ? null : str(cutAtWord(firstLine(detail), LIVE_DETAIL_MAX));
 }
 
+/** A Bash call's whole command, spaces folded, cut at LIVE_COMMAND_MAX (#2458). */
+function toolCommand(name: string, input: unknown, cwd: string | null): string | null {
+  if (name !== "Bash" || !isObj(input)) return null;
+  const command = cleanStr(input.command);
+  if (command === null) return null;
+  return str(cutAtWord(withoutCd(command, cwd).replace(/\s+/g, " ").trim(), LIVE_COMMAND_MAX));
+}
+
+const SHELL_LOOP = /\b(until|while|sleep)\b/;
+const REPEAT_RUN = 3;
+
+/**
+ * A `bash_progress` line of the CLI's own transcript: the output so far of an open call. When the
+ * call is a shell loop and its last lines are one line over, that line is kept as `repeating`.
+ */
+function digestProgressOutput(d: DigestState, id: string, output: string): void {
+  const use = d.pending.get(id);
+  if (!use?.command || !SHELL_LOOP.test(use.command)) return;
+  const lines = output
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l !== "")
+    .map((l) => cleanText(l, LIVE_DETAIL_MAX));
+  const progress = [...(use.progress ?? []), ...lines].slice(-REPEAT_RUN);
+  const repeats = progress.length === REPEAT_RUN && progress.every((l) => l === progress[0]);
+  d.pending.set(id, { ...use, progress, repeating: repeats ? (progress[0] ?? null) : null });
+}
+
+function digestProgress(d: DigestState, ev: Json): void {
+  const data = isObj(ev.data) ? ev.data : null;
+  const id = str(ev.parentToolUseID) ?? str(ev.toolUseID);
+  if (data?.type !== "bash_progress" || id === null) return;
+  const output = typeof data.fullOutput === "string" ? data.fullOutput : str(data.output);
+  if (output !== null) digestProgressOutput(d, id, output);
+}
+
 function toolStats(d: DigestState, name: string) {
   let t = d.tools[name];
   if (!t) {
@@ -415,6 +465,11 @@ function noteMessageText(d: DigestState, id: string | null, text: string): void 
   d.lastMessage = cleanText(d.lastMessageParts.join(" "), SEAT_LAST_MESSAGE_MAX);
 }
 
+/** Moves the assistant-output time forward. */
+function noteOutput(d: DigestState, at: number): void {
+  if (d.lastOutputAt === null || at > d.lastOutputAt) d.lastOutputAt = at;
+}
+
 /** An assistant or user frame's content blocks: tool calls, tool results, usage, timestamps. */
 function digestFrame(d: DigestState, ev: Json): void {
   const at = timeOf(ev.timestamp);
@@ -422,6 +477,7 @@ function digestFrame(d: DigestState, ev: Json): void {
   const top = isTopLevel(ev);
   const msg = isObj(ev.message) ? ev.message : null;
   const content = msg && Array.isArray(msg.content) ? msg.content : [];
+  if (ev.type === "assistant" && top && at !== null) noteOutput(d, at);
 
   if (ev.type === "user" && top && at !== null) d.asked = at;
   if (ev.type === "assistant" && top && msg) {
@@ -489,7 +545,13 @@ function digestFrame(d: DigestState, ev: Json): void {
       const id = str(block.id);
       const name = cleanStr(block.name) ?? "(unnamed)";
       if (id === null || d.pending.has(id)) continue;
-      d.pending.set(id, { name, at, live: top, detail: toolDetail(name, block.input, d.cwd) });
+      d.pending.set(id, {
+        name,
+        at,
+        live: top,
+        detail: toolDetail(name, block.input, d.cwd),
+        command: toolCommand(name, block.input, d.cwd),
+      });
       if (at !== null && !d.toolStarts.has(id)) d.toolStarts.set(id, at);
       toolStats(d, name).calls += 1;
       if (top) d.toolCalls += 1;
@@ -579,7 +641,11 @@ function buildDigest(d: DigestState, model: string | null): RunDigest {
   for (const use of d.pending.values()) {
     if (!use.live) continue;
     const since = use.at ?? d.lastEventAt;
-    if (since !== null) liveTool = { name: use.name, since, detail: use.detail };
+    if (since !== null) {
+      liveTool = { name: use.name, since, detail: use.detail };
+      if (use.command) liveTool.command = use.command;
+      if (use.repeating) liveTool.repeating = use.repeating;
+    }
   }
   const tools: RunDigest["tools"] = Object.create(null);
   for (const [name, t] of Object.entries(d.tools)) {
@@ -605,6 +671,7 @@ function buildDigest(d: DigestState, model: string | null): RunDigest {
     toolCalls: d.toolCalls,
     turns: d.turns.size,
     lastEventAt: d.lastEventAt,
+    lastOutputAt: d.lastOutputAt,
     model,
     contextTokens: d.contextTokens,
     contextWindow: d.contextWindow ?? window ?? null,
@@ -667,6 +734,7 @@ function foldCodex(
         : (d.codexTurns.get(threadId) ?? null);
   if ((ev.method === "item/started" || ev.method === "item/completed") && isObj(p.item)) {
     const item = p.item;
+    if (item.type !== "userMessage") noteOutput(d, at);
     const id = str(item.id);
     if (id === null) return;
     const key = `${p.threadId}:${id}`;
@@ -689,15 +757,14 @@ function foldCodex(
         toolStats(d, tool.name).calls++;
         const startedAt = completed && tool.ms !== null ? at - tool.ms : at;
         d.toolStarts.set(key, startedAt);
+        const input = tool.input ? parseJson<unknown>(tool.input, null) : null;
+        const command = toolCommand(tool.name, input, d.cwd);
         d.pending.set(key, {
           name: tool.name,
           at: startedAt,
           live: true,
-          detail: toolDetail(
-            tool.name,
-            tool.input ? parseJson<unknown>(tool.input, null) : null,
-            d.cwd,
-          ),
+          detail: toolDetail(tool.name, input, d.cwd),
+          ...(command === null ? {} : { command }),
         });
       }
       if (completed) {
@@ -714,6 +781,12 @@ function foldCodex(
         d.pending.delete(key);
       }
     }
+  } else if (ev.method === "item/commandExecution/outputDelta") {
+    noteOutput(d, at);
+    const itemId = str(p.itemId);
+    const output = str(p.progress);
+    if (itemId !== null && output !== null)
+      digestProgressOutput(d, `${p.threadId}:${itemId}`, output);
   } else if (ev.method === "thread/started" && isObj(p.thread)) {
     facts.sessionId = str(p.thread.id) ?? facts.sessionId;
     d.cwd = cleanStr(p.thread.cwd) ?? d.cwd;
@@ -929,6 +1002,8 @@ export function foldTranscript(
           at: fileMtime,
         });
       }
+    } else if (ev.type === "progress") {
+      digestProgress(d, ev);
     } else if (ev.type === "user") {
       digestFrame(d, ev);
     } else if (ev.type === "assistant") {

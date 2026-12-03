@@ -3,6 +3,13 @@ import { DEFAULT_AWAY, LOCK_HEADER_TITLE, type TestLockState } from "@mc/core";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { useEffect } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  apiPost,
+  forgetOperatorToken,
+  loadOperatorToken,
+  markOperatorSignedOut,
+} from "../src/api.ts";
+import { ACTIONS } from "../src/data.ts";
 import { Header } from "../src/shell/Header.tsx";
 import { setFlightUnread } from "../src/shell/overlays.ts";
 import { useSession } from "../src/shell/session.ts";
@@ -60,6 +67,7 @@ const tab = (name: RegExp) =>
   within(screen.getByRole("navigation", { name: "Pages" })).getByRole("link", { name });
 
 afterEach(() => {
+  forgetOperatorToken();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   delete document.documentElement.dataset.theme;
@@ -104,6 +112,48 @@ describe("Header chat button", () => {
 });
 
 describe("Header", () => {
+  it("shows the sign-in instruction when a restarted hub refuses an action", async () => {
+    let bootstrap = 0;
+    const fetchMock = vi.fn(async (path: string) => {
+      if (path === "/api/operator/bootstrap")
+        return new Response(
+          JSON.stringify(
+            ++bootstrap === 1
+              ? { token: "old-token" }
+              : { error: "The operator bootstrap request was refused." },
+          ),
+          { status: bootstrap === 1 ? 200 : 403, headers: { "content-type": "application/json" } },
+        );
+      return new Response(JSON.stringify({ error: "operator token required" }), {
+        status: 401,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await loadOperatorToken();
+
+    await expect(apiPost(ACTIONS.ack, { keys: ["one"] })).rejects.toMatchObject({ status: 401 });
+    routes();
+    render(<Header page="overview" />);
+
+    expect(
+      screen.getByRole("status", {
+        name: "Signed out after a hub restart: use the tab the hub just opened.",
+      }),
+    ).toBeTruthy();
+  });
+
+  it("tells a tab signed out by a hub restart to use the new signed-in tab", () => {
+    routes();
+    act(() => markOperatorSignedOut());
+    render(<Header page="overview" />);
+    expect(
+      screen.getByRole("status", {
+        name: "Signed out after a hub restart: use the tab the hub just opened.",
+      }),
+    ).toBeTruthy();
+  });
+
   it("shows the brand, the pages in order and marks the current one", () => {
     routes();
     render(<Header page="board" />);
