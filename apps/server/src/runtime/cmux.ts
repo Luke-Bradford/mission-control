@@ -585,6 +585,41 @@ function openCommand(front = false): string[] {
   return ["/usr/bin/env", "-i", ...env, "/usr/bin/open", ...(front ? [] : ["-g"]), "-a", "cmux"];
 }
 
+/** Every `Cmux` method that changes cmux: a preview hub's view of cmux refuses them. */
+const CMUX_WRITES: ReadonlySet<keyof Cmux> = new Set<keyof Cmux>([
+  "ensureWorkspaceGroup",
+  "addToWorkspaceGroup",
+  "focus",
+  "agentMessage",
+  "openBrowser",
+  "newWorkspace",
+  "newPane",
+  "closePane",
+  "sendPane",
+  "send",
+  "sendKey",
+  "close",
+  "setStatus",
+  "clearStatus",
+  "linkPr",
+  "clearPr",
+  "notify",
+]);
+
+/** The same cmux for reading only: a preview hub must never change the live operator's cmux. */
+export function readOnlyCmux(cmux: Cmux): Cmux {
+  return new Proxy(cmux, {
+    get(target, name, receiver) {
+      if (CMUX_WRITES.has(name as keyof Cmux))
+        return async () => {
+          throw new CmuxError(`a preview hub does not change cmux (${String(name)})`);
+        };
+      const value = Reflect.get(target, name, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
 export function createCmux(
   command: readonly string[],
   log: (m: string) => void = () => {},

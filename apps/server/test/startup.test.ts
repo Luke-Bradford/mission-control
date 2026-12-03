@@ -36,6 +36,9 @@ const boot = vi.hoisted(() => ({
   readGate: null as (() => Promise<Buffer>) | null,
   discoveryComplete: null as (() => void) | null,
   ticket: vi.fn(async () => null),
+  reconciled: vi.fn(async () => ({})),
+  cmuxWrites: [] as string[],
+  cmuxCalls: [] as string[],
 }));
 const openedUrls = vi.hoisted(() => vi.fn());
 
@@ -143,6 +146,55 @@ vi.mock("../src/preview/repo.ts", async (original) => {
   };
 });
 
+vi.mock("../src/runtime/cmux-seat-workspaces.ts", async (original) => ({
+  ...(await original<typeof import("../src/runtime/cmux-seat-workspaces.ts")>()),
+  reconcileCmuxSeatWorkspaces: boot.reconciled,
+}));
+// A recording stand-in for the live cmux: a call that changes it is logged, a read answers empty.
+vi.mock("../src/runtime/cmux.ts", async (original) => {
+  const real = await original<typeof import("../src/runtime/cmux.ts")>();
+  const writes = new Set([
+    "ensureWorkspaceGroup",
+    "addToWorkspaceGroup",
+    "focus",
+    "agentMessage",
+    "openBrowser",
+    "newWorkspace",
+    "newPane",
+    "closePane",
+    "sendPane",
+    "send",
+    "sendKey",
+    "close",
+    "setStatus",
+    "clearStatus",
+    "linkPr",
+    "clearPr",
+    "notify",
+  ]);
+  return {
+    ...real,
+    createCmux: () =>
+      new Proxy(
+        {},
+        {
+          get: (_t, name: string) =>
+            name === "events"
+              ? () => {
+                  boot.cmuxCalls.push(name);
+                  return { stop() {}, ended: new Promise(() => {}) };
+                }
+              : async () => {
+                  boot.cmuxCalls.push(name);
+                  if (writes.has(name)) boot.cmuxWrites.push(name);
+                  if (name === "ping") return "up";
+                  if (name === "statuses") return {};
+                  return name === "readScreen" || name === "readPane" ? "" : [];
+                },
+        },
+      ) as ReturnType<typeof real.createCmux>,
+  };
+});
 vi.mock("../src/queue/claim.ts", async (original) => ({
   ...(await original<typeof import("../src/queue/claim.ts")>()),
   readLogin: async () => "operator",
@@ -208,6 +260,9 @@ beforeEach(async () => {
   boot.readGate = null;
   boot.discoveryComplete = null;
   boot.ticket.mockClear();
+  boot.reconciled.mockClear();
+  boot.cmuxWrites.length = 0;
+  boot.cmuxCalls.length = 0;
   openedUrls.mockClear();
   dir = mkdtempSync(join(tmpdir(), "mc-startup-"));
   const configPath = join(dir, "config.yaml");
@@ -453,6 +508,18 @@ describe("mixed hub startup", () => {
     boot.expectSupervisorEnabled = false;
     await (await import("../src/main.ts")).main();
     expect(leftovers.map((path) => existsSync(path))).toEqual([true, true]);
+  });
+
+  it("leaves the live cmux alone in a preview hub on another port: no anchor, tab or seat workspace sync", async () => {
+    boot.models = preparing.deps;
+    boot.expectSupervisorEnabled = false;
+    await (await import("../src/main.ts")).main();
+    // start-up alone makes no cmux call at all, event stream included
+    expect(boot.cmuxCalls).toEqual([]);
+    await boot.deps?.supervisor?.reconcileCmuxWorkspaces?.();
+    await boot.deps?.sessions?.view?.();
+    expect(boot.reconciled).not.toHaveBeenCalled();
+    expect(boot.cmuxWrites).toEqual([]);
   });
 
   it("hands the config file it loaded to the routes that only read it, so the rules read answers", async () => {
