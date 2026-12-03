@@ -41,6 +41,7 @@ import {
   CMUX_STOPPED_BY_HUB,
   CMUX_TOOL_REFUSED_TEXT,
   CMUX_TRUST_QUIT,
+  claudeShownOnScreen,
   claudeTranscript,
   cmuxDialogId,
   cmuxDialogReason,
@@ -385,6 +386,32 @@ const trustScreen = (cursor: "no" | "yes", numbered = false) =>
     "",
     " Enter to confirm · Esc to cancel",
   ].join("\n");
+
+describe("claudeShownOnScreen", () => {
+  const rule = "─".repeat(60);
+  const frame = [rule, "❯ ", rule, "  ? for shortcuts"];
+  it("sees a live Claude's frame at the bottom of the screen", () => {
+    expect(claudeShownOnScreen(frame.join("\n"))).toBe(true);
+    expect(
+      claudeShownOnScreen([...frame.slice(0, 3), "  ⏵⏵ bypass permissions on"].join("\n")),
+    ).toBe(true);
+    expect(claudeShownOnScreen("✻ Working… (esc to interrupt)")).toBe(true);
+    // a footer that wraps over two lines is still Claude's
+    expect(
+      claudeShownOnScreen(
+        [...frame.slice(0, 3), "  ⏵⏵ bypass permissions", "  on (shift+tab to cycle)"].join("\n"),
+      ),
+    ).toBe(true);
+  });
+
+  it("does not take an exited Claude's frame, left above the shell's prompt, for a live one (#2456)", () => {
+    expect(claudeShownOnScreen([...frame, "guido-1-2438 $ "].join("\n"))).toBe(false);
+    expect(claudeShownOnScreen([...frame, "", "guido-1-2438 $ "].join("\n"))).toBe(false);
+    // a frame with no footer, the shell's prompt right under its lower rule
+    expect(claudeShownOnScreen([...frame.slice(0, 3), "guido-1-2438 $ "].join("\n"))).toBe(false);
+    expect(claudeShownOnScreen([...frame.slice(0, 3), "guido-1-2438 %"].join("\n"))).toBe(false);
+  });
+});
 
 describe("trustMenu", () => {
   it("knows where the cursor is on the trust prompt's menu", () => {
