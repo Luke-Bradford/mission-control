@@ -2669,19 +2669,77 @@ describe("with no cmux record of the session", () => {
     const { h, c, seat } = await seatRun();
     // the run has a second Claude cmux does not list: the hub stops it, by its own pid
     const other = sleeper();
-    expect(
+    try {
+      await wait(() => processInfo(other.pid as number)?.startedAt !== undefined);
+      const otherStart = processInfo(other.pid as number)?.startedAt;
+      expect(
+        await stopSeatClaude(fake(), seat, other.pid as number, {
+          graceMs: 100,
+          runId: "run-a",
+          pidStart: otherStart,
+          reason: "its session closed",
+        }),
+      ).toBe(true);
+      c.kill("SIGKILL");
+      await wait(() => h.events.some((e) => e.kind === "exit"));
+      expect(h.events.find((e) => e.kind === "exit")).toMatchObject({
+        reason: CMUX_STOPPED_BY_HUB,
+      });
+    } finally {
+      other.kill("SIGKILL");
+    }
+  });
+
+  it("a stop of another Claude of this run is kept, and a hub restarted after it ends the run as that stop (#2441)", async () => {
+    const kept: (HubStop | null)[] = [];
+    const { h, c, seat } = await seatRun({ keepHubStop: (s) => kept.push(s) });
+    const other = sleeper();
+    try {
+      await wait(() => processInfo(other.pid as number)?.startedAt !== undefined);
       await stopSeatClaude(fake(), seat, other.pid as number, {
         graceMs: 100,
         runId: "run-a",
         pidStart: processInfo(other.pid as number)?.startedAt,
         reason: "its session closed",
-      }),
-    ).toBe(true);
-    c.kill("SIGKILL");
-    await wait(() => h.events.some((e) => e.kind === "exit"));
-    expect(h.events.find((e) => e.kind === "exit")).toMatchObject({
-      reason: CMUX_STOPPED_BY_HUB,
-    });
+      });
+      expect(kept).toEqual([expect.objectContaining({ runId: "run-a", pid: other.pid })]);
+      const stop = kept[0] as HubStop;
+      // the hub goes down; the run's own Claude then disappears before the new hub looks
+      await h.session.detach();
+      const pid = c.pid as number;
+      const pidStart = processInfo(pid)?.startedAt;
+      c.kill("SIGKILL");
+      await wait(() => gonePid(pid));
+      const again = attachCmuxSession({
+        cmux: fake(),
+        name: "writer-1 · repo#1",
+        cwd: root,
+        command: "claude",
+        args: [],
+        env: {},
+        dir: join(root, "again"),
+        transcriptPath: join(root, "again.jsonl"),
+        cliSessionId: h.sessionId,
+        runId: "run-a",
+        messageDir: join(root, "m"),
+        workspace: seat,
+        seatWorkspace: seat,
+        pid,
+        ...(pidStart === undefined ? {} : { pidStart }),
+        source: null,
+        pollMs: 20,
+        hubStop: stop,
+      });
+      const events: SessionEvent[] = [];
+      again.on((e) => events.push(e));
+      await wait(() => events.some((e) => e.kind === "exit"));
+      expect(events.find((e) => e.kind === "exit")).toMatchObject({
+        reason: CMUX_STOPPED_BY_HUB,
+        at: stop.at,
+      });
+    } finally {
+      other.kill("SIGKILL");
+    }
   });
 
   it("a Claude another run's stop named is still a crash for this run (#2441)", async () => {
