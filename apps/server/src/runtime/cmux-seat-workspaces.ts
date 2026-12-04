@@ -1,3 +1,4 @@
+import { CREW_TERMINAL_STATE_SETTING } from "../sessions/terminal.ts";
 import type { Cmux } from "./cmux.ts";
 
 export const MISSION_CONTROL_GROUP_ID = "mission-control";
@@ -40,6 +41,23 @@ async function tidyPanels(
   }
   return kept;
 }
+
+/** The terminal panes terminal_run commands live in, by workspace: closing one kills its command. */
+const recordedTerminalPanes = (store: Settings, workspace: string): Set<string> => {
+  const panes = new Set<string>();
+  try {
+    const saved = JSON.parse(store.getSetting(CREW_TERMINAL_STATE_SETTING) ?? "[]") as unknown;
+    if (Array.isArray(saved))
+      for (const entry of saved) {
+        if (typeof entry !== "object" || entry === null) continue;
+        const { surface, workspace: owner } = entry as Record<string, unknown>;
+        if (typeof surface === "string" && owner === workspace) panes.add(surface);
+      }
+  } catch {
+    // A malformed record keeps nothing extra; the terminal reopens its pane when it next runs.
+  }
+  return panes;
+};
 
 const sameOrigin = (left: string | null, right: string): boolean => {
   if (left === null) return false;
@@ -166,7 +184,10 @@ async function reconcile(input: {
     // other terminal or browser pane exists without a live app record, which a later app start
     // recreates. This deliberately does not inspect any unregistered operator workspace.
     const app = input.appLayout?.()[seat.id];
-    const appPanels = new Set(app?.panes ?? []);
+    const appPanels = new Set([
+      ...(app?.panes ?? []),
+      ...recordedTerminalPanes(input.store, workspace),
+    ]);
     let keptAppBrowser = false;
     await tidyPanels(input, workspace, (panel, index) => {
       if (index === 0 || appPanels.has(panel.id)) return true;
