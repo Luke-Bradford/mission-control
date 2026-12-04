@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NEW_LOOP, type Run } from "@mc/core";
+import { FLIGHT_SIGNALS_SETTING, NEW_LOOP, type Run } from "@mc/core";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { boardItem, prView } from "../../web/test/fixtures.ts";
 import type { CcConfig } from "../src/config.ts";
@@ -114,13 +114,25 @@ it("removes an unowned worktree whose ticket is closed, and says another once", 
     boardItem({ repoId: "mc", issueNumber: 7, state: "done", closed: true }),
     boardItem({ repoId: "mc", issueNumber: 8, state: "in progress" }),
   ]);
-  const tidy = createCrewTidy({ config: config(), store, pruneLocal: async () => [] });
+  let woke = 0;
+  const tidy = createCrewTidy({
+    config: config(),
+    store,
+    pruneLocal: async () => [],
+    attention: () => woke++,
+  });
   expect((await tidy.tidyFinished(NOW)).unowned).toEqual([closed]);
   await tidy.tidyFinished(NOW);
   expect(existsSync(closed)).toBe(false);
   expect(existsSync(open)).toBe(true);
-  const says = store.hubEvents?.(50)?.filter((e: { text: string }) => e.text.includes(open));
-  expect(says === undefined || says.length === 1).toBe(true);
+  // FLIGHT gets one durable call for it, and a second pass adds none
+  const calls = () =>
+    Object.values(
+      (JSON.parse(store.getSetting(`${FLIGHT_SIGNALS_SETTING}:mc`) ?? "{}").signals ??
+        {}) as Record<string, { kind: string; evidence: string }>,
+    ).filter((x) => x.kind === "seat_call" && x.evidence.includes(open));
+  expect(calls()).toHaveLength(1);
+  expect(woke).toBe(1);
 });
 
 const prs = (state: "open" | "closed" | "merged", branch: string, number: number) =>

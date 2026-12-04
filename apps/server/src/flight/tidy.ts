@@ -11,6 +11,7 @@ import type { Run } from "@mc/core";
 import type { CcConfig } from "../config.ts";
 import { CheckoutError, removeCheckout } from "../runtime/checkouts.ts";
 import { crewGit } from "../runtime/git.ts";
+import { recordSeatCallForFlight } from "./signals.ts";
 import type { Store } from "../store.ts";
 
 export interface TidyResult {
@@ -52,6 +53,8 @@ export interface CrewTidyDeps {
   /** Stops app panes only when they still run from this worktree. */
   stopApp?: (worktree: string) => Promise<void>;
   orphanGraceMs?: number;
+  /** Wakes FLIGHT once a call is recorded for it (the hub's attention bus). Default: none. */
+  attention?: () => void;
   git?: typeof crewGit;
   remove?: typeof removeCheckout;
 }
@@ -246,11 +249,17 @@ export function createCrewTidy(deps: CrewTidyDeps): CrewTidyCycle {
             }
             const key = `unowned-worktree:${path}`;
             if (deps.store.getSetting(key) !== null) continue;
+            // a durable FLIGHT call (read at its next wake); the once-only mark follows delivery
+            const at = Date.now();
+            recordSeatCallForFlight(deps.config, deps.store, session.repoId, {
+              seat: "hub",
+              reason: `Worktree ${path} has no owner: no seat or run holds it and its ticket is ${ticket === null ? "unknown" : "not closed"}. Decide whether to remove it.`,
+              ref: ticket === null ? null : `${session.repoId}#${ticket}`,
+              at,
+            });
             deps.store.setSetting(key, "reported");
-            deps.store.addHubEvent(
-              `Worktree ${path} has no owner: no seat or run holds it and its ticket is ${ticket === null ? "unknown" : "not closed"}. FLIGHT decides.`,
-              Date.now(),
-            );
+            deps.store.addHubEvent(`Worktree ${path} has no owner; FLIGHT was told.`, at);
+            deps.attention?.();
           }
         });
       } catch {

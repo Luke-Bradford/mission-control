@@ -1223,6 +1223,7 @@ export async function main(): Promise<void> {
     inClone: (checkout, fn) => supervisor.inClone(checkout, fn),
     isStarting: (path) => supervisor.isStartingWorktree(path),
     stopApp: (worktree) => crewApps?.stopWorktree(worktree) ?? Promise.resolve(),
+    attention: () => bus.emit("attention"),
   });
   // set once the app exists: `mc operator` calls its routes in process
   let hubApp: ReturnType<typeof buildApp> | null = null;
