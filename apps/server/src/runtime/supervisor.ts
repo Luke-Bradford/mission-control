@@ -1302,8 +1302,15 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     store.setSetting(cmuxWorkspaceKey(runId), JSON.stringify(state));
     if (state.source !== undefined)
       store.setSetting(cmuxSourceKey(runId), JSON.stringify(state.source));
-    // a resume's new Claude: a kept stop of the run's earlier one no longer ends it
-    if (state.pid !== null && savedHubStop(runId)?.pid !== state.pid)
+    // a resume's new Claude: a kept stop of the run's earlier one (made before it started) no longer
+    // ends it; a stop of another Claude of the run made since stays, for a restart (#2441)
+    const kept = savedHubStop(runId);
+    if (
+      state.pid !== null &&
+      kept !== null &&
+      kept.pid !== state.pid &&
+      (state.pidStart === undefined || kept.at < state.pidStart)
+    )
       store.deleteSetting(cmuxHubStopKey(runId));
   }
   /**
@@ -1314,6 +1321,11 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     if (stop === null) store.deleteSetting(cmuxHubStopKey(runId));
     else if (store.run(runId)?.endedAt === null)
       store.setSetting(cmuxHubStopKey(runId), JSON.stringify(stop));
+  }
+  /** Forgets a kept stop that failed, unless a newer one has replaced it. */
+  function dropHubStop(runId: string, stop: HubStop): void {
+    const kept = savedHubStop(runId);
+    if (kept?.pid === stop.pid && kept.at === stop.at) store.deleteSetting(cmuxHubStopKey(runId));
   }
   /** A stop the hub made of an open run's Claude, kept until the run ends (#2441). */
   const savedHubStop = (runId: string): HubStop | null => {
@@ -3351,6 +3363,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
               : { seatWorkspace: store.getSetting(cmuxSeatWorkspaceKey(info.seat.id)) as string }),
             save: (saved) => keepWorkspace(run.id, saved),
             keepHubStop: (stop) => keepHubStop(run.id, stop),
+            dropHubStop: (stop) => dropHubStop(run.id, stop),
             log,
             unsent: unsentToFlight(info.seat.id, run.id, run.ticket),
             ...(deps.cmuxSubmitCheckMs === undefined
@@ -4452,9 +4465,12 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     // the hub was stopping the run's Claude when it went down, and that Claude is gone: the run
     // ends as that stop, at its time, through a session over it (#2441)
     const stop = savedHubStop(runId);
+    const savedNow = stop === null ? null : savedWorkspace(runId);
     if (
       stop !== null &&
       !pidAlive(stop.pid) &&
+      // a stop of the run's other Claude says nothing of this one, which the checks below take over
+      (savedNow === null || savedNow.pid === null || savedNow.pid === stop.pid) &&
       cmux !== null &&
       run !== null &&
       row.cliSessionId !== null
@@ -4540,6 +4556,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       claudeConfigDir: claudeConfigDir(process.env),
       save: (state) => keepWorkspace(runId, state),
       keepHubStop: (stop) => keepHubStop(runId, stop),
+      dropHubStop: (stop) => dropHubStop(runId, stop),
       log,
       unsent: unsentToFlight(row.seatId, runId, run.ticket),
       ...(deps.cmuxSubmitCheckMs === undefined ? {} : { submitCheckMs: deps.cmuxSubmitCheckMs }),
@@ -4554,7 +4571,10 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       source: savedSource(runId) ?? saved.source ?? null,
       // the hub was stopping this Claude when it went down and it is not gone yet: when it goes, the run
       // ends as that stop, never as a crash (#2449)
-      ...(stop !== null && stop.pid === saved.pid ? { hubStop: stop } : {}),
+      ...(stop !== null &&
+      (stop.pid === saved.pid || (pidStart !== undefined && stop.at >= pidStart))
+        ? { hubStop: stop }
+        : {}),
     });
     return {
       kind: "attached",

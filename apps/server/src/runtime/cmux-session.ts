@@ -168,6 +168,8 @@ export type HubStopPhase = "stopping" | "stopped" | "failed";
 const hubStopListeners = new Set<(stop: HubStop, phase: HubStopPhase) => void>();
 /** The runs' Claudes being stopped now, as `runId:pid`: a session that finds one gone waits for the stop's word. */
 const stopsUnderway = new Set<string>();
+/** The latest stop the hub began of any Claude of a run: a run can hold a second Claude cmux does not list (#2441). */
+const lastRunStop = new Map<string, HubStop>();
 
 /** Hears every stop the hub makes of a run's Claude; the answer stops hearing. */
 export function onHubStop(fn: (stop: HubStop, phase: HubStopPhase) => void): () => void {
@@ -178,6 +180,10 @@ export function onHubStop(fn: (stop: HubStop, phase: HubStopPhase) => void): () 
 }
 
 function tellHubStop(stop: HubStop, phase: HubStopPhase): void {
+  if (phase === "stopping") lastRunStop.set(stop.runId, stop);
+  // a stop that outlived every signal stopped nothing: a later exit of the run is not its doing
+  else if (phase === "failed" && lastRunStop.get(stop.runId) === stop)
+    lastRunStop.delete(stop.runId);
   for (const fn of [...hubStopListeners]) {
     try {
       fn(stop, phase);
@@ -776,6 +782,8 @@ export interface CmuxSessionInput {
   save?: (state: CmuxSaved | null) => void;
   /** Keeps a stop the hub is making of the run's Claude outside this session (null: it failed), for a restarted hub. */
   keepHubStop?: (stop: HubStop | null) => void;
+  /** Forgets a kept stop that failed, only if it is still the one kept (a newer stop stays). */
+  dropHubStop?: (stop: HubStop) => void;
   log?: (m: string) => void;
   /** A resume: how far Claude's transcript (the same file, `--resume`) was read, so it is not copied again. */
   source?: { path: string; lines: number } | null;
@@ -824,6 +832,7 @@ function createCmuxDriver(
   let alive = true;
   let finished = false;
   let detached = false;
+  const createdAt = Date.now();
   let closing = false;
   /** This session's close() is stopping the run's Claude in the seat's workspace (#2441). */
   let closingOwn = false;
@@ -927,6 +936,12 @@ function createCmuxDriver(
     pid !== null &&
     stop.pid === pid &&
     (stop.pidStart === undefined || pidStart === null || stop.pidStart === pidStart);
+  /**
+   * Whether a persisted stop ends this run's Claude: its own, or any other Claude of the run the hub
+   * stopped after this one started. A stop of an earlier Claude (before a resume) does not.
+   */
+  const savedStopApplies = (stop: Pick<HubStop, "pid" | "pidStart" | "at">) =>
+    ownSavedStop(stop) || (pidStart !== null && stop.at >= pidStart);
   // A live stop already proved its target by cmux's session record or its start time. A second
   // driver can have a stale start time for that same pid, so it must still take the stop's word.
   const ownLiveStop = (stop: Pick<HubStop, "pid">) => pid !== null && stop.pid === pid;
@@ -940,7 +955,13 @@ function createCmuxDriver(
       if (phase !== "stopped") i.keepHubStop?.(phase === "stopping" ? stop : null);
       return;
     }
-    if (!ownLiveStop(stop)) return;
+    if (!ownLiveStop(stop)) {
+      // the run's other Claude (one cmux does not list): kept for a restarted hub, whose session
+      // for this run's Claude ends the run as this stop
+      if (phase === "stopping") i.keepHubStop?.(stop);
+      else if (phase === "failed") i.dropHubStop?.(stop);
+      return;
+    }
     // a close under way keeps its normal exit; another caller's stop is still kept for a restart
     if (phase === "stopped") {
       if (!closing) void stoppedByHub(stop, "the hub's stop found it gone");
@@ -1016,8 +1037,12 @@ function createCmuxDriver(
     if (closing) return;
     // the hub is stopping it from another session or the supervisor: that stop's word ends the run
     if (pid !== null && stopsUnderway.has(`${i.runId}:${pid}`)) return;
+    // the hub stopped another Claude of this run since this session began (one cmux does not list,
+    // or an earlier pid): this exit is that stop's, not a crash
+    const runStop = i.runId === undefined ? undefined : lastRunStop.get(i.runId);
+    if (runStop !== undefined && runStop.at >= createdAt) return stoppedByHub(runStop, found);
     // an earlier hub stopped it, and went down before the run ended
-    if (mode.kind === "attach" && mode.hubStop !== undefined && ownSavedStop(mode.hubStop))
+    if (mode.kind === "attach" && mode.hubStop !== undefined && savedStopApplies(mode.hubStop))
       return stoppedByHub(mode.hubStop, found);
     // the seat's shell stays: what Claude printed last says why it quit
     let tail: string[] = [];
@@ -1880,7 +1905,13 @@ function createCmuxDriver(
     attach() {
       resolveReady();
       // an earlier hub stopped this Claude and went down before the run ended: it ends as that stop
-      if (mode.kind === "attach" && mode.hubStop !== undefined && pid !== null && !pidAlive(pid))
+      if (
+        mode.kind === "attach" &&
+        mode.hubStop !== undefined &&
+        pid !== null &&
+        !pidAlive(pid) &&
+        savedStopApplies(mode.hubStop)
+      )
         return void stoppedByHub(mode.hubStop, `its process ${pid} is gone`);
       void poll();
     },
