@@ -950,6 +950,29 @@ describe("seat terminal", () => {
     expect(lock.state().holder).toBeNull();
   });
 
+  it("answers a lock-busy refusal inside the call's own deadline, not after the lock wait", async () => {
+    const lock = new TestLock();
+    const t = terminal(paneCmux(), { lock, suiteOf, lockWaitMs: 30_000 });
+    await t.run({
+      seatId: SEAT,
+      runId: RUN,
+      worktree,
+      command: "echo suite-a && sleep 1",
+      timeoutMs: 200,
+    });
+    const startedAt = Date.now();
+    await expect(
+      t.run({
+        seatId: OTHER,
+        runId: OTHER_RUN,
+        worktree,
+        command: "echo suite-b",
+        timeoutMs: 300,
+      }),
+    ).rejects.toThrow(/test lock is busy/);
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
+  });
+
   it("on run teardown stops watching the command, frees the seat, ends its check record and releases the lock", async () => {
     const lock = new TestLock();
     const checks = { admit: vi.fn(), release: vi.fn(), begin: vi.fn(), end: vi.fn() };

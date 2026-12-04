@@ -1801,7 +1801,8 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
       return { text: "No worktree is active for this seat.", isError: true };
     if (!deps.terminalRun) return { text: "The seat terminal is unavailable.", isError: true };
     const { command } = parsed.data;
-    const timeoutMs = Math.min(
+    const askedAt = Date.now();
+    const budgetMs = Math.min(
       (parsed.data.timeoutSeconds ?? TERMINAL_TIMEOUT_DEFAULT_MS / 1000) * 1000,
       TERMINAL_ANSWER_MAX_MS,
     );
@@ -1816,6 +1817,8 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
       text: `${seatCallSign(ctx.seatId)} ran: \`${redactSecrets(command, known).replaceAll("`", "'")}\``,
     });
     bus.emit("agents");
+    // what is left of the answer deadline: the secret lookup above counts against it
+    const timeoutMs = Math.max(1_000, budgetMs - (Date.now() - askedAt));
     try {
       const result = await deps.terminalRun({
         seatId: ctx.seatId,
@@ -1825,7 +1828,7 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
         timeoutMs,
       });
       const said = result.timedOut
-        ? `Still running after ${timeoutMs / 1000} s; it keeps running in this seat's terminal pane.`
+        ? `Still running after ${Math.round(budgetMs / 1000)} s; it keeps running in this seat's terminal pane.`
         : `Exit code ${String(result.exitCode)}.`;
       return { text: `${said}\n${result.output}` };
     } catch (e) {

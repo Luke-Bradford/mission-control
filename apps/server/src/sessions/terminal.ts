@@ -450,6 +450,8 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
 
   return {
     async run({ seatId, runId, worktree, command, timeoutMs }) {
+      // one deadline for the whole call: the lock wait, the pane start and the command wait share it
+      const deadline = Date.now() + timeoutMs;
       const refused = deps.commandGuard?.({ seatId, runId, worktree, command, timeoutMs });
       if (refused !== null && refused !== undefined) throw new Error(refused);
       const held = busy.get(seatId);
@@ -468,7 +470,7 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
             key,
             seatId,
             suite,
-            deps.lockWaitMs ?? LOCK_WAIT_MS,
+            Math.min(deps.lockWaitMs ?? LOCK_WAIT_MS, Math.max(0, deadline - Date.now())),
             new AbortController().signal,
           );
         } catch (error) {
@@ -548,7 +550,8 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
         const startedAt = Date.now();
         while (
           !existsSync(files.out) &&
-          Date.now() - startedAt < (deps.startTimeoutMs ?? TERMINAL_START_TIMEOUT_MS)
+          Date.now() - startedAt < (deps.startTimeoutMs ?? TERMINAL_START_TIMEOUT_MS) &&
+          Date.now() < deadline
         )
           await new Promise((r) => setTimeout(r, pollMs));
         if (!existsSync(files.out))
@@ -592,7 +595,7 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
       const ended = await Promise.race([
         watch,
         new Promise<typeof timedOut>((r) => {
-          timer = setTimeout(() => r(timedOut), timeoutMs);
+          timer = setTimeout(() => r(timedOut), Math.max(0, deadline - Date.now()));
         }),
       ]);
       clearTimeout(timer);
