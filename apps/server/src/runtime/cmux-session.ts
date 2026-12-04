@@ -1899,7 +1899,13 @@ function createCmuxDriver(
     attach() {
       resolveReady();
       // an earlier hub stopped this Claude and went down before the run ended: it ends as that stop
-      if (mode.kind === "attach" && mode.hubStop !== undefined && pid !== null && !pidAlive(pid) && savedStopApplies(mode.hubStop))
+      if (
+        mode.kind === "attach" &&
+        mode.hubStop !== undefined &&
+        pid !== null &&
+        !pidAlive(pid) &&
+        savedStopApplies(mode.hubStop)
+      )
         return void stoppedByHub(mode.hubStop, `its process ${pid} is gone`);
       void poll();
     },
