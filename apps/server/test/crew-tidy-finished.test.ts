@@ -10,8 +10,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NEW_LOOP, type Run } from "@mc/core";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { FLIGHT_SIGNALS_SETTING, NEW_LOOP, type Run } from "@mc/core";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { boardItem, prView } from "../../web/test/fixtures.ts";
 import type { CcConfig } from "../src/config.ts";
 import { createCrewTidy } from "../src/flight/tidy.ts";
@@ -102,6 +102,64 @@ it("removes the worktree of a finished PR's ended run and trims a set-aside run'
   expect(existsSync(join(aside, "node_modules"))).toBe(false);
   expect(r.removed).toEqual(["r1"]);
   expect(r.trimmed).toEqual(["r2"]);
+  // a merged PR's branch goes with its worktree; an open PR's stays
+  expect(git(join(root, "clone"), "branch", "--list", "mc/1").trim()).toBe("");
+  expect(git(join(root, "clone"), "branch", "--list", "mc/2").trim()).not.toBe("");
+});
+
+it("removes an unowned worktree whose ticket is closed, and says another once", async () => {
+  const closed = worktree("guido-1-7", "feature/7-x");
+  const open = worktree("guido-1-8", "feature/8-y");
+  store.replaceBoard("mc", [
+    boardItem({ repoId: "mc", issueNumber: 7, state: "done", closed: true }),
+    boardItem({ repoId: "mc", issueNumber: 8, state: "in progress" }),
+  ]);
+  let woke = 0;
+  const tidy = createCrewTidy({
+    config: config(),
+    store,
+    pruneLocal: async () => [],
+    attention: () => woke++,
+  });
+  expect((await tidy.tidyFinished(NOW)).unowned).toEqual([closed]);
+  await tidy.tidyFinished(NOW);
+  expect(existsSync(closed)).toBe(false);
+  expect(existsSync(open)).toBe(true);
+  // FLIGHT gets one durable call for it, and a second pass adds none
+  const calls = () =>
+    Object.values(
+      (JSON.parse(store.getSetting(`${FLIGHT_SIGNALS_SETTING}:mc`) ?? "{}").signals ??
+        {}) as Record<string, { kind: string; evidence: string }>,
+    ).filter((x) => x.kind === "seat_call" && x.evidence.includes(open));
+  expect(calls()).toHaveLength(1);
+  expect(woke).toBe(1);
+});
+
+it("tells FLIGHT about each of two unowned worktrees found in the same millisecond", async () => {
+  const a = worktree("guido-1-8", "feature/8-y");
+  const b = worktree("guido-1-9", "feature/9-z");
+  store.replaceBoard("mc", [
+    boardItem({ repoId: "mc", issueNumber: 8, state: "in progress" }),
+    boardItem({ repoId: "mc", issueNumber: 9, state: "in progress" }),
+  ]);
+  vi.spyOn(Date, "now").mockReturnValue(NOW);
+  try {
+    const tidy = createCrewTidy({ config: config(), store, pruneLocal: async () => [] });
+    await tidy.tidyFinished(NOW);
+    await tidy.tidyFinished(NOW);
+  } finally {
+    vi.restoreAllMocks();
+  }
+  const evidence = Object.values(
+    (JSON.parse(store.getSetting(`${FLIGHT_SIGNALS_SETTING}:mc`) ?? "{}").signals ?? {}) as Record<
+      string,
+      { kind: string; evidence: string }
+    >,
+  )
+    .filter((x) => x.kind === "seat_call")
+    .map((x) => x.evidence);
+  expect(evidence.filter((e) => e.includes(a))).toHaveLength(1);
+  expect(evidence.filter((e) => e.includes(b))).toHaveLength(1);
 });
 
 const prs = (state: "open" | "closed" | "merged", branch: string, number: number) =>
@@ -291,7 +349,7 @@ it("leaves a worktree alone while another run is live on its branch", async () =
   store.upsertRun({ ...run("r5b", "mc/5"), endedAt: null, status: "running" });
   prs("merged", "mc/5", 5);
   const r = await tidyOf().tidyFinished(NOW);
-  expect(r).toEqual({ removed: [], trimmed: [] });
+  expect(r).toEqual({ removed: [], trimmed: [], unowned: [] });
   expect(existsSync(join(wt, "node_modules"))).toBe(true);
 });
 
@@ -308,7 +366,7 @@ it("leaves a worktree a seat still holds", async () => {
     updatedAt: NOW,
   });
   const r = await tidyOf().tidyFinished(NOW);
-  expect(r).toEqual({ removed: [], trimmed: [] });
+  expect(r).toEqual({ removed: [], trimmed: [], unowned: [] });
   expect(existsSync(join(wt, "node_modules"))).toBe(true);
 });
 
@@ -332,7 +390,7 @@ it("waits for the clone lock, then skips a branch a run went live on meanwhile",
   expect(existsSync(join(wt, "node_modules"))).toBe(true);
   store.upsertRun({ ...run("r7b", "mc/7"), endedAt: null, status: "running" });
   release();
-  expect(await cycle).toEqual({ removed: [], trimmed: [] });
+  expect(await cycle).toEqual({ removed: [], trimmed: [], unowned: [] });
   expect(existsSync(join(wt, "node_modules"))).toBe(true);
 });
 
@@ -393,7 +451,7 @@ it("keeps node_modules of a run that is resuming, in the supervisor's real order
   };
   const resuming = resume();
   await free; // the tidy meets the gap
-  expect(await tidy.tidyFinished(NOW)).toEqual({ removed: [], trimmed: [] });
+  expect(await tidy.tidyFinished(NOW)).toEqual({ removed: [], trimmed: [], unowned: [] });
   rowWritten();
   await resuming;
   expect(existsSync(join(wt, "node_modules"))).toBe(true);
@@ -408,7 +466,7 @@ it("trims node_modules of a run set aside at review: no end, no seat, its PR ope
     hold: { kind: null, reason: null, ended: false, worktree: wt, wake: false },
   });
   prs("open", "mc/10", 10);
-  expect(await tidyOf().tidyFinished(NOW)).toEqual({ removed: [], trimmed: ["r10"] });
+  expect(await tidyOf().tidyFinished(NOW)).toEqual({ removed: [], trimmed: ["r10"], unowned: [] });
   expect(existsSync(wt)).toBe(true);
   expect(existsSync(join(wt, "node_modules"))).toBe(false);
 });

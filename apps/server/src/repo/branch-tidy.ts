@@ -34,6 +34,8 @@ export const SWEEP_EVERY_MS = 24 * 60 * 60_000;
 export const TIDY_EVERY_MS = 10 * 60_000;
 /** Branches under this prefix are never touched. */
 export const KEEP_PREFIX = "archive/";
+/** The hub's own copies of a branch it reset; dropped once their ticket is closed. */
+export const BACKUP_PREFIX = "backup/";
 /** Ref pages read per repo (100 branches each). */
 const MAX_PAGES = 20;
 /** A branch name the hub will put in an API path: nothing a path or shell could read differently. */
@@ -346,13 +348,17 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
     return deleted;
   }
 
-  /** `branch@sha` of each closed crew PR's head in the repo, the PR's update time as the close. */
+  /**
+   * `branch@sha` of each finished (closed or merged) crew PR's head in the repo, the PR's update
+   * time as the close. A squash merge leaves the branch's commits out of main, so the merged PR's
+   * head is what proves them finished.
+   */
   function closedTips(repoId: string): Map<string, number> {
     const out = new Map<string, number>();
     for (const pr of deps.store.pullRequests(repoId)) {
       // a fork's PR, or one stored before the flag, says nothing about this repo's branch
       if (
-        pr.state === "closed" &&
+        (pr.state === "closed" || pr.state === "merged") &&
         pr.isCrossRepository === false &&
         pr.headSha !== null &&
         CREW_BRANCH.test(pr.branch)
@@ -362,16 +368,32 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
     return out;
   }
 
+  /** The ticket a `backup/*` ref was made for: the first number in its name; null for any other ref. */
+  function backupTicket(name: string): number | null {
+    if (!name.startsWith(BACKUP_PREFIX)) return null;
+    const m = /\d+/.exec(name.slice(BACKUP_PREFIX.length));
+    return m === null ? null : Number(m[0]);
+  }
+
   /**
    * Drops the clone's local branches that are merged into origin's default branch, whose remote is
-   * gone, or whose tip a closed crew PR carried once origin has no such branch.
+   * gone, or whose tip a closed or merged crew PR carried once origin has no such branch; and the
+   * hub's own `backup/*` refs once their ticket is closed. A branch with an open PR, or work that is
+   * not in main and whose ticket is open, stays.
    */
   async function pruneClone(
+    repoId: string,
     checkout: string,
     live: ReadonlySet<string>,
     closed: ReadonlyMap<string, number>,
     keep: readonly string[],
   ): Promise<string[]> {
+    const openPr = new Set(
+      deps.store
+        .pullRequests(repoId)
+        .filter((p) => p.state === "open")
+        .map((p) => p.branch),
+    );
     const git = deps.git ?? crewGit;
     return deps.inClone(checkout, async () => {
       const common = await realpath(join(checkout, ".git"));
@@ -420,11 +442,17 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
           closed.has(`${name}@${sha}`) &&
           // the default branch is passed over below either way
           !isKept(name, "", keep);
-        const gone = track === "[gone]" || closedHere;
+        const ticket = backupTicket(name);
+        const backupDone =
+          ticket !== null &&
+          !onOrigin.has(name) &&
+          deps.store.boardItem(repoId, ticket)?.closed === true;
+        const gone = track === "[gone]" || closedHere || backupDone;
         if (
           name === "" ||
           busy.has(name) ||
           live.has(name) ||
+          openPr.has(name) ||
           (base !== null && name === base.replace(/^origin\//, "")) ||
           !(gone || merged.has(name))
         ) {
@@ -480,7 +508,7 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
           const live = liveBranches(session.repoId);
           const closed = closedTips(session.repoId);
           const keep = deps.config.repos.find((r) => r.id === session.repoId)?.keepBranches ?? [];
-          for (const b of await pruneClone(session.checkout, live, closed, keep)) {
+          for (const b of await pruneClone(session.repoId, session.checkout, live, closed, keep)) {
             dropped.push(`${session.repoId}:${b}`);
           }
         } catch (e) {
