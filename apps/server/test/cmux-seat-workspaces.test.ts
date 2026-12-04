@@ -6,6 +6,7 @@ import {
   cmuxSeatWorkspaceKey,
   reconcileCmuxSeatWorkspaces,
 } from "../src/runtime/cmux-seat-workspaces.ts";
+import { CREW_TERMINAL_STATE_SETTING } from "../src/sessions/terminal.ts";
 import { Store } from "../src/store.ts";
 import { fakeCmux } from "./fake-cmux-harness.ts";
 
@@ -223,6 +224,37 @@ describe("durable cmux seat workspaces", () => {
     expect(fake.state().closedSurfaces).toEqual(["restored-extra", "restored-stale-app"]);
     expect(fake.state().closedSurfaces).not.toContain("restored-session");
     expect(fake.state().closedSurfaces).not.toContain("operator-panel");
+    store.close();
+  });
+
+  it("keeps the seat's recorded terminal pane and closes only an unknown panel", async () => {
+    dir = mkdtempSync(join(tmpdir(), "mc-cmux-seat-group-"));
+    const store = new Store(join(dir, "mc.sqlite"));
+    const fake = fakeCmux(dir, {
+      workspaces: [{ id: "seat", ref: "workspace:1", name: "guido-1 · mission-control" }],
+      panels: [
+        { id: "session", workspace_id: "seat", type: "terminal" },
+        { id: "terminal-pane", workspace_id: "seat", type: "terminal" },
+        { id: "unknown", workspace_id: "seat", type: "terminal" },
+      ],
+    });
+    store.setSetting("cmux.seat-workspaces", JSON.stringify({ "guido-1": "seat" }));
+    store.setSetting(cmuxSeatWorkspaceKey("guido-1"), "seat");
+    store.setSetting(
+      CREW_TERMINAL_STATE_SETTING,
+      JSON.stringify([
+        { seat: "guido-1", surface: "terminal-pane", worktree: dir, workspace: "seat" },
+      ]),
+    );
+
+    await reconcileCmuxSeatWorkspaces({
+      cmux: fake.cmux,
+      store,
+      seats: [{ id: "guido-1", repo: "mission-control", cwd: dir }],
+      hubUrl: "http://hub.test",
+    });
+
+    expect(fake.state().closedSurfaces).toEqual(["unknown"]);
     store.close();
   });
 
