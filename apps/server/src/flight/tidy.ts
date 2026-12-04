@@ -11,8 +11,8 @@ import type { Run } from "@mc/core";
 import type { CcConfig } from "../config.ts";
 import { CheckoutError, removeCheckout } from "../runtime/checkouts.ts";
 import { crewGit } from "../runtime/git.ts";
-import { recordSeatCallForFlight } from "./signals.ts";
 import type { Store } from "../store.ts";
+import { recordSeatCallForFlight } from "./signals.ts";
 
 export interface TidyResult {
   ok: boolean;
