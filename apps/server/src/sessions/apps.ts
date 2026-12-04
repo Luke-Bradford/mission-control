@@ -420,7 +420,9 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
         if (!repoOf(seat.repoId)?.commands.length) continue;
         if (!running.has(seat.id) && !stopped.has(seat.id)) await tryStart(seat.id);
       }
-      for (const [seatId, app] of running) {
+      // a snapshot: a restart adds a new entry, which waits for the next tick
+      for (const [seatId, app] of [...running]) {
+        if (running.get(seatId) !== app) continue;
         const answers = await Promise.all(
           app.apps.map((entry) => probe(entry.url).catch(() => false)),
         );
@@ -446,6 +448,8 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
           ),
         );
         if (alive.every(Boolean)) continue;
+        // a dead pane's id may now name another pane (a terminal command's): close only the live ones
+        app.apps = app.apps.filter((_, index) => alive[index]);
         // an app that dies again inside the window after its restart cannot run: leave it stopped
         if (app.restartedAt !== undefined && now() - app.restartedAt < APP_RESTART_MS) {
           deps.log?.(
@@ -454,8 +458,6 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
           await stop(seatId);
           continue;
         }
-        // a dead pane's id may now name another pane (a terminal command's): close only the live ones
-        app.apps = app.apps.filter((_, index) => alive[index]);
         deps.log?.(`Restarting ${seatId}'s ${app.repo.id} app panes because an app stopped.`);
         // saved with the new panes, so a hub restart inside the window keeps the throttle
         await tryStart(seatId, now());
