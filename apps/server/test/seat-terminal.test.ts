@@ -76,6 +76,7 @@ const terminal = (cmux: ReturnType<typeof paneCmux>, extra = {}) =>
     workspace: (seatId) => `ws-${seatId.slice(6, 8)}`,
     dir: join(dir, "hub"),
     pollMs: 20,
+    startReserveMs: 0,
     ...extra,
   });
 
@@ -998,6 +999,62 @@ describe("seat terminal", () => {
     expect(cmux.sendPane).not.toHaveBeenCalled();
     expect(lock.state().holder).toBeNull();
     expect(t.activity(SEAT, RUN).busy).toBe(false);
+  });
+
+  it("leaves the pane start its own time: a late lock is refused, an early one answers inside the budget", async () => {
+    const grantedAfter = (ms: number, lock: TestLock) => ({
+      acquire: async (...args: Parameters<TestLock["acquire"]>) => {
+        await new Promise((r) => setTimeout(r, ms));
+        return lock.acquire(...args);
+      },
+      release: (...args: Parameters<TestLock["release"]>) => lock.release(...args),
+      state: () => lock.state(),
+    });
+    const run = (t: ReturnType<typeof terminal>) =>
+      t.run({
+        seatId: SEAT,
+        runId: RUN,
+        worktree,
+        command: "echo suite-a && sleep 1",
+        timeoutMs: 600,
+      });
+    // reserve 200 of 600 ms: the lock must come by 400 ms. At 450 ms it is too late.
+    const lateCmux = paneCmux();
+    const lateLock = new TestLock();
+    await expect(
+      run(
+        terminal(lateCmux, {
+          lock: grantedAfter(450, lateLock),
+          suiteOf,
+          lockWaitMs: 5_000,
+          startReserveMs: 200,
+        }),
+      ),
+    ).rejects.toThrow(/test lock is busy/);
+    expect(lateCmux.sendPane).not.toHaveBeenCalled();
+    expect(lateLock.state().holder).toBeNull();
+
+    // granted at 350 ms with a slow pane send (150 ms): the answer still comes inside the budget
+    const slowCmux = paneCmux();
+    const send = slowCmux.sendPane.getMockImplementation();
+    slowCmux.sendPane.mockImplementation(async (surface: string, text: string) => {
+      await new Promise((r) => setTimeout(r, 150));
+      await send?.(surface, text);
+    });
+    const slowLock = new TestLock();
+    const t = terminal(slowCmux, {
+      lock: grantedAfter(350, slowLock),
+      suiteOf,
+      lockWaitMs: 5_000,
+      startReserveMs: 200,
+    });
+    const startedAt = Date.now();
+    const result = await run(t);
+    expect(Date.now() - startedAt).toBeLessThan(900);
+    // the started command is kept: it runs on, still held by this seat
+    expect(result.timedOut).toBe(true);
+    expect(t.activity(SEAT, RUN).busy).toBe(true);
+    expect(slowLock.state().holder).toMatchObject({ seatId: SEAT });
   });
 
   it("on run teardown stops watching the command, frees the seat, ends its check record and releases the lock", async () => {

@@ -27,6 +27,12 @@ import type { TestLock } from "../guard/lock.ts";
 import { type Cmux, shellQuote } from "../runtime/cmux.ts";
 import { seatWorkspace } from "./apps.ts";
 
+/**
+ * What the lock wait leaves of a call's answer budget for starting the pane: paneAlive, closing
+ * a stale pane, the workspace lookup, newPane and sendPane (cmux's 20 s each) and the 30 s wait
+ * for the runner's output file come to about 130 s.
+ */
+export const TERMINAL_START_RESERVE_MS = 150_000;
 /** How long `terminal_run` waits by default before it answers with the output so far. */
 export const TERMINAL_TIMEOUT_DEFAULT_MS = 9 * 60_000;
 /**
@@ -284,6 +290,8 @@ interface SeatTerminalDeps {
   /** The full suite `command` runs, by the guard's classification, or null when it runs none. */
   suiteOf?: (run: TerminalRun) => string | null;
   lockWaitMs?: number;
+  /** Time the lock wait leaves for the pane start; defaults to TERMINAL_START_RESERVE_MS. */
+  startReserveMs?: number;
   pollMs?: number;
   /** How long to wait for the runner to create its output file. */
   startTimeoutMs?: number;
@@ -452,6 +460,8 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
     async run({ seatId, runId, worktree, command, timeoutMs }) {
       // one deadline for the whole call: the lock wait, the pane start and the command wait share it
       const deadline = Date.now() + timeoutMs;
+      // the lock is only taken while the pane can still start inside the answer budget
+      const lockDeadline = deadline - (deps.startReserveMs ?? TERMINAL_START_RESERVE_MS);
       const refused = deps.commandGuard?.({ seatId, runId, worktree, command, timeoutMs });
       if (refused !== null && refused !== undefined) throw new Error(refused);
       const held = busy.get(seatId);
@@ -470,7 +480,7 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
             key,
             seatId,
             suite,
-            Math.min(deps.lockWaitMs ?? LOCK_WAIT_MS, Math.max(0, deadline - Date.now())),
+            Math.min(deps.lockWaitMs ?? LOCK_WAIT_MS, Math.max(0, lockDeadline - Date.now())),
             new AbortController().signal,
           );
         } catch (error) {
@@ -486,7 +496,7 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
         }
       }
       // a lock granted with no time left: refuse before anything is written or typed
-      if (suite !== null && deps.lock && Date.now() >= deadline) {
+      if (suite !== null && deps.lock && Date.now() >= lockDeadline) {
         deps.lock.release(key);
         deps.checks?.release?.(key);
         throw new Error(lockBusyText("another seat", suite));
