@@ -77,6 +77,7 @@ const terminal = (cmux: ReturnType<typeof paneCmux>, extra = {}) =>
     dir: join(dir, "hub"),
     pollMs: 20,
     startReserveMs: 0,
+    stepMs: 0,
     ...extra,
   });
 
@@ -953,7 +954,7 @@ describe("seat terminal", () => {
 
   it("answers a lock-busy refusal inside the call's own deadline, not after the lock wait", async () => {
     const lock = new TestLock();
-    const t = terminal(paneCmux(), { lock, suiteOf, lockWaitMs: 30_000 });
+    const t = terminal(paneCmux(), { lock, suiteOf, lockWaitMs: 30_000, answerMaxMs: 300 });
     await t.run({
       seatId: SEAT,
       runId: RUN,
@@ -986,7 +987,12 @@ describe("seat terminal", () => {
       release: (...args: Parameters<TestLock["release"]>) => lock.release(...args),
       state: () => lock.state(),
     };
-    const t = terminal(cmux, { lock: granting, suiteOf, lockWaitMs: 5_000 });
+    const t = terminal(cmux, {
+      lock: granting,
+      suiteOf,
+      lockWaitMs: 5_000,
+      answerMaxMs: 100,
+    });
     await expect(
       t.run({
         seatId: SEAT,
@@ -1028,6 +1034,7 @@ describe("seat terminal", () => {
           suiteOf,
           lockWaitMs: 5_000,
           startReserveMs: 200,
+          answerMaxMs: 600,
         }),
       ),
     ).rejects.toThrow(/test lock is busy/);
@@ -1047,6 +1054,7 @@ describe("seat terminal", () => {
       suiteOf,
       lockWaitMs: 5_000,
       startReserveMs: 200,
+      answerMaxMs: 600,
     });
     const startedAt = Date.now();
     const result = await run(t);
@@ -1055,6 +1063,60 @@ describe("seat terminal", () => {
     expect(result.timedOut).toBe(true);
     expect(t.activity(SEAT, RUN).busy).toBe(true);
     expect(slowLock.state().holder).toMatchObject({ seatId: SEAT });
+  });
+
+  it("starts a full suite whose own timeout is shorter than the start reserve", async () => {
+    const cmux = paneCmux();
+    const lock = new TestLock();
+    // the production reserve and deadline: a free lock must not refuse a 100 ms wait
+    const t = terminal(cmux, { lock, suiteOf, startReserveMs: undefined });
+    const result = await t.run({
+      seatId: SEAT,
+      runId: RUN,
+      worktree,
+      command: "echo suite-a && sleep 1",
+      timeoutMs: 100,
+    });
+    expect(cmux.sendPane).toHaveBeenCalled();
+    expect(result.timedOut).toBe(true);
+    expect(lock.state().holder).toMatchObject({ seatId: SEAT });
+  });
+
+  it("answers inside the hard deadline when the first send is slow and fails and the retry is slow", async () => {
+    const slowFailing = () => {
+      const cmux = paneCmux();
+      const send = cmux.sendPane.getMockImplementation();
+      let sends = 0;
+      cmux.sendPane.mockImplementation(async (surface: string, text: string) => {
+        sends += 1;
+        await new Promise((r) => setTimeout(r, 100));
+        if (sends === 1) throw new Error("pane closed");
+        await send?.(surface, text);
+      });
+      return cmux;
+    };
+    const run = (t: ReturnType<typeof terminal>) =>
+      t.run({
+        seatId: SEAT,
+        runId: RUN,
+        worktree,
+        command: "sleep 1",
+        timeoutMs: 5_000,
+      });
+    // 350 ms in all, one step 100 ms: the retry starts with 250 ms left, is typed and kept
+    const kept = terminal(slowFailing(), { answerMaxMs: 350, stepMs: 100 });
+    const startedAt = Date.now();
+    const result = await run(kept);
+    expect(Date.now() - startedAt).toBeLessThan(700);
+    expect(result.timedOut).toBe(true);
+    expect(kept.activity(SEAT, RUN).busy).toBe(true);
+
+    // 150 ms in all: only 50 ms are left for the retry, so nothing more is typed
+    const refusedCmux = slowFailing();
+    const refused = terminal(refusedCmux, { answerMaxMs: 150, stepMs: 100 });
+    await expect(run(refused)).rejects.toThrow(/ran out of time/);
+    expect(refusedCmux.sendPane).toHaveBeenCalledTimes(1);
+    expect(refused.activity(SEAT, RUN).busy).toBe(false);
   });
 
   it("on run teardown stops watching the command, frees the seat, ends its check record and releases the lock", async () => {
