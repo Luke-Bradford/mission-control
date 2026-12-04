@@ -2063,7 +2063,7 @@ describe("collectGithub pull requests", () => {
                 {
                   author: { login: "claude[bot]" },
                   createdAt: "2026-01-01T10:05:00Z",
-                  body: "Approved for bbbbbb1",
+                  body: "Approved for bbbbbbb",
                 },
               ],
             },

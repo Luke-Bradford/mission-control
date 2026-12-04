@@ -1248,7 +1248,7 @@ function repoBotReview(
 function namesOnlyCommit(body: string, headSha: string): boolean {
   const head = headSha.toLowerCase();
   const refs = body.toLowerCase().match(/\b[0-9a-f]{7,40}\b/g) ?? [];
-  return refs.every((ref) => (ref.length < 40 && !/\d/.test(ref)) || head.startsWith(ref));
+  return refs.every((ref) => head.startsWith(ref));
 }
 
 function repoBotComment(
