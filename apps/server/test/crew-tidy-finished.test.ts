@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FLIGHT_SIGNALS_SETTING, NEW_LOOP, type Run } from "@mc/core";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { boardItem, prView } from "../../web/test/fixtures.ts";
 import type { CcConfig } from "../src/config.ts";
 import { createCrewTidy } from "../src/flight/tidy.ts";
@@ -133,6 +133,33 @@ it("removes an unowned worktree whose ticket is closed, and says another once", 
     ).filter((x) => x.kind === "seat_call" && x.evidence.includes(open));
   expect(calls()).toHaveLength(1);
   expect(woke).toBe(1);
+});
+
+it("tells FLIGHT about each of two unowned worktrees found in the same millisecond", async () => {
+  const a = worktree("guido-1-8", "feature/8-y");
+  const b = worktree("guido-1-9", "feature/9-z");
+  store.replaceBoard("mc", [
+    boardItem({ repoId: "mc", issueNumber: 8, state: "in progress" }),
+    boardItem({ repoId: "mc", issueNumber: 9, state: "in progress" }),
+  ]);
+  vi.spyOn(Date, "now").mockReturnValue(NOW);
+  try {
+    const tidy = createCrewTidy({ config: config(), store, pruneLocal: async () => [] });
+    await tidy.tidyFinished(NOW);
+    await tidy.tidyFinished(NOW);
+  } finally {
+    vi.restoreAllMocks();
+  }
+  const evidence = Object.values(
+    (JSON.parse(store.getSetting(`${FLIGHT_SIGNALS_SETTING}:mc`) ?? "{}").signals ?? {}) as Record<
+      string,
+      { kind: string; evidence: string }
+    >,
+  )
+    .filter((x) => x.kind === "seat_call")
+    .map((x) => x.evidence);
+  expect(evidence.filter((e) => e.includes(a))).toHaveLength(1);
+  expect(evidence.filter((e) => e.includes(b))).toHaveLength(1);
 });
 
 const prs = (state: "open" | "closed" | "merged", branch: string, number: number) =>
