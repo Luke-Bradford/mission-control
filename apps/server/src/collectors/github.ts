@@ -1455,7 +1455,8 @@ function mapPr(
     mergedAt: typeof n.mergedAt === "string" ? ms(n.mergedAt) : null,
     mergeCommitSha: str(path(n, "mergeCommit", "oid"), "") || null,
     headSha,
-    repoBotReview: repoBotReview(repo, n, headSha) ?? repoBotComment(repo, n, headSha, headCommittedAt),
+    repoBotReview:
+      repoBotReview(repo, n, headSha) ?? repoBotComment(repo, n, headSha, headCommittedAt),
     mergeable: lookup(MERGEABLE, n.mergeable),
     isCrossRepository: typeof n.isCrossRepository === "boolean" ? n.isCrossRepository : null,
     author: str(path(n, "author", "login"), "") || null,
