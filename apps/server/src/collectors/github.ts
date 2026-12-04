@@ -1259,10 +1259,13 @@ function repoBotComment(
       return false;
     const body = str(candidate.body, "");
     if (commentVerdict(body) === null) return false;
-    // Some bots never write the SHA: a comment posted after the head commit still counts for it.
+    // Some bots never write the SHA: a comment posted after the head commit still counts for it,
+    // unless it names another commit.
     return (
       body.includes(headSha) ||
-      (headCommittedAt !== null && Date.parse(str(candidate.createdAt, "")) >= headCommittedAt)
+      (headCommittedAt !== null &&
+        !/\b[0-9a-f]{40}\b/i.test(body) &&
+        Date.parse(str(candidate.createdAt, "")) >= headCommittedAt)
     );
   });
   if (!isObj(comment)) return null;
