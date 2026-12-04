@@ -1892,6 +1892,189 @@ describe("collectGithub pull requests", () => {
     });
   });
 
+  it("accepts a newest bot comment without the head SHA when it was posted after the head commit", async () => {
+    const head = "a".repeat(40);
+    const botRepo = {
+      ...repo,
+      review: {
+        kind: "repo-bot" as const,
+        check: "Claude Code Review",
+        verdict: "comment" as const,
+        actor: "claude[bot]",
+      },
+    };
+    const { gql } = stub({
+      prPages: [
+        prPage([
+          pull(10, {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    oid: head,
+                    committedDate: "2026-01-01T10:00:00Z",
+                    statusCheckRollup: {
+                      state: "SUCCESS",
+                      contexts: { nodes: [checkRun("Claude Code Review", "SUCCESS")] },
+                    },
+                  },
+                },
+              ],
+            },
+            comments: {
+              nodes: [
+                {
+                  author: { login: "claude[bot]" },
+                  createdAt: "2026-01-01T09:00:00Z",
+                  body: "Approved (before the push)",
+                },
+                {
+                  author: { login: "claude[bot]" },
+                  createdAt: "2026-01-01T10:05:00Z",
+                  body: "Not approved\nWARNING: validate input\nNITPICK: rename x",
+                },
+              ],
+            },
+          }),
+        ]),
+      ],
+    });
+    await collectGithub(botRepo, store, gql, NOW);
+    const review = prs()[0]?.repoBotReview;
+    expect(review).toMatchObject({ actor: "claude[bot]", sha: head, verdict: "changes" });
+    expect(review?.findings[0]?.scenario).toContain("WARNING: validate input");
+    expect(review?.findings[0]?.scenario).toContain("NITPICK: rename x");
+  });
+
+  it("ignores a SHA-less bot comment posted before the head commit", async () => {
+    const head = "a".repeat(40);
+    const botRepo = {
+      ...repo,
+      review: {
+        kind: "repo-bot" as const,
+        check: "Claude Code Review",
+        verdict: "comment" as const,
+        actor: "claude[bot]",
+      },
+    };
+    const { gql } = stub({
+      prPages: [
+        prPage([
+          pull(10, {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    oid: head,
+                    committedDate: "2026-01-01T10:00:00Z",
+                    statusCheckRollup: { state: "SUCCESS", contexts: { nodes: [] } },
+                  },
+                },
+              ],
+            },
+            comments: {
+              nodes: [
+                {
+                  author: { login: "claude[bot]" },
+                  createdAt: "2026-01-01T09:00:00Z",
+                  body: "Approved",
+                },
+              ],
+            },
+          }),
+        ]),
+      ],
+    });
+    await collectGithub(botRepo, store, gql, NOW);
+    expect(prs()[0]?.repoBotReview ?? null).toBeNull();
+  });
+
+  it("ignores a late bot comment that names another commit", async () => {
+    const head = "a".repeat(40);
+    const botRepo = {
+      ...repo,
+      review: {
+        kind: "repo-bot" as const,
+        check: "Claude Code Review",
+        verdict: "comment" as const,
+        actor: "claude[bot]",
+      },
+    };
+    const { gql } = stub({
+      prPages: [
+        prPage([
+          pull(10, {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    oid: head,
+                    committedDate: "2026-01-01T10:00:00Z",
+                    statusCheckRollup: { state: "SUCCESS", contexts: { nodes: [] } },
+                  },
+                },
+              ],
+            },
+            comments: {
+              nodes: [
+                {
+                  author: { login: "claude[bot]" },
+                  createdAt: "2026-01-01T10:05:00Z",
+                  body: `Approved for ${"b".repeat(40)}`,
+                },
+              ],
+            },
+          }),
+        ]),
+      ],
+    });
+    await collectGithub(botRepo, store, gql, NOW);
+    expect(prs()[0]?.repoBotReview ?? null).toBeNull();
+  });
+
+  it("ignores a late bot comment that names another commit by its short SHA", async () => {
+    const head = "a".repeat(40);
+    const botRepo = {
+      ...repo,
+      review: {
+        kind: "repo-bot" as const,
+        check: "Claude Code Review",
+        verdict: "comment" as const,
+        actor: "claude[bot]",
+      },
+    };
+    const { gql } = stub({
+      prPages: [
+        prPage([
+          pull(10, {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    oid: head,
+                    committedDate: "2026-01-01T10:00:00Z",
+                    statusCheckRollup: { state: "SUCCESS", contexts: { nodes: [] } },
+                  },
+                },
+              ],
+            },
+            comments: {
+              nodes: [
+                {
+                  author: { login: "claude[bot]" },
+                  createdAt: "2026-01-01T10:05:00Z",
+                  body: "Approved for bbbbbbb",
+                },
+              ],
+            },
+          }),
+        ]),
+      ],
+    });
+    await collectGithub(botRepo, store, gql, NOW);
+    expect(prs()[0]?.repoBotReview ?? null).toBeNull();
+  });
+
   it("accepts a clean configured bot approval comment on the current head", async () => {
     const head = "a".repeat(40);
     const botRepo = {
@@ -2027,7 +2210,7 @@ describe("collectGithub pull requests", () => {
     await collectGithub(repo, store, gql, NOW);
     const q = calls.find((c) => c.q.includes("pullRequests("))?.q ?? "";
     expect(q).toMatch(/\bmergeable\b/);
-    expect(q).toMatch(/commit \{ oid statusCheckRollup/);
+    expect(q).toMatch(/commit \{ oid committedDate statusCheckRollup/);
   });
 
   it("CI is the failing check, not mc/review, and the check is stored whole", async () => {

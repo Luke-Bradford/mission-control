@@ -234,9 +234,9 @@ const PR_FIELDS = `
         author { login }
         assignees(first: 10) { nodes { login } }
         closingIssuesReferences(first: 100) { nodes { number repository { nameWithOwner } } }
-        comments(first: 100) { nodes { author { login } body url } }
+        comments(first: 100) { nodes { author { login } body url createdAt } }
         reviews(first: ${PR_REVIEWS_MAX}) { nodes { author { login } state body url commit { oid } comments(first: ${PR_REVIEW_COMMENTS_MAX}) { nodes { path line body url } } } }
-        commits(last: 1) { nodes { commit { oid ${CHECK_CONTEXTS} } } }
+        commits(last: 1) { nodes { commit { oid committedDate ${CHECK_CONTEXTS} } } }
       `;
 
 /** A repo's milestones: due date, state and issue counts. Read-only; page 1 holds the newest 50. */
@@ -1244,10 +1244,18 @@ function repoBotReview(
   return { actor: policy.actor, sha: headSha, verdict, findings };
 }
 
+/** True when every commit reference in the text (7 to 40 hex digits) is the head, in full or abbreviated. */
+function namesOnlyCommit(body: string, headSha: string): boolean {
+  const head = headSha.toLowerCase();
+  const refs = body.toLowerCase().match(/\b[0-9a-f]{7,40}\b/g) ?? [];
+  return refs.every((ref) => head.startsWith(ref));
+}
+
 function repoBotComment(
   repo: CcConfig["repos"][number],
   n: Record<string, unknown>,
   headSha: string | null,
+  headCommittedAt: number | null,
 ): PullRequestView["repoBotReview"] {
   const policy = repo.review;
   if (policy?.verdict !== "comment" || headSha === null) return null;
@@ -1256,8 +1264,15 @@ function repoBotComment(
   const comment = comments.findLast((candidate) => {
     if (!isObj(candidate) || str(path(candidate, "author", "login"), "") !== policy.actor)
       return false;
+    const body = str(candidate.body, "");
+    if (commentVerdict(body) === null) return false;
+    // Some bots never write the SHA: a comment posted after the head commit still counts for it,
+    // unless it names another commit.
     return (
-      str(candidate.body, "").includes(headSha) && commentVerdict(str(candidate.body, "")) !== null
+      body.includes(headSha) ||
+      (headCommittedAt !== null &&
+        namesOnlyCommit(body, headSha) &&
+        Date.parse(str(candidate.createdAt, "")) >= headCommittedAt)
     );
   });
   if (!isObj(comment)) return null;
@@ -1424,6 +1439,8 @@ function mapPr(
   const last = Array.isArray(rollup) ? rollup[0] : undefined;
   const headOid = path(last, "commit", "oid");
   const headSha = typeof headOid === "string" && headOid !== "" ? headOid : null;
+  const committed = Date.parse(str(path(last, "commit", "committedDate"), ""));
+  const headCommittedAt = Number.isNaN(committed) ? null : committed;
   const checks = parseChecks(path(last, "commit", "statusCheckRollup"));
   return {
     repoId: repo.id,
@@ -1448,7 +1465,8 @@ function mapPr(
     mergedAt: typeof n.mergedAt === "string" ? ms(n.mergedAt) : null,
     mergeCommitSha: str(path(n, "mergeCommit", "oid"), "") || null,
     headSha,
-    repoBotReview: repoBotReview(repo, n, headSha) ?? repoBotComment(repo, n, headSha),
+    repoBotReview:
+      repoBotReview(repo, n, headSha) ?? repoBotComment(repo, n, headSha, headCommittedAt),
     mergeable: lookup(MERGEABLE, n.mergeable),
     isCrossRepository: typeof n.isCrossRepository === "boolean" ? n.isCrossRepository : null,
     author: str(path(n, "author", "login"), "") || null,
