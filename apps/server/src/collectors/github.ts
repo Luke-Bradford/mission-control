@@ -1244,6 +1244,13 @@ function repoBotReview(
   return { actor: policy.actor, sha: headSha, verdict, findings };
 }
 
+/** True when every commit reference in the text (7 to 40 hex digits) is the head, in full or abbreviated. */
+function namesOnlyCommit(body: string, headSha: string): boolean {
+  const head = headSha.toLowerCase();
+  const refs = body.toLowerCase().match(/\b[0-9a-f]{7,40}\b/g) ?? [];
+  return refs.every((ref) => (ref.length < 40 && !/\d/.test(ref)) || head.startsWith(ref));
+}
+
 function repoBotComment(
   repo: CcConfig["repos"][number],
   n: Record<string, unknown>,
@@ -1264,7 +1271,7 @@ function repoBotComment(
     return (
       body.includes(headSha) ||
       (headCommittedAt !== null &&
-        !/\b[0-9a-f]{40}\b/i.test(body) &&
+        namesOnlyCommit(body, headSha) &&
         Date.parse(str(candidate.createdAt, "")) >= headCommittedAt)
     );
   });

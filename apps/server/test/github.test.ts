@@ -2032,6 +2032,49 @@ describe("collectGithub pull requests", () => {
     expect(prs()[0]?.repoBotReview ?? null).toBeNull();
   });
 
+  it("ignores a late bot comment that names another commit by its short SHA", async () => {
+    const head = "a".repeat(40);
+    const botRepo = {
+      ...repo,
+      review: {
+        kind: "repo-bot" as const,
+        check: "Claude Code Review",
+        verdict: "comment" as const,
+        actor: "claude[bot]",
+      },
+    };
+    const { gql } = stub({
+      prPages: [
+        prPage([
+          pull(10, {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    oid: head,
+                    committedDate: "2026-01-01T10:00:00Z",
+                    statusCheckRollup: { state: "SUCCESS", contexts: { nodes: [] } },
+                  },
+                },
+              ],
+            },
+            comments: {
+              nodes: [
+                {
+                  author: { login: "claude[bot]" },
+                  createdAt: "2026-01-01T10:05:00Z",
+                  body: "Approved for bbbbbb1",
+                },
+              ],
+            },
+          }),
+        ]),
+      ],
+    });
+    await collectGithub(botRepo, store, gql, NOW);
+    expect(prs()[0]?.repoBotReview ?? null).toBeNull();
+  });
+
   it("accepts a clean configured bot approval comment on the current head", async () => {
     const head = "a".repeat(40);
     const botRepo = {
