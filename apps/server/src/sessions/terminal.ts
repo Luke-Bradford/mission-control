@@ -485,6 +485,12 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
           );
         }
       }
+      // a lock granted with no time left: refuse before anything is written or typed
+      if (suite !== null && deps.lock && Date.now() >= deadline) {
+        deps.lock.release(key);
+        deps.checks?.release?.(key);
+        throw new Error(lockBusyText("another seat", suite));
+      }
       const unlock = () => {
         if (suite !== null) deps.lock?.release(key);
       };
@@ -550,8 +556,7 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
         const startedAt = Date.now();
         while (
           !existsSync(files.out) &&
-          Date.now() - startedAt < (deps.startTimeoutMs ?? TERMINAL_START_TIMEOUT_MS) &&
-          Date.now() < deadline
+          Date.now() - startedAt < (deps.startTimeoutMs ?? TERMINAL_START_TIMEOUT_MS)
         )
           await new Promise((r) => setTimeout(r, pollMs));
         if (!existsSync(files.out))

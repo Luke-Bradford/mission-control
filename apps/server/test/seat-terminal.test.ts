@@ -973,6 +973,33 @@ describe("seat terminal", () => {
     expect(Date.now() - startedAt).toBeLessThan(2_000);
   });
 
+  it("refuses a command whose lock is granted only at the deadline, typing nothing", async () => {
+    const cmux = paneCmux();
+    const lock = new TestLock();
+    // the lock comes free just as the call's own deadline passes
+    const granting = {
+      acquire: async (...args: Parameters<TestLock["acquire"]>) => {
+        await new Promise((r) => setTimeout(r, 120));
+        return lock.acquire(...args);
+      },
+      release: (...args: Parameters<TestLock["release"]>) => lock.release(...args),
+      state: () => lock.state(),
+    };
+    const t = terminal(cmux, { lock: granting, suiteOf, lockWaitMs: 5_000 });
+    await expect(
+      t.run({
+        seatId: SEAT,
+        runId: RUN,
+        worktree,
+        command: "echo suite-a",
+        timeoutMs: 100,
+      }),
+    ).rejects.toThrow(/test lock is busy/);
+    expect(cmux.sendPane).not.toHaveBeenCalled();
+    expect(lock.state().holder).toBeNull();
+    expect(t.activity(SEAT, RUN).busy).toBe(false);
+  });
+
   it("on run teardown stops watching the command, frees the seat, ends its check record and releases the lock", async () => {
     const lock = new TestLock();
     const checks = { admit: vi.fn(), release: vi.fn(), begin: vi.fn(), end: vi.fn() };
