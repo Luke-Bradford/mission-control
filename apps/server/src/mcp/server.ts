@@ -124,6 +124,8 @@ export interface McpDeps {
   /** The extra tools this authenticated run holds; default: none. */
   runGrants?: (who: RunIdentity) => readonly string[];
   /** Told of each finished call: the tool, its run, and the characters sent and returned. */
+  /** Told when a run's CLI lists the tools: its `mc` server has loaded. */
+  onToolsList?: (runId: string) => void;
   onToolCall?: (call: { runId: string; tool: string; written: number; returned: number }) => void;
 }
 
@@ -263,6 +265,7 @@ export function registerMcp(app: FastifyInstance, deps: McpDeps): void {
       case "ping":
         return { jsonrpc: "2.0", id: id ?? null, result: {} };
       case "tools/list":
+        deps.onToolsList?.(who.runId);
         return {
           jsonrpc: "2.0",
           id: id ?? null,

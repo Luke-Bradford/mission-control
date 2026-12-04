@@ -677,6 +677,7 @@ describe("foldTranscript digest", () => {
       toolCalls: 0,
       turns: 0,
       lastEventAt: null,
+      lastOutputAt: null,
       model: null,
       contextTokens: null,
       contextWindow: null,

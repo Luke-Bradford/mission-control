@@ -8,7 +8,11 @@ import { dir, make, recordFile } from "./supervisor-harness.ts";
 /** Direct supervisor deps only: configuration continues refusing Codex seats. */
 export function codexSupervisor(
   scenario: Record<string, unknown> = {},
-  over: { checks?: SupervisorDeps["checks"]; lock?: TestLock } = {},
+  over: {
+    checks?: SupervisorDeps["checks"];
+    lock?: TestLock;
+    cmuxState?: string;
+  } = {},
 ) {
   const command = join(dir, "codex");
   const fixture = fileURLToPath(new URL("./fixtures/fake-codex.mjs", import.meta.url));

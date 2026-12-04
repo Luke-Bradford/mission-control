@@ -27,6 +27,9 @@ export interface FakeState {
   inbox?: { workspace_id: string; text: string; state: string }[];
   messages?: { to: string; from: string; text: string }[];
   panes?: { ws: string; type: string; url: string }[];
+  /** The panels cmux reports for each workspace, including restored panels with new ids. */
+  panels?: { id: string; workspace_id: string; type?: string; url?: string }[];
+  closedSurfaces?: string[];
   failBrowserOnce?: boolean;
   failGroupAddOnce?: boolean;
   groups?: {

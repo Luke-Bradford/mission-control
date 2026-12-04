@@ -16,6 +16,7 @@ import {
   apiReviewImage,
   errorNote,
   forgetOperatorToken,
+  isOperatorSignedOut,
   loadOperatorToken,
 } from "../src/api.ts";
 import { ACTIONS, RESOURCES } from "../src/data.ts";
@@ -304,6 +305,74 @@ describe("api", () => {
     expect(err).toBeInstanceOf(ApiError);
     expect(err).toMatchObject({ status: 401, message: OPERATOR_TOKEN_REQUIRED, body });
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("marks an open tab signed out when a restarted hub refuses its stale token", async () => {
+    const body = { error: OPERATOR_TOKEN_REQUIRED };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json(401, body))
+      .mockResolvedValueOnce(json(403, { error: "The operator bootstrap request was refused." }))
+      .mockResolvedValueOnce(json(401, body));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(apiPost(ACTIONS.ack)).rejects.toMatchObject({ status: 401, body });
+    expect(isOperatorSignedOut()).toBe(true);
+  });
+
+  it("uses a newer token stored by the tab the restarted hub opened", async () => {
+    let bootstrap = true;
+    const fetchMock = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === OPERATOR_BOOTSTRAP_PATH && bootstrap) {
+        bootstrap = false;
+        return json(200, { token: "old-token" });
+      }
+      return new Headers(init?.headers).get(OPERATOR_HEADER) === "new-token"
+        ? json(200, { ok: true })
+        : json(401, { error: OPERATOR_TOKEN_REQUIRED });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await loadOperatorToken();
+    localStorage.setItem("mission-control:operator-token", "new-token");
+
+    await expect(apiPost(ACTIONS.ack, { keys: ["one"] })).resolves.toEqual({ ok: true });
+    expect(localStorage.getItem("mission-control:operator-token")).toBe("new-token");
+    expect(isOperatorSignedOut()).toBe(false);
+  });
+
+  it("keeps a newer shared token when stale requests are refused out of order", async () => {
+    let bootstrap = true;
+    const refused: Array<(response: Response) => void> = [];
+    const fetchMock = vi.fn((path: string, init?: RequestInit) => {
+      if (path === OPERATOR_BOOTSTRAP_PATH && bootstrap) {
+        bootstrap = false;
+        return Promise.resolve(json(200, { token: "old-token" }));
+      }
+      const token = new Headers(init?.headers).get(OPERATOR_HEADER);
+      if (token === "old-token")
+        return new Promise<Response>((resolve) => {
+          refused.push(resolve);
+        });
+      return Promise.resolve(
+        token === "new-token"
+          ? json(200, { ok: true })
+          : json(401, { error: OPERATOR_TOKEN_REQUIRED }),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await loadOperatorToken();
+    localStorage.setItem("mission-control:operator-token", "new-token");
+
+    const first = apiPost(ACTIONS.ack, { keys: ["one"] });
+    const second = apiPost(ACTIONS.away, { on: true });
+    await vi.waitFor(() => expect(refused).toHaveLength(2));
+    refused[0]?.(json(401, { error: OPERATOR_TOKEN_REQUIRED }));
+    await expect(first).resolves.toEqual({ ok: true });
+    refused[1]?.(json(401, { error: OPERATOR_TOKEN_REQUIRED }));
+    await expect(second).resolves.toEqual({ ok: true });
+
+    expect(localStorage.getItem("mission-control:operator-token")).toBe("new-token");
+    expect(isOperatorSignedOut()).toBe(false);
   });
 
   it.each([

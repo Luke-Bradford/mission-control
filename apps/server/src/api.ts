@@ -111,6 +111,7 @@ import {
   OPERATOR_BOOTSTRAP_CAPABILITY_HEADER,
   OPERATOR_BOOTSTRAP_PATH,
   OPERATOR_HEADER,
+  OPERATOR_SIGN_IN_TAB_PATH,
   OPERATOR_TOKEN_REQUIRED,
   OWNER_OPERATOR,
   PACE_SETTING,
@@ -628,6 +629,8 @@ export interface AppDeps {
   seatPeer?: (clientPort: number | undefined) => boolean;
   /** Consumes the one-time capability that the hub puts in the operator page's URL. */
   consumeBootstrapCapability?: (capability: unknown) => boolean;
+  /** Opens one sign-in tab on a fresh one-time link; false when it did not (preview, test, too soon). */
+  openSignInTab?: () => boolean;
   /** The per-boot controller token: the controller's own key, which labels its messages. */
   controllerToken?: string;
   /** The mc tools only a `flight_powers: superuser` repo's seats may call; default: core's list. */
@@ -1294,6 +1297,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     const path = req.routeOptions.url ?? req.url;
     if (
       path === OPERATOR_BOOTSTRAP_PATH ||
+      path === OPERATOR_SIGN_IN_TAB_PATH ||
       path === "/api/flight/approvals" ||
       path === "/api/flight/runaway/lift" ||
       path === "/api/hub/restart" ||
@@ -1353,6 +1357,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
         req.method !== "OPTIONS" &&
         path.startsWith("/api/") &&
         path !== GUARD_CHECK_PATH &&
+        path !== OPERATOR_SIGN_IN_TAB_PATH && // the signed-out page holds no token; the route checks the peer
         !(
           path === "/api/previews/:pr/activity" &&
           req.headers[PREVIEW_ACTIVITY_HEADER] !== undefined
@@ -1379,6 +1384,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       seatMode: deps.seatMode ?? (() => "read-only"),
       ...(deps.seatGrants === undefined ? {} : { seatGrants: deps.seatGrants }),
       ...(deps.runGrants === undefined ? {} : { runGrants: deps.runGrants }),
+      onToolsList: (runId) => deps.supervisor?.mcpToolsListed?.(runId),
       onToolCall: (c) => store.recordToolCall({ ...c, at: now() }),
     });
   }
@@ -4254,6 +4260,23 @@ export function buildApp(deps: AppDeps): FastifyInstance {
             return reply.code(403).send({ error: BOOTSTRAP_REFUSED });
           }
           return reply.header("cache-control", "no-store").send({ token: operatorToken });
+        });
+      }
+
+      if (operatorToken !== undefined) {
+        // Reader: apps/web/src/shell/Header.tsx#Header (the signed-out notice's sign-in action)
+        api.post(OPERATOR_SIGN_IN_TAB_PATH.slice(API_PREFIX.length), async (req, reply) => {
+          if (
+            !LOOPBACK_ADDRESSES.has(req.socket.remoteAddress ?? "") ||
+            req.headers["sec-fetch-site"] !== "same-origin" ||
+            req.headers[HUD_RENDERER_HEADER] !== undefined ||
+            deps.seatPeer?.(req.socket.remotePort) === true
+          ) {
+            return reply.code(403).send({ error: BOOTSTRAP_REFUSED });
+          }
+          return reply
+            .header("cache-control", "no-store")
+            .send({ opened: deps.openSignInTab?.() === true });
         });
       }
 

@@ -31,6 +31,8 @@
 //              <f> in the cwd, its tool_result and the file's contents as the answer
 //   QUIET      print nothing until `<--record file>.go` exists, then run the turn (its reply
 //              says QUIETED)
+//   MCPFAIL    the init line lists the `mc` server as failed (its tools did not load)
+//   MCPPENDING the init line lists the `mc` server as pending
 //   ORPHAN     exit 0 at once, leaving a child that holds stdout and stderr open for 3 s
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
@@ -165,7 +167,11 @@ function userTurn(text) {
     cwd: process.cwd(),
     session_id: sessionId,
     tools: ["Bash", "Read"],
-    mcp_servers: [],
+    mcp_servers: text.includes("MCPFAIL")
+      ? [{ name: "mc", status: "failed" }]
+      : text.includes("MCPPENDING")
+        ? [{ name: "mc", status: "pending" }]
+        : [],
     model: MODEL,
     permissionMode: "default",
     apiKeySource: "none",

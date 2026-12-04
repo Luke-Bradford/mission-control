@@ -51,7 +51,14 @@ import {
 skipTestsIf(await blockedHere("crew-run"));
 
 interface FakeCmux {
-  workspaces: { id: string; name: string; cwd: string; command: string; goneAt?: number }[];
+  workspaces: {
+    id: string;
+    ref?: string;
+    name: string;
+    cwd: string;
+    command: string;
+    goneAt?: number;
+  }[];
   sessions: { session_id: string; lifecycle: string; pid: number; workspace_id: string }[];
   sent: { ws: string; text: string }[];
   keys: { key: string; force: boolean }[];
@@ -139,6 +146,28 @@ async function started(
 }
 
 describe("a Claude run in cmux", () => {
+  it("keeps a live app pane when supervisor reconciliation runs", async () => {
+    fakeCmux({
+      workspaces: [
+        { id: "seat", ref: "workspace:2", name: "guido-1 · mc", cwd: clone, command: "zsh" },
+      ],
+      panels: [
+        { id: "session", workspace_id: "seat", type: "terminal" },
+        { id: "live-app", workspace_id: "seat", type: "terminal" },
+      ],
+    });
+    store.setSetting("cmux.seat-workspaces", JSON.stringify({ "guido-1": "seat" }));
+    store.setSetting(cmuxSeatWorkspaceKey("guido-1"), "seat");
+    const { sup } = make({
+      cmuxState: stateFile(),
+      appLayout: () => ({
+        "guido-1": { panes: ["live-app"], urls: ["http://127.0.0.1:5173"] },
+      }),
+    });
+    await sup.reconcileCmuxWorkspaces?.();
+    expect(cmuxState().closedSurfaces ?? []).not.toContain("live-app");
+  });
+
   it("starts a Claude run in its seat's workspace", async () => {
     const { runId } = await started();
     const state = cmuxState();
@@ -925,6 +954,44 @@ describe("a Claude run in cmux", () => {
 
   it("starts on the keeper and types no launch while the screen shows a Claude no run names", async () => {
     await guardedStart();
+  }, 30_000);
+
+  it("an exited Claude's frame above the shell's prompt does not hold the seat: the start uses cmux (#2456)", async () => {
+    const { sup, runId } = await started();
+    await sup.endRun("guido-1");
+    expect(store.run(runId)?.endedAt).not.toBeNull();
+    patch((s) => {
+      s.sessions = [];
+      s.screen = [CLAUDE_SCREEN, "guido-1-2438 $ "].join("\n");
+    });
+    const next = await sup.startRun("guido-1", 42);
+    await untilStarted(() => expect(launches()).toHaveLength(2));
+    expect(store.getSetting(cmuxKeeperKey(next.runId))).toBeNull();
+  }, 30_000);
+
+  it("an exited Claude's footerless frame above the shell's prompt does not hold the seat either (#2456)", async () => {
+    const { sup, runId } = await started();
+    await sup.endRun("guido-1");
+    expect(store.run(runId)?.endedAt).not.toBeNull();
+    patch((s) => {
+      s.sessions = [];
+      s.screen = [...CLAUDE_SCREEN.split("\n").slice(0, 3), "guido-1-2438 $ "].join("\n");
+    });
+    const next = await sup.startRun("guido-1", 42);
+    await untilStarted(() => expect(launches()).toHaveLength(2));
+    expect(store.getSetting(cmuxKeeperKey(next.runId))).toBeNull();
+  }, 30_000);
+
+  it("a live Claude whose footer wraps over two lines is still guarded: the keeper starts, nothing is typed (#2456)", async () => {
+    await guardedStart(() =>
+      patch((s) => {
+        s.screen = [
+          ...CLAUDE_SCREEN.split("\n").slice(0, 3),
+          "  ⏵⏵ bypass permissions",
+          "  on (shift+tab to cycle)",
+        ].join("\n");
+      }),
+    );
   }, 30_000);
 
   it("a saved pid that is another process now does not clear the guard: the keeper starts, nothing is killed or typed", async () => {

@@ -345,6 +345,8 @@ function make(
     hubStartedAt?: number;
     /** How long a cmux dialog stays open before FLIGHT is called (default 50 ms here). */
     cmuxDialogReportMs?: number;
+    /** How long an `mc` server may stay pending at init before the run counts as without tools. */
+    mcpPendingMs?: number;
     /** How long `message` waits for a cmux prompt to take its line. */
     messageTypedWaitMs?: number;
     /** The fake CLI script to run in place of fake-claude.mjs. */
@@ -391,6 +393,7 @@ function make(
     controlTimeoutMs?: number;
     now?: () => number;
     checks?: SupervisorDeps["checks"];
+    appLayout?: SupervisorDeps["appLayout"];
   } = {},
 ) {
   const fetchTicket = vi.fn(over.fetchTicket ?? anyTicket);
@@ -433,6 +436,7 @@ function make(
     store,
     bus,
     dbPath,
+    ...(over.mcpPendingMs === undefined ? {} : { mcpPendingMs: over.mcpPendingMs }),
     ...(over.auditPack === undefined ? {} : { auditPack: over.auditPack }),
     rules: over.rules ?? (async () => START_RULES),
     login: () => (over.login === undefined ? "me" : over.login),
@@ -493,6 +497,7 @@ function make(
     tokens,
     lock,
     ...(over.checks === undefined ? {} : { checks: over.checks }),
+    ...(over.appLayout === undefined ? {} : { appLayout: over.appLayout }),
     ...(over.reviewPreviews === undefined ? {} : { reviewPreviews: over.reviewPreviews }),
     ...(over.evidence === undefined ? {} : { evidence: over.evidence }),
     hubPort: HUB_PORT,

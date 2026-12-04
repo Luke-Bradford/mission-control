@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { isObj } from "@mc/core";
 import { parseJson, rethrowJson } from "../json.ts";
 import { sleep } from "../util.ts";
+import { refusedCmuxCall } from "./test-floor.ts";
 
 export const CMUX_COMMAND = "cmux";
 
@@ -60,6 +61,13 @@ export interface CmuxWorkspace {
   id: string;
   name: string;
   cwd: string | null;
+}
+
+/** One visible cmux panel, including a terminal surface or browser tab. */
+export interface CmuxPanel {
+  id: string;
+  type: string | null;
+  url: string | null;
 }
 
 /** A pinned cmux workspace group and the workspaces it owns. */
@@ -153,6 +161,8 @@ export interface Cmux {
   agentMessage(ws: string, text: string, from: string): Promise<void>;
   /** Opens `url` in a browser pane of the workspace. */
   openBrowser(ws: string, url: string): Promise<void>;
+  /** Every panel in one workspace, in its visible order. */
+  panels(ws: string): Promise<CmuxPanel[]>;
   newWorkspace(i: CmuxWorkspaceInput): Promise<string>;
   /** Opens a terminal pane in `cwd` running `command`, unfocused, and returns its surface. */
   newPane(ws: string, cwd: string, command: string): Promise<string>;
@@ -204,6 +214,14 @@ interface Ran {
 
 function run(file: string, args: string[], timeout = CALL_TIMEOUT_MS, cwd?: string): Promise<Ran> {
   return new Promise((resolve) => {
+    if (refusedCmuxCall(file, args)) {
+      resolve({
+        code: null,
+        stdout: "",
+        stderr: "refused: a test run never reaches the live cmux",
+      });
+      return;
+    }
     execFile(
       file,
       args,
@@ -428,6 +446,27 @@ export function parsePanes(text: string): string[] {
 }
 
 /**
+ * The panels `cmux list-panels` names. cmux prints them under `surfaces`, each with a `ref` such as
+ * `surface:3` (the id `close-surface` takes) and no url; `panels` is read as the older shape.
+ */
+export function parsePanels(text: string): CmuxPanel[] {
+  const out: CmuxPanel[] = [];
+  const surfaces = rowsOf(text, "surfaces");
+  for (const panel of surfaces.length > 0 ? surfaces : rowsOf(text, "panels")) {
+    const id = pick(panel, "ref", "handle", "id", "uuid", "surface_id", "surfaceId");
+    if (typeof id !== "string" || id === "") continue;
+    const type = pick(panel, "type", "surface_type", "surfaceType", "kind");
+    const url = pick(panel, "url", "address");
+    out.push({
+      id,
+      type: typeof type === "string" ? type : null,
+      url: typeof url === "string" ? url : null,
+    });
+  }
+  return out;
+}
+
+/**
  * `list-status` output, read either way cmux may print it: JSON (a list of `{key, value}` or an
  * object keyed by key, bare or under `statuses`/`entries`), or one `key=value` / `key: value` /
  * `key<TAB>value` entry a line.
@@ -585,6 +624,41 @@ function openCommand(front = false): string[] {
   return ["/usr/bin/env", "-i", ...env, "/usr/bin/open", ...(front ? [] : ["-g"]), "-a", "cmux"];
 }
 
+/** Every `Cmux` method that changes cmux: a preview hub's view of cmux refuses them. */
+const CMUX_WRITES: ReadonlySet<keyof Cmux> = new Set<keyof Cmux>([
+  "ensureWorkspaceGroup",
+  "addToWorkspaceGroup",
+  "focus",
+  "agentMessage",
+  "openBrowser",
+  "newWorkspace",
+  "newPane",
+  "closePane",
+  "sendPane",
+  "send",
+  "sendKey",
+  "close",
+  "setStatus",
+  "clearStatus",
+  "linkPr",
+  "clearPr",
+  "notify",
+]);
+
+/** The same cmux for reading only: a preview hub must never change the live operator's cmux. */
+export function readOnlyCmux(cmux: Cmux): Cmux {
+  return new Proxy(cmux, {
+    get(target, name, receiver) {
+      if (CMUX_WRITES.has(name as keyof Cmux))
+        return async () => {
+          throw new CmuxError(`a preview hub does not change cmux (${String(name)})`);
+        };
+      const value = Reflect.get(target, name, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
 export function createCmux(
   command: readonly string[],
   log: (m: string) => void = () => {},
@@ -724,6 +798,19 @@ export function createCmux(
         "true",
       ]);
       if (r.code !== 0) throw failed("new-pane", r);
+    },
+    async panels(ws) {
+      const r = await cmux(["--json", "list-panels", "--workspace", ws]);
+      if (r.code !== 0) throw failed("list-panels", r);
+      const panels = parsePanels(r.stdout);
+      // The list carries no url: ask each browser surface for its own
+      for (const panel of panels) {
+        if (panel.type !== "browser" || panel.url !== null) continue;
+        const u = await cmux(["browser", "url", "--surface", panel.id]);
+        const url = u.stdout.trim();
+        if (u.code === 0 && url !== "") panel.url = url;
+      }
+      return panels;
     },
     async ensure() {
       let state = await ping();
@@ -934,6 +1021,7 @@ export function createCmux(
       if (r.code !== 0) throw failed("notify", r);
     },
     events(cursorFile, onLine) {
+      if (refusedCmuxCall(file, base)) return { stop() {}, ended: Promise.resolve() };
       const child = spawn(file, [...base, "events", "--reconnect", "--cursor-file", cursorFile], {
         stdio: ["ignore", "pipe", "ignore"],
       });

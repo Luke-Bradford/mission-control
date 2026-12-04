@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -8,7 +8,9 @@ import {
   appCommand,
   CREW_APP_DEFAULTS,
   createCrewApps,
+  liveCmuxAppLayout,
 } from "../src/sessions/apps.ts";
+import { createSeatTerminal } from "../src/sessions/terminal.ts";
 
 const seat = {
   id: "guido-eb",
@@ -26,6 +28,41 @@ const cmux = () => ({
   readPane: vi.fn().mockResolvedValue("ready"),
 });
 describe("crew apps", () => {
+  it("keeps only app panes still owned by a live run and worktree", () => {
+    const layout = liveCmuxAppLayout(
+      [{ seatId: "guido-eb", runId: "run-now", worktree: "/crew/now" }],
+      [
+        {
+          seatId: "guido-eb",
+          runId: "run-now",
+          workspace: "ws",
+          worktree: "/crew/now",
+          panes: ["live-pane"],
+          urls: ["http://127.0.0.1:5173"],
+        },
+        {
+          seatId: "guido-old",
+          runId: "old-run",
+          workspace: "old",
+          worktree: "/crew/old",
+          panes: ["stale-pane"],
+          urls: ["http://127.0.0.1:5174"],
+        },
+        {
+          seatId: "guido-eb",
+          runId: "run-now",
+          workspace: "ws",
+          worktree: "/crew/old",
+          panes: ["wrong-worktree"],
+          urls: ["http://127.0.0.1:5175"],
+        },
+      ],
+    );
+    expect(layout).toEqual({
+      "guido-eb": { panes: ["live-pane"], urls: ["http://127.0.0.1:5173"] },
+    });
+  });
+
   it("executes an app command with its assigned eBull environment", () => {
     const cwd = mkdtempSync(join(tmpdir(), "mc-crew-app-command-"));
     mkdirSync(join(cwd, "frontend"));
@@ -73,6 +110,26 @@ describe("crew apps", () => {
       "app-health",
       "http://127.0.0.1:5173 starting · http://127.0.0.1:5182 starting",
     );
+  });
+  it("keeps a pane in the layout while its app start is still running", async () => {
+    const pane = cmux();
+    let finishSecond!: (pane: string) => void;
+    pane.newPane.mockResolvedValueOnce("first-pane").mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishSecond = resolve;
+        }),
+    );
+    const apps = createCrewApps({
+      cmux: pane,
+      repos: () => [{ id: "ebull", commands: CREW_APP_DEFAULTS.ebull ?? [] }],
+      seats: () => [seat],
+    });
+    const starting = apps.start(seat.id);
+    await vi.waitFor(() => expect(pane.newPane).toHaveBeenCalledTimes(2));
+    expect(apps.layout()).toMatchObject([{ seatId: seat.id, panes: ["first-pane"] }]);
+    finishSecond("second-pane");
+    await starting;
   });
   it("closes panes only when their worktree is removed", async () => {
     const pane = cmux();
@@ -317,6 +374,130 @@ describe("crew apps", () => {
     await afterRestart.tick();
     expect(afterRestart.view()[0]?.running).toBe(true);
     expect(pane.newPane).toHaveBeenCalledTimes(2);
+  });
+  /** A seat's real terminal beside its app panes, in one cmux that reuses a dead pane's id. */
+  const sharedCmux = (terminalSurface: string) => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "mc-apps-terminal-")));
+    const worktree = join(dir, "worktree");
+    mkdirSync(worktree);
+    const procs = new Map<string, ChildProcess>();
+    const pane = cmux();
+    let made = 0;
+    pane.newPane.mockImplementation(async () => `surface:${++made}`);
+    // closing a pane ends the command in it, so it writes no exit file
+    pane.closePane.mockImplementation(async (_ws: string, surface: string) => {
+      procs.get(surface)?.kill("SIGKILL");
+    });
+    const terminal = createSeatTerminal({
+      cmux: {
+        workspaces: pane.workspaces,
+        newPane: vi.fn(async () => terminalSurface),
+        closePane: pane.closePane,
+        paneAlive: vi.fn(async () => true),
+        sendPane: vi.fn(async (surface: string, text: string) => {
+          procs.set(surface, spawn("sh", ["-c", text], { cwd: worktree, stdio: "ignore" }));
+        }),
+      },
+      workspace: () => "ws",
+      dir: join(dir, "hub"),
+      pollMs: 20,
+      paneShell: () => "sh",
+    });
+    const run = () =>
+      terminal.run({
+        seatId: seat.id,
+        runId: seat.runId,
+        worktree,
+        command: "sleep 1",
+        timeoutMs: 20_000,
+      });
+    return { dir, pane, run };
+  };
+  it("restarts dead app panes while a terminal command runs on that pane's reused id", async () => {
+    const { dir, pane, run } = sharedCmux("surface:1");
+    try {
+      const apps = createCrewApps({
+        cmux: pane,
+        repos: () => [{ id: "ebull", commands: CREW_APP_DEFAULTS.ebull ?? [] }],
+        seats: () => [seat],
+        now: () => APP_RESTART_MS,
+        probe: vi.fn().mockResolvedValue(false),
+      });
+      await apps.start(seat.id);
+      pane.readPane.mockImplementation(async (surface: string) => {
+        if (surface === "surface:1") throw new Error("pane is gone");
+        return "ready";
+      });
+      const running = run();
+      await new Promise((r) => setTimeout(r, 300));
+      await apps.tick();
+      expect(pane.closePane).not.toHaveBeenCalledWith("ws", "surface:1");
+      expect(pane.closePane).toHaveBeenCalledWith("ws", "surface:2");
+      expect(await running).toMatchObject({ exitCode: 0, timedOut: false });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it("stops an app that died twice without closing a terminal command's reused id", async () => {
+    const { dir, pane, run } = sharedCmux("surface:3");
+    try {
+      let at = 0;
+      const apps = createCrewApps({
+        cmux: pane,
+        repos: () => [{ id: "ebull", commands: CREW_APP_DEFAULTS.ebull ?? [] }],
+        seats: () => [seat],
+        now: () => at,
+        probe: vi.fn().mockResolvedValue(false),
+      });
+      await apps.start(seat.id);
+      pane.readPane.mockRejectedValue(new Error("pane is gone"));
+      await apps.tick();
+      expect(pane.newPane).toHaveBeenCalledTimes(4);
+      // the restart made surface:3 and surface:4; surface:3 dies again and the terminal takes its id
+      pane.readPane.mockImplementation(async (surface: string) => {
+        if (surface === "surface:3") throw new Error("pane is gone");
+        return "ready";
+      });
+      const running = run();
+      await new Promise((r) => setTimeout(r, 300));
+      at = 60_000;
+      await apps.tick();
+      expect(pane.closePane).not.toHaveBeenCalledWith("ws", "surface:3");
+      expect(pane.closePane).toHaveBeenCalledWith("ws", "surface:4");
+      expect(await running).toMatchObject({ exitCode: 0, timedOut: false });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it("stops restarting an app that exits again inside the restart window and logs why once", async () => {
+    let at = 0;
+    const pane = cmux();
+    const log = vi.fn();
+    const apps = createCrewApps({
+      cmux: pane,
+      repos: () => [{ id: "ebull", commands: CREW_APP_DEFAULTS.ebull ?? [] }],
+      seats: () => [seat],
+      now: () => at,
+      probe: vi.fn().mockResolvedValue(false),
+      log,
+    });
+    await apps.start(seat.id);
+    pane.readPane.mockRejectedValue(new Error("pane is gone"));
+    await apps.tick();
+    expect(pane.newPane).toHaveBeenCalledTimes(4);
+    at = 60_000;
+    await apps.tick();
+    at = APP_RESTART_MS * 3;
+    await apps.tick();
+    await apps.tick();
+    expect(pane.newPane).toHaveBeenCalledTimes(4);
+    const why = log.mock.calls.filter(([m]) => /not restarting/i.test(String(m)));
+    expect(why).toHaveLength(1);
+    expect(why[0]?.[0]).toContain("guido-eb");
+    // an operator start brings it back
+    pane.readPane.mockResolvedValue("ready");
+    await apps.start(seat.id);
+    expect(pane.newPane).toHaveBeenCalledTimes(6);
   });
   it("keeps the five-minute restart throttle across a hub restart", async () => {
     let at = 0;

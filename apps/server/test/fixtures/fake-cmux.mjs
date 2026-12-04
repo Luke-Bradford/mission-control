@@ -55,6 +55,8 @@ const READ_ONLY = new Set([
   "list-status",
   "list-windows",
   "list-panes",
+  "list-panels",
+  "browser url",
   "agent inbox",
   "workspace-group list",
 ]);
@@ -390,6 +392,23 @@ switch (cmd) {
   case "list-panes":
     ok(JSON.stringify({ panes: (state.paneIds ?? ["pane:1"]).map((id) => ({ id })) }));
     break;
+  case "list-panels":
+    ok(
+      JSON.stringify({
+        // the real shape: `surfaces`, a `ref` per row, and no url in the list
+        surfaces: (state.panels ?? [])
+          .filter((panel) => panel.workspace_id === flag("--workspace"))
+          .map((panel) => ({ ref: panel.id, type: panel.type ?? "terminal", title: "" })),
+      }),
+    );
+    break;
+  case "browser": {
+    if (rest[0] !== "url") fail(`unknown browser command ${rest[0]}`);
+    const panel = (state.panels ?? []).find((p) => p.id === flag("--surface"));
+    if (panel?.url === undefined) fail("not a browser surface");
+    ok(panel.url);
+    break;
+  }
   case "new-surface":
     state.panes ??= [];
     state.panes.push({ ws: flag("--workspace"), type: flag("--type"), pane: flag("--pane") });

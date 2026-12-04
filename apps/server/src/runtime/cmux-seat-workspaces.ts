@@ -1,3 +1,4 @@
+import { CREW_TERMINAL_STATE_SETTING } from "../sessions/terminal.ts";
 import type { Cmux } from "./cmux.ts";
 
 export const MISSION_CONTROL_GROUP_ID = "mission-control";
@@ -9,12 +10,68 @@ const seatWorkspaceRegistryKey = "cmux.seat-workspaces";
 const anchorWorkspaceKey = "cmux.mission-control-anchor";
 const browserAnchorWorkspaceKey = "cmux.mission-control-browser-anchor";
 
-type Settings = Pick<import("../store.ts").Store, "getSetting" | "setSetting" | "deleteSetting">;
+type Settings = Pick<
+  import("../store.ts").Store,
+  "getSetting" | "setSetting" | "deleteSetting" | "addHubEvent"
+>;
 
 export type CmuxSeatWorkspace = { id: string; repo: string; cwd: string };
 
 /** One reconciliation at a time per hub store: startup and a first run can overlap. */
 const reconciliationTails = new WeakMap<object, Promise<void>>();
+
+/** Closes every panel outside a workspace's recorded one-panel layout. */
+async function tidyPanels(
+  input: { cmux: Cmux; store: Settings; hubUrl: string },
+  workspace: string,
+  keep: (panel: Awaited<ReturnType<Cmux["panels"]>>[number], index: number) => boolean,
+): Promise<boolean> {
+  const panels = await input.cmux.panels(workspace);
+  let kept = false;
+  for (const [index, panel] of panels.entries()) {
+    if (keep(panel, index)) {
+      kept = true;
+      continue;
+    }
+    await input.cmux.closePane(workspace, panel.id);
+    input.store.addHubEvent(
+      `Closed leftover cmux panel ${panel.id} in hub workspace ${workspace}.`,
+      Date.now(),
+    );
+  }
+  return kept;
+}
+
+/** The terminal panes terminal_run commands live in, by workspace: closing one kills its command. */
+const recordedTerminalPanes = (store: Settings, workspace: string): Set<string> => {
+  const panes = new Set<string>();
+  try {
+    const saved = JSON.parse(store.getSetting(CREW_TERMINAL_STATE_SETTING) ?? "[]") as unknown;
+    if (Array.isArray(saved))
+      for (const entry of saved) {
+        if (typeof entry !== "object" || entry === null) continue;
+        const { surface, workspace: owner } = entry as Record<string, unknown>;
+        if (typeof surface === "string" && owner === workspace) panes.add(surface);
+      }
+  } catch {
+    // A malformed record keeps nothing extra; the terminal reopens its pane when it next runs.
+  }
+  return panes;
+};
+
+const sameOrigin = (left: string | null, right: string): boolean => {
+  if (left === null) return false;
+  try {
+    return new URL(left).origin === new URL(right).origin;
+  } catch {
+    return false;
+  }
+};
+
+export type CmuxSeatAppLayout = Readonly<{
+  panes: readonly string[];
+  urls: readonly string[];
+}>;
 
 /** Reconciles only workspace ids previously written by the hub; operator workspaces are not touched. */
 export async function reconcileCmuxSeatWorkspaces(input: {
@@ -22,6 +79,8 @@ export async function reconcileCmuxSeatWorkspaces(input: {
   store: Settings;
   seats: readonly { id: string; repo: string; cwd: string }[];
   hubUrl: string;
+  /** Reads live app panes inside the serialized reconciliation, after any app start. */
+  appLayout?: () => Readonly<Record<string, CmuxSeatAppLayout>>;
 }): Promise<Record<string, string>> {
   const key = input.store as object;
   const previous = reconciliationTails.get(key) ?? Promise.resolve();
@@ -43,6 +102,7 @@ async function reconcile(input: {
   store: Settings;
   seats: readonly { id: string; repo: string; cwd: string }[];
   hubUrl: string;
+  appLayout?: () => Readonly<Record<string, CmuxSeatAppLayout>>;
 }): Promise<Record<string, string>> {
   const group = await input.cmux.ensureWorkspaceGroup({
     name: MISSION_CONTROL_GROUP_NAME,
@@ -82,9 +142,25 @@ async function reconcile(input: {
     present.delete(savedAnchor);
   }
   if (savedAnchor !== anchor) input.store.setSetting(anchorWorkspaceKey, anchor);
-  // The anchor can survive a failed browser open. Record browser setup only once cmux accepted it,
-  // so the next startup retries instead of leaving the hub page absent forever.
-  if (input.store.getSetting(browserAnchorWorkspaceKey) !== anchor) {
+  // The anchor is hub-owned: its one browser tab is the live hub page. Restored tabs have new ids,
+  // so select by origin, not a persisted surface id or the current route.
+  // Open it before closing anything: a newly created anchor starts with one zsh surface, and cmux
+  // can remove a workspace whose final surface closes.
+  const anchorPanels = await input.cmux.panels(anchor);
+  const openedHubPage = !anchorPanels.some((panel) => sameOrigin(panel.url, input.hubUrl));
+  if (openedHubPage) {
+    await input.cmux.openBrowser(anchor, input.hubUrl);
+    input.store.setSetting(browserAnchorWorkspaceKey, anchor);
+  }
+  let keptHubPage = false;
+  await tidyPanels(input, anchor, (panel) => {
+    if (!sameOrigin(panel.url, input.hubUrl) || keptHubPage) return false;
+    keptHubPage = true;
+    return true;
+  });
+  // A restored browser may be gone even though the old setup marker remains. Reopen it now,
+  // rather than leaving the anchor blank until another start.
+  if (!keptHubPage && !openedHubPage) {
     await input.cmux.openBrowser(anchor, input.hubUrl);
     input.store.setSetting(browserAnchorWorkspaceKey, anchor);
   }
@@ -104,6 +180,21 @@ async function reconcile(input: {
       input.store.setSetting(cmuxSeatWorkspaceKey(seat.id), workspace);
       input.store.setSetting(seatWorkspaceRegistryKey, JSON.stringify(known));
     }
+    // Pane ids change when cmux restores a workspace. The first panel is its session pane; no
+    // other terminal or browser pane exists without a live app record, which a later app start
+    // recreates. This deliberately does not inspect any unregistered operator workspace.
+    const app = input.appLayout?.()[seat.id];
+    const appPanels = new Set([
+      ...(app?.panes ?? []),
+      ...recordedTerminalPanes(input.store, workspace),
+    ]);
+    let keptAppBrowser = false;
+    await tidyPanels(input, workspace, (panel, index) => {
+      if (index === 0 || appPanels.has(panel.id)) return true;
+      if (keptAppBrowser || !app?.urls.some((url) => sameOrigin(panel.url, url))) return false;
+      keptAppBrowser = true;
+      return true;
+    });
     if (!group.workspaceIds.includes(workspace))
       await input.cmux.addToWorkspaceGroup(group.id, workspace);
     const status = await input.cmux.statuses(workspace);

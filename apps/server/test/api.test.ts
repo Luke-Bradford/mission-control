@@ -66,6 +66,7 @@ import {
   OPERATOR_BOOTSTRAP_CAPABILITY_HEADER,
   OPERATOR_BOOTSTRAP_PATH,
   OPERATOR_HEADER,
+  OPERATOR_SIGN_IN_TAB_PATH,
   OPERATOR_TOKEN_REQUIRED,
   otherLaneText,
   type PrCheck,
@@ -10685,6 +10686,78 @@ describe("operator token", () => {
       (await app.inject({ method: "GET", url: OPERATOR_BOOTSTRAP_PATH, headers })).statusCode,
     ).toBe(403);
     await app.close();
+  });
+
+  describe("sign-in tab", () => {
+    const post = (
+      app: FastifyInstance,
+      headers: Record<string, string> = { "sec-fetch-site": "same-origin" },
+      remoteAddress = "127.0.0.1",
+    ) =>
+      app.inject({
+        method: "POST",
+        url: OPERATOR_SIGN_IN_TAB_PATH,
+        headers: { ...json, ...headers },
+        payload: {},
+        remoteAddress,
+      });
+
+    it("opens one tab for a signed-out same-origin loopback page that holds no token", async () => {
+      const openSignInTab = vi.fn(() => true);
+      const app = buildApp({ config, store, bus, operatorToken: "tok-1", openSignInTab });
+      const response = await post(app);
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({ opened: true });
+      expect(response.body).not.toContain("tok-1");
+      expect(openSignInTab).toHaveBeenCalledOnce();
+      await app.close();
+    });
+
+    it("says nothing was opened when the hub declines (too soon, preview)", async () => {
+      const app = buildApp({
+        config,
+        store,
+        bus,
+        operatorToken: "tok-1",
+        openSignInTab: () => false,
+      });
+      expect((await post(app)).json()).toEqual({ opened: false });
+      await app.close();
+    });
+
+    it("refuses a cross-site request, a remote peer, the HUD renderer and a seat", async () => {
+      const openSignInTab = vi.fn(() => true);
+      const app = buildApp({
+        config,
+        store,
+        bus,
+        operatorToken: "tok-1",
+        openSignInTab,
+        seatPeer: () => false,
+      });
+      expect((await post(app, { "sec-fetch-site": "cross-site" })).statusCode).toBe(403);
+      expect((await post(app, {})).statusCode).toBe(403);
+      expect((await post(app, { "sec-fetch-site": "same-origin" }, "10.0.0.5")).statusCode).toBe(
+        403,
+      );
+      expect(
+        (await post(app, { "sec-fetch-site": "same-origin", [HUD_RENDERER_HEADER]: "1" }))
+          .statusCode,
+      ).toBe(403);
+      const seatApp = buildApp({
+        config,
+        store,
+        bus,
+        operatorToken: "tok-1",
+        openSignInTab,
+        seatPeer: () => true,
+      });
+      const seat = await post(seatApp);
+      await seatApp.close();
+      expect(seat.statusCode).toBe(403);
+      expect(openSignInTab).not.toHaveBeenCalled();
+      await app.close();
+    });
   });
 
   it("refuses the token when no browser verifier is configured", async () => {

@@ -27,8 +27,22 @@ import type { TestLock } from "../guard/lock.ts";
 import { type Cmux, shellQuote } from "../runtime/cmux.ts";
 import { seatWorkspace } from "./apps.ts";
 
+/**
+ * What the lock wait leaves of a call's answer budget for starting the pane: paneAlive, closing
+ * a stale pane, the workspace lookup, newPane and sendPane (cmux's 20 s each) and the 30 s wait
+ * for the runner's output file come to about 130 s.
+ */
+export const TERMINAL_START_RESERVE_MS = 150_000;
 /** How long `terminal_run` waits by default before it answers with the output so far. */
-export const TERMINAL_TIMEOUT_DEFAULT_MS = 10 * 60_000;
+export const TERMINAL_TIMEOUT_DEFAULT_MS = 9 * 60_000;
+/**
+ * The hard deadline of one `terminal_run` call, whatever `timeoutSeconds` says: the client's 600 s
+ * cutoff less a 60 s margin. The hub runs a run's mc calls one at a time, so a later answer would
+ * hold every later call of that run. A started command keeps running in the pane past it.
+ */
+export const TERMINAL_ANSWER_MAX_MS = 600_000 - 60_000;
+/** The longest one cmux call may take: no pane step starts with less than this left. */
+export const TERMINAL_STEP_MS = 20_000;
 /** A pane runner must create its output file promptly or no command was started. */
 export const TERMINAL_START_TIMEOUT_MS = 30_000;
 /** The most of a command's output one answer carries: its end. */
@@ -278,6 +292,12 @@ interface SeatTerminalDeps {
   /** The full suite `command` runs, by the guard's classification, or null when it runs none. */
   suiteOf?: (run: TerminalRun) => string | null;
   lockWaitMs?: number;
+  /** Time the lock wait leaves for the pane start; defaults to TERMINAL_START_RESERVE_MS. */
+  startReserveMs?: number;
+  /** The hard deadline of one call; defaults to TERMINAL_ANSWER_MAX_MS. */
+  answerMaxMs?: number;
+  /** The longest one cmux call takes; defaults to TERMINAL_STEP_MS. */
+  stepMs?: number;
   pollMs?: number;
   /** How long to wait for the runner to create its output file. */
   startTimeoutMs?: number;
@@ -364,6 +384,13 @@ export function terminalSuite(
   return null;
 }
 
+/** The call's hard deadline came too near to start another pane step: nothing was typed. */
+class OutOfTime extends Error {
+  constructor() {
+    super("Terminal command did not start: the call ran out of time before the pane was ready.");
+  }
+}
+
 export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
   const pollMs = deps.pollMs ?? 500;
   const profileDir = deps.profileDir ?? `${deps.dir}-profiles`;
@@ -412,14 +439,26 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
     }
   };
 
-  const paneOf = async (seatId: string, worktree: string, fresh: boolean, profileFile?: string) => {
+  const paneOf = async (
+    seatId: string,
+    worktree: string,
+    fresh: boolean,
+    gate: () => void,
+    profileFile?: string,
+  ) => {
     const kept = panes.get(seatId);
+    gate();
     if (kept !== undefined && !fresh && kept.worktree === worktree) {
       if (await deps.cmux.paneAlive(kept.workspace, kept.surface)) return kept.surface;
     }
-    if (kept !== undefined) await closePane(seatId, kept);
+    if (kept !== undefined) {
+      gate();
+      await closePane(seatId, kept);
+    }
+    gate();
     const workspace = await seatWorkspace(deps.cmux, deps.workspace(seatId));
     if (workspace === null) throw new Error("No live cmux workspace for this seat.");
+    gate();
     const surface = await deps.cmux.newPane(
       workspace,
       worktree,
@@ -431,19 +470,42 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
     return surface;
   };
 
-  const type = async (seatId: string, worktree: string, text: string, profileFile?: string) => {
+  const type = async (
+    seatId: string,
+    worktree: string,
+    text: string,
+    gate: () => void,
+    profileFile?: string,
+  ) => {
     try {
-      await deps.cmux.sendPane(await paneOf(seatId, worktree, false, profileFile), text);
+      const surface = await paneOf(seatId, worktree, false, gate, profileFile);
+      gate();
+      await deps.cmux.sendPane(surface, text);
     } catch (error) {
       if (error instanceof Error && /No live cmux workspace/.test(error.message)) throw error;
+      if (error instanceof OutOfTime) throw error;
       // the operator closed the pane: open a fresh one and type once more
-      await deps.cmux.sendPane(await paneOf(seatId, worktree, true, profileFile), text);
+      const surface = await paneOf(seatId, worktree, true, gate, profileFile);
+      gate();
+      await deps.cmux.sendPane(surface, text);
     }
     if (profileFile !== undefined) await rm(profileFile, { force: true });
   };
 
   return {
     async run({ seatId, runId, worktree, command, timeoutMs }) {
+      // one deadline for the whole call: the lock wait, the pane start and the command wait share it
+      const callStart = Date.now();
+      // the hard deadline of the whole call, whatever timeoutMs asks: the answer is back by then
+      const hardDeadline = callStart + (deps.answerMaxMs ?? TERMINAL_ANSWER_MAX_MS);
+      // timeoutMs only limits how long the call waits for the command's output
+      const deadline = Math.min(callStart + timeoutMs, hardDeadline);
+      // the lock is only taken while the pane can still start before the hard deadline
+      const lockDeadline = hardDeadline - (deps.startReserveMs ?? TERMINAL_START_RESERVE_MS);
+      // no pane step starts with less than one cmux call's time left
+      const gate = () => {
+        if (hardDeadline - Date.now() < (deps.stepMs ?? TERMINAL_STEP_MS)) throw new OutOfTime();
+      };
       const refused = deps.commandGuard?.({ seatId, runId, worktree, command, timeoutMs });
       if (refused !== null && refused !== undefined) throw new Error(refused);
       const held = busy.get(seatId);
@@ -462,7 +524,7 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
             key,
             seatId,
             suite,
-            deps.lockWaitMs ?? LOCK_WAIT_MS,
+            Math.min(deps.lockWaitMs ?? LOCK_WAIT_MS, Math.max(0, lockDeadline - Date.now())),
             new AbortController().signal,
           );
         } catch (error) {
@@ -476,6 +538,12 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
             lockBusyText(h === null ? "another seat" : seatCallSign(h.seatId), h?.command ?? suite),
           );
         }
+      }
+      // a lock granted with no time left: refuse before anything is written or typed
+      if (suite !== null && deps.lock && Date.now() >= lockDeadline) {
+        deps.lock.release(key);
+        deps.checks?.release?.(key);
+        throw new Error(lockBusyText("another seat", suite));
       }
       const unlock = () => {
         if (suite !== null) deps.lock?.release(key);
@@ -537,15 +605,18 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
           seatId,
           worktree,
           `bash ${shellQuote(files.runner)}`,
+          gate,
           deps.sandboxProfile === undefined ? undefined : files.profile,
         );
+        // typed: from here the command is never dropped, only answered 'keeps running'
         const startedAt = Date.now();
         while (
           !existsSync(files.out) &&
-          Date.now() - startedAt < (deps.startTimeoutMs ?? TERMINAL_START_TIMEOUT_MS)
+          Date.now() - startedAt < (deps.startTimeoutMs ?? TERMINAL_START_TIMEOUT_MS) &&
+          Date.now() < hardDeadline
         )
           await new Promise((r) => setTimeout(r, pollMs));
-        if (!existsSync(files.out))
+        if (!existsSync(files.out) && Date.now() < hardDeadline)
           throw new Error("Terminal command did not start: its runner wrote no output file.");
       } catch (error) {
         busy.delete(seatId);
@@ -586,7 +657,7 @@ export function createSeatTerminal(deps: SeatTerminalDeps): SeatTerminal {
       const ended = await Promise.race([
         watch,
         new Promise<typeof timedOut>((r) => {
-          timer = setTimeout(() => r(timedOut), timeoutMs);
+          timer = setTimeout(() => r(timedOut), Math.max(0, deadline - Date.now()));
         }),
       ]);
       clearTimeout(timer);

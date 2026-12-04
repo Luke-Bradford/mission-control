@@ -282,6 +282,7 @@ import {
 import { crewGit, overflowed, timedOut } from "../runtime/git.ts";
 import { originHeads } from "../runtime/origin-heads.ts";
 import {
+  TERMINAL_ANSWER_MAX_MS,
   TERMINAL_TIMEOUT_DEFAULT_MS,
   type TerminalResult,
   type TerminalRun,
@@ -1800,7 +1801,11 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
       return { text: "No worktree is active for this seat.", isError: true };
     if (!deps.terminalRun) return { text: "The seat terminal is unavailable.", isError: true };
     const { command } = parsed.data;
-    const timeoutMs = (parsed.data.timeoutSeconds ?? TERMINAL_TIMEOUT_DEFAULT_MS / 1000) * 1000;
+    const askedAt = Date.now();
+    const budgetMs = Math.min(
+      (parsed.data.timeoutSeconds ?? TERMINAL_TIMEOUT_DEFAULT_MS / 1000) * 1000,
+      TERMINAL_ANSWER_MAX_MS,
+    );
     // it runs as the operator, outside the sandbox: Comms shows every command typed
     const known = await readKnown(deps, "terminal_run");
     store.addComms({
@@ -1812,6 +1817,8 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
       text: `${seatCallSign(ctx.seatId)} ran: \`${redactSecrets(command, known).replaceAll("`", "'")}\``,
     });
     bus.emit("agents");
+    // what is left of the answer deadline: the secret lookup above counts against it
+    const timeoutMs = Math.max(1_000, budgetMs - (Date.now() - askedAt));
     try {
       const result = await deps.terminalRun({
         seatId: ctx.seatId,
@@ -1821,7 +1828,7 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
         timeoutMs,
       });
       const said = result.timedOut
-        ? `Still running after ${timeoutMs / 1000} s; it keeps running in this seat's terminal pane.`
+        ? `Still running after ${Math.round(budgetMs / 1000)} s; it keeps running in this seat's terminal pane.`
         : `Exit code ${String(result.exitCode)}.`;
       return { text: `${said}\n${result.output}` };
     } catch (e) {
@@ -3630,7 +3637,7 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
     {
       name: MC_TOOL_NAMES.terminalRun,
       description:
-        "Type one command into this seat's terminal pane in its cmux workspace, from its worktree, outside the seat sandbox (for the app's stack, migrations and database tests). Returns its exit code and the end of its output, or, past timeoutSeconds (default 600), the output so far while it keeps running. Comms shows each command typed, secrets redacted. A configured check that passes here on a clean commit counts at push.",
+        "Type one command into this seat's terminal pane in its cmux workspace, from its worktree, outside the seat sandbox (for the app's stack, migrations and database tests). Returns its exit code and the end of its output, or, past timeoutSeconds (default and most 540, so it answers inside your client's limit), the output so far while it keeps running; ask again with a cheap command to see when it has ended. Comms shows each command typed, secrets redacted. A configured check that passes here on a clean commit counts at push.",
       inputSchema: z.toJSONSchema(TerminalRunArgs),
       modes: ["writer"],
       call: terminalRun,
