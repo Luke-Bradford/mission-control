@@ -2670,13 +2670,11 @@ describe("with no cmux record of the session", () => {
     // the run has a second Claude cmux does not list: the hub stops it, by its own pid
     const other = sleeper();
     try {
-      await wait(() => processInfo(other.pid as number)?.startedAt !== undefined);
-      const otherStart = processInfo(other.pid as number)?.startedAt;
       expect(
-        await stopSeatClaude(fake(), seat, other.pid as number, {
+        await stopSeatClaude(listing(other.pid as number, seat, "s-2"), seat, other.pid as number, {
           graceMs: 100,
           runId: "run-a",
-          pidStart: otherStart,
+          sessionId: "s-2",
           reason: "its session closed",
         }),
       ).toBe(true);
@@ -2695,11 +2693,10 @@ describe("with no cmux record of the session", () => {
     const { h, c, seat } = await seatRun({ keepHubStop: (s) => kept.push(s) });
     const other = sleeper();
     try {
-      await wait(() => processInfo(other.pid as number)?.startedAt !== undefined);
-      await stopSeatClaude(fake(), seat, other.pid as number, {
+      await stopSeatClaude(listing(other.pid as number, seat, "s-2"), seat, other.pid as number, {
         graceMs: 100,
         runId: "run-a",
-        pidStart: processInfo(other.pid as number)?.startedAt,
+        sessionId: "s-2",
         reason: "its session closed",
       });
       expect(kept).toEqual([expect.objectContaining({ runId: "run-a", pid: other.pid })]);
@@ -2707,7 +2704,8 @@ describe("with no cmux record of the session", () => {
       // the hub goes down; the run's own Claude then disappears before the new hub looks
       await h.session.detach();
       const pid = c.pid as number;
-      const pidStart = processInfo(pid)?.startedAt;
+      // a fixed start long before the stop: the run's Claude began first
+      const pidStart = 1;
       c.kill("SIGKILL");
       await wait(() => gonePid(pid));
       const again = attachCmuxSession({
@@ -2725,7 +2723,7 @@ describe("with no cmux record of the session", () => {
         workspace: seat,
         seatWorkspace: seat,
         pid,
-        ...(pidStart === undefined ? {} : { pidStart }),
+        pidStart,
         source: null,
         pollMs: 20,
         hubStop: stop,
@@ -2742,7 +2740,26 @@ describe("with no cmux record of the session", () => {
     }
   });
 
-  it("a failed stop of another Claude of this run is forgotten, and a newer stop stays: the run's own exit later is still a crash (#2441)", async () => {
+  /**
+   * A cmux that lists `pid` as the run's own session in `ws`, so a stop of it is proved without ps,
+   * and swallows keys: the stop's only effect on the process is the signals it sends.
+   */
+  const listing = (pid: number, ws: string, sessionId: string): Cmux => ({
+    ...fake(),
+    agents: async () => [{ pid, sessionId, workspaceId: ws, lifecycle: "idle" }] as never,
+    sendKey: async () => {},
+    send: async () => "sent" as const,
+  });
+  /** Makes `pid` survive every signal a stop sends (signal 0 still tells it is alive). */
+  const surviveSignals = (pid: number) => {
+    const realKill = process.kill.bind(process);
+    return vi.spyOn(process, "kill").mockImplementation(((p: number, signal?: string | number) => {
+      if (p === pid && signal !== 0 && signal !== undefined) return true;
+      return realKill(p, signal as never);
+    }) as typeof process.kill);
+  };
+
+  it("a failed stop of another Claude is dropped, and a newer successful stop ends the run as the hub's stop at its time (#2441)", async () => {
     const kept: (HubStop | null)[] = [];
     const dropped: HubStop[] = [];
     const { h, c, seat } = await seatRun({
@@ -2750,45 +2767,40 @@ describe("with no cmux record of the session", () => {
       dropHubStop: (s) => dropped.push(s),
     });
     const stubborn = sleeper();
-    const realKill = process.kill.bind(process);
-    // the target survives every signal the stop sends (signal 0 still tells it is alive)
-    const spy = vi.spyOn(process, "kill").mockImplementation(((
-      pid: number,
-      signal?: string | number,
-    ) => {
-      if (pid === stubborn.pid && signal !== 0 && signal !== undefined) return true;
-      return realKill(pid, signal as never);
-    }) as typeof process.kill);
+    const other = sleeper();
+    const spy = surviveSignals(stubborn.pid as number);
     try {
-      await wait(() => processInfo(stubborn.pid as number)?.startedAt !== undefined);
       expect(
-        await stopSeatClaude(fake(), seat, stubborn.pid as number, {
-          graceMs: 50,
-          runId: "run-a",
-          pidStart: processInfo(stubborn.pid as number)?.startedAt,
-          reason: "its session closed",
-        }),
+        await stopSeatClaude(
+          listing(stubborn.pid as number, seat, "s-1"),
+          seat,
+          stubborn.pid as number,
+          {
+            graceMs: 50,
+            runId: "run-a",
+            sessionId: "s-1",
+            reason: "its session closed",
+          },
+        ),
       ).toBe(false);
+      // the stop was saved as it began, and the failure drops that exact stop
       expect(kept).toEqual([expect.objectContaining({ runId: "run-a", pid: stubborn.pid })]);
       expect(dropped).toEqual([kept[0]]);
-      // a newer stop that succeeds is the run's stop, whatever the failed one did
       spy.mockRestore();
-      const other = sleeper();
-      let newer: HubStop | undefined;
-      try {
-        await wait(() => processInfo(other.pid as number)?.startedAt !== undefined);
-        const before = Date.now();
-        await stopSeatClaude(fake(), seat, other.pid as number, {
+      const before = Date.now();
+      expect(
+        await stopSeatClaude(listing(other.pid as number, seat, "s-2"), seat, other.pid as number, {
           graceMs: 100,
           runId: "run-a",
-          pidStart: processInfo(other.pid as number)?.startedAt,
+          sessionId: "s-2",
           reason: "its session closed",
-        });
-        newer = kept[1] as HubStop;
-        expect(newer.at).toBeGreaterThanOrEqual(before);
-      } finally {
-        other.kill("SIGKILL");
-      }
+        }),
+      ).toBe(true);
+      // the newer stop is the one kept, and it is the one the run ends as
+      const newer = kept[1] as HubStop;
+      expect(newer).toMatchObject({ pid: other.pid });
+      expect(newer.at).toBeGreaterThanOrEqual(before);
+      expect(dropped).toHaveLength(1);
       c.kill("SIGKILL");
       await wait(() => h.events.some((e) => e.kind === "exit"));
       expect(h.events.find((e) => e.kind === "exit")).toMatchObject({
@@ -2798,30 +2810,28 @@ describe("with no cmux record of the session", () => {
     } finally {
       spy.mockRestore();
       stubborn.kill("SIGKILL");
+      other.kill("SIGKILL");
     }
-  });
+  }, 30_000);
 
   it("with only a failed stop of another Claude, the run's own exit later is still a crash (#2441)", async () => {
     const dropped: HubStop[] = [];
     const { h, c, seat } = await seatRun({ dropHubStop: (s) => dropped.push(s) });
     const stubborn = sleeper();
-    const realKill = process.kill.bind(process);
-    const spy = vi.spyOn(process, "kill").mockImplementation(((
-      pid: number,
-      signal?: string | number,
-    ) => {
-      if (pid === stubborn.pid && signal !== 0 && signal !== undefined) return true;
-      return realKill(pid, signal as never);
-    }) as typeof process.kill);
+    const spy = surviveSignals(stubborn.pid as number);
     try {
-      await wait(() => processInfo(stubborn.pid as number)?.startedAt !== undefined);
       expect(
-        await stopSeatClaude(fake(), seat, stubborn.pid as number, {
-          graceMs: 50,
-          runId: "run-a",
-          pidStart: processInfo(stubborn.pid as number)?.startedAt,
-          reason: "its session closed",
-        }),
+        await stopSeatClaude(
+          listing(stubborn.pid as number, seat, "s-1"),
+          seat,
+          stubborn.pid as number,
+          {
+            graceMs: 50,
+            runId: "run-a",
+            sessionId: "s-1",
+            reason: "its session closed",
+          },
+        ),
       ).toBe(false);
       expect(dropped).toHaveLength(1);
       spy.mockRestore();
