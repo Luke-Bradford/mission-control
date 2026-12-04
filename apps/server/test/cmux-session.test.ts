@@ -2638,6 +2638,25 @@ describe("with no cmux record of the session", () => {
     }
   });
 
+  it("a stop of another Claude of this run, then this run's Claude gone, ends the run as the hub's stop (#2441)", async () => {
+    const { h, c, seat } = await seatRun();
+    // the run has a second Claude cmux does not list: the hub stops it, by its own pid
+    const other = sleeper();
+    expect(
+      await stopSeatClaude(fake(), seat, other.pid as number, {
+        graceMs: 100,
+        runId: "run-a",
+        pidStart: processInfo(other.pid as number)?.startedAt,
+        reason: "its session closed",
+      }),
+    ).toBe(true);
+    c.kill("SIGKILL");
+    await wait(() => h.events.some((e) => e.kind === "exit"));
+    expect(h.events.find((e) => e.kind === "exit")).toMatchObject({
+      reason: CMUX_STOPPED_BY_HUB,
+    });
+  });
+
   it("a Claude another run's stop named is still a crash for this run (#2441)", async () => {
     const { h, c, seat } = await seatRun();
     // the hub stopped this pid for another run: its session did not match, so nothing was stopped

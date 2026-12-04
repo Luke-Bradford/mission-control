@@ -163,6 +163,8 @@ export type HubStopPhase = "stopping" | "stopped" | "failed";
 const hubStopListeners = new Set<(stop: HubStop, phase: HubStopPhase) => void>();
 /** The runs' Claudes being stopped now, as `runId:pid`: a session that finds one gone waits for the stop's word. */
 const stopsUnderway = new Set<string>();
+/** The latest stop the hub began of any Claude of a run: a run can hold a second Claude cmux does not list (#2441). */
+const lastRunStop = new Map<string, HubStop>();
 
 /** Hears every stop the hub makes of a run's Claude; the answer stops hearing. */
 export function onHubStop(fn: (stop: HubStop, phase: HubStopPhase) => void): () => void {
@@ -173,6 +175,7 @@ export function onHubStop(fn: (stop: HubStop, phase: HubStopPhase) => void): () 
 }
 
 function tellHubStop(stop: HubStop, phase: HubStopPhase): void {
+  if (phase === "stopping") lastRunStop.set(stop.runId, stop);
   for (const fn of [...hubStopListeners]) {
     try {
       fn(stop, phase);
@@ -819,6 +822,7 @@ function createCmuxDriver(
   let alive = true;
   let finished = false;
   let detached = false;
+  const createdAt = Date.now();
   let closing = false;
   /** This session's close() is stopping the run's Claude in the seat's workspace (#2441). */
   let closingOwn = false;
@@ -1011,6 +1015,10 @@ function createCmuxDriver(
     if (closing) return;
     // the hub is stopping it from another session or the supervisor: that stop's word ends the run
     if (pid !== null && stopsUnderway.has(`${i.runId}:${pid}`)) return;
+    // the hub stopped another Claude of this run since this session began (one cmux does not list,
+    // or an earlier pid): this exit is that stop's, not a crash
+    const runStop = i.runId === undefined ? undefined : lastRunStop.get(i.runId);
+    if (runStop !== undefined && runStop.at >= createdAt) return stoppedByHub(runStop, found);
     // an earlier hub stopped it, and went down before the run ended
     if (mode.kind === "attach" && mode.hubStop !== undefined && ownSavedStop(mode.hubStop))
       return stoppedByHub(mode.hubStop, found);
