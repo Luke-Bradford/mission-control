@@ -360,7 +360,9 @@ describe("seat terminal tools", () => {
     const result = await tool("terminal_run", make({ terminalRun })).call(CTX, {
       command: "make up",
     });
-    expect(terminalRun).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: expect.closeTo(540_000, -3) }));
+    expect(terminalRun).toHaveBeenCalledWith(
+      expect.objectContaining({ timeoutMs: expect.closeTo(540_000, -3) }),
+    );
     expect(result.text).toBe(
       "Still running after 540 s; it keeps running in this seat's terminal pane.\nbooting\n",
     );
@@ -384,7 +386,9 @@ describe("seat terminal tools", () => {
       command: "pnpm -s test",
       timeoutSeconds: 2700,
     });
-    expect(terminalRun).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: expect.closeTo(540_000, -3) }));
+    expect(terminalRun).toHaveBeenCalledWith(
+      expect.objectContaining({ timeoutMs: expect.closeTo(540_000, -3) }),
+    );
     expect(result.text).toBe(
       "Still running after 540 s; it keeps running in this seat's terminal pane.\nbuilding\n",
     );
