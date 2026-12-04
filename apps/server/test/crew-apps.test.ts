@@ -374,6 +374,69 @@ describe("crew apps", () => {
     expect(afterRestart.view()[0]?.running).toBe(true);
     expect(pane.newPane).toHaveBeenCalledTimes(2);
   });
+  it("restarts dead app panes without closing a surface a terminal command now holds", async () => {
+    let at = 0;
+    const pane = cmux();
+    // cmux hands a closed pane's ref to the next pane: the terminal command's pane reuses the dead app's
+    const running = new Map<string, { exit?: number }>();
+    pane.newPane.mockImplementation(async () => `surface:${pane.newPane.mock.calls.length}`);
+    const apps = createCrewApps({
+      cmux: pane,
+      repos: () => [{ id: "ebull", commands: CREW_APP_DEFAULTS.ebull ?? [] }],
+      seats: () => [seat],
+      now: () => at,
+      probe: vi.fn().mockResolvedValue(false),
+    });
+    await apps.start(seat.id);
+    const [deadApp, liveApp] = ["surface:1", "surface:2"];
+    running.set(deadApp as string, {});
+    pane.closePane.mockImplementation(async (_ws: string, surface: string) => {
+      const command = running.get(surface);
+      if (command && command.exit === undefined) command.exit = 137;
+    });
+    pane.readPane.mockImplementation(async (surface: string) => {
+      if (surface === deadApp) throw new Error("pane is gone");
+      return "ready";
+    });
+    at = APP_RESTART_MS;
+    await apps.tick();
+    expect(pane.closePane).not.toHaveBeenCalledWith("ws", deadApp);
+    expect(pane.closePane).toHaveBeenCalledWith("ws", liveApp);
+    // the command was not killed, so it finishes and records its own exit code
+    const command = running.get(deadApp as string);
+    if (command) command.exit ??= 0;
+    expect(command?.exit).toBe(0);
+  });
+  it("stops restarting an app that exits again inside the restart window and logs why once", async () => {
+    let at = 0;
+    const pane = cmux();
+    const log = vi.fn();
+    const apps = createCrewApps({
+      cmux: pane,
+      repos: () => [{ id: "ebull", commands: CREW_APP_DEFAULTS.ebull ?? [] }],
+      seats: () => [seat],
+      now: () => at,
+      probe: vi.fn().mockResolvedValue(false),
+      log,
+    });
+    await apps.start(seat.id);
+    pane.readPane.mockRejectedValue(new Error("pane is gone"));
+    await apps.tick();
+    expect(pane.newPane).toHaveBeenCalledTimes(4);
+    at = 60_000;
+    await apps.tick();
+    at = APP_RESTART_MS * 3;
+    await apps.tick();
+    await apps.tick();
+    expect(pane.newPane).toHaveBeenCalledTimes(4);
+    const why = log.mock.calls.filter(([m]) => /not restarting/i.test(String(m)));
+    expect(why).toHaveLength(1);
+    expect(why[0]?.[0]).toContain("guido-eb");
+    // an operator start brings it back
+    pane.readPane.mockResolvedValue("ready");
+    await apps.start(seat.id);
+    expect(pane.newPane).toHaveBeenCalledTimes(6);
+  });
   it("keeps the five-minute restart throttle across a hub restart", async () => {
     let at = 0;
     const pane = cmux();

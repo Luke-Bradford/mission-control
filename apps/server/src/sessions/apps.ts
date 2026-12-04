@@ -445,11 +445,17 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
               .catch(() => false),
           ),
         );
-        if (
-          alive.every(Boolean) ||
-          (app.restartedAt !== undefined && now() - app.restartedAt < APP_RESTART_MS)
-        )
+        if (alive.every(Boolean)) continue;
+        // an app that dies again inside the window after its restart cannot run: leave it stopped
+        if (app.restartedAt !== undefined && now() - app.restartedAt < APP_RESTART_MS) {
+          deps.log?.(
+            `Not restarting ${seatId}'s ${app.repo.id} app panes: an app stopped again right after a restart. Start them from the app page once it can run.`,
+          );
+          await stop(seatId);
           continue;
+        }
+        // a dead pane's id may now name another pane (a terminal command's): close only the live ones
+        app.apps = app.apps.filter((_, index) => alive[index]);
         deps.log?.(`Restarting ${seatId}'s ${app.repo.id} app panes because an app stopped.`);
         // saved with the new panes, so a hub restart inside the window keeps the throttle
         await tryStart(seatId, now());
