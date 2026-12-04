@@ -2752,7 +2752,10 @@ describe("with no cmux record of the session", () => {
     const stubborn = sleeper();
     const realKill = process.kill.bind(process);
     // the target survives every signal the stop sends (signal 0 still tells it is alive)
-    const spy = vi.spyOn(process, "kill").mockImplementation(((pid: number, signal?: string | number) => {
+    const spy = vi.spyOn(process, "kill").mockImplementation(((
+      pid: number,
+      signal?: string | number,
+    ) => {
       if (pid === stubborn.pid && signal !== 0 && signal !== undefined) return true;
       return realKill(pid, signal as never);
     }) as typeof process.kill);
@@ -2803,7 +2806,10 @@ describe("with no cmux record of the session", () => {
     const { h, c, seat } = await seatRun({ dropHubStop: (s) => dropped.push(s) });
     const stubborn = sleeper();
     const realKill = process.kill.bind(process);
-    const spy = vi.spyOn(process, "kill").mockImplementation(((pid: number, signal?: string | number) => {
+    const spy = vi.spyOn(process, "kill").mockImplementation(((
+      pid: number,
+      signal?: string | number,
+    ) => {
       if (pid === stubborn.pid && signal !== 0 && signal !== undefined) return true;
       return realKill(pid, signal as never);
     }) as typeof process.kill);
