@@ -3945,6 +3945,17 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       .some((pr) => pr.branch === run.branch && pr.state === "merged");
   };
 
+  /** The run's branch when its PR merged, or closed on a closed ticket: it goes with the worktree. */
+  const branchToDrop = (run: Run): { deleteBranch: string } | Record<string, never> => {
+    if (run.reviewId != null || !run.ticket || !run.branch) return {};
+    const pr = store.pullRequestOfBranch(run.repoId, run.branch);
+    if (pr?.state === "merged") return { deleteBranch: run.branch };
+    const card = store.boardCardOf(run.ticket);
+    return pr?.state === "closed" && card?.repoId === run.repoId && card.closed
+      ? { deleteBranch: run.branch }
+      : {};
+  };
+
   /**
    * Removes a review run's scratch worktree once the run is over. Never throws: a failure is
    * logged and raised as the same blocked note the engine's end raises.
@@ -3962,7 +3973,10 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     const seatId = info.seat.id;
     try {
       await inClone(info.session.checkout, () =>
-        removeCheckout(info.session.checkout, worktree, { force: true }),
+        removeCheckout(info.session.checkout, worktree, {
+          force: true,
+          ...(ended ? branchToDrop(ended) : {}),
+        }),
       );
     } catch (e) {
       log(`${seatId}: could not remove ${worktree}: ${errText(e)}`);
@@ -6559,7 +6573,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     if (keepsWorktree(run)) return;
     try {
       await inClone(info.session.checkout, () =>
-        removeCheckout(info.session.checkout, worktree, { force: true }),
+        removeCheckout(info.session.checkout, worktree, { force: true, ...branchToDrop(run) }),
       );
     } catch (e) {
       log(`${seatId}: could not remove ${worktree}: ${errText(e)}`);

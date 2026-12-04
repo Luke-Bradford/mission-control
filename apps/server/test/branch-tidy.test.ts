@@ -8,6 +8,7 @@ import type { CcConfig } from "../src/config.ts";
 import type { GhRunner } from "../src/mcp/gh.ts";
 import { createBranchTidy, isKept, SWEEP_MIN_AGE_MS } from "../src/repo/branch-tidy.ts";
 import { Store } from "../src/store.ts";
+import { boardItem } from "../../web/test/fixtures.ts";
 
 let dir: string;
 let store: Store;
@@ -435,6 +436,65 @@ it("drops a seat clone's branch of a closed crew PR once origin's copy is gone, 
   expect(
     sh(clone, "for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n").sort(),
   ).toEqual(["feature/2-on-origin", "feature/3-moved", "feature/4-kept", "feature/5-fork", "main"]);
+});
+
+it("drops finished local branches (merged PR, closed ticket's backup) and keeps open work", async () => {
+  const sh = (cwd: string, ...a: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...a], {
+      cwd,
+      encoding: "utf8",
+    }).trim();
+  const origin = join(dir, "origin.git");
+  const clone = join(dir, "clone");
+  sh(dir, "init", "-q", "--bare", "-b", "main", origin);
+  sh(dir, "clone", "-q", origin, clone);
+  sh(clone, "checkout", "-q", "-b", "main");
+  sh(clone, "commit", "-q", "--allow-empty", "-m", "init");
+  sh(clone, "push", "-q", "origin", "main");
+  sh(origin, "symbolic-ref", "HEAD", "refs/heads/main");
+  sh(clone, "remote", "set-head", "origin", "main");
+  const tips: Record<string, string> = {};
+  for (const b of [
+    "feature/1-squashed",
+    "feature/2-open-work",
+    "backup/feature/3-pre-reset-1",
+    "backup/feature/4-pre-reset-1",
+  ]) {
+    sh(clone, "checkout", "-q", "-b", b, "main");
+    sh(clone, "commit", "-q", "--allow-empty", "-m", b);
+    tips[b] = sh(clone, "rev-parse", "HEAD");
+  }
+  sh(clone, "checkout", "-q", "main");
+  store.upsertPullRequests(
+    "mc",
+    [{ ...pr(1, "feature/1-squashed", "merged"), headSha: tips["feature/1-squashed"] ?? "" }].map(
+      (p) => ({ isCrossRepository: false, ...p }),
+    ),
+    NOW,
+  );
+  store.replaceBoard("mc", [
+    boardItem({ repoId: "mc", issueNumber: 2, state: "in progress" }),
+    boardItem({ repoId: "mc", issueNumber: 3, state: "done", closed: true }),
+    boardItem({ repoId: "mc", issueNumber: 4, state: "in progress" }),
+  ]);
+  const tidy = createBranchTidy({
+    config: {
+      repos: [{ id: "mc", github: "o/mc" }],
+      crew: { sessions: [{ repoId: "mc", checkout: clone }] },
+    } as unknown as CcConfig,
+    store,
+    gh: async () => ({ code: 1, stdout: "", stderr: "" }),
+    dbPath: join(dir, "db.sqlite"),
+    inClone: (_c, fn) => fn(),
+    now: () => NOW,
+  });
+  expect((await tidy.pruneLocal()).sort()).toEqual([
+    "mc:backup/feature/3-pre-reset-1",
+    "mc:feature/1-squashed",
+  ]);
+  expect(
+    sh(clone, "for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n").sort(),
+  ).toEqual(["backup/feature/4-pre-reset-1", "feature/2-open-work", "main"]);
 });
 
 it("tidies nothing in a repo with an observed loop or no crew session", async () => {

@@ -2351,6 +2351,20 @@ describe("removeCheckout", () => {
     expect(hasBranch(BRANCH)).toBe(true);
   });
 
+  it("deletes the branch too when the caller says its PR is finished", async () => {
+    await prepareCheckout(input());
+    await removeCheckout(clone, wtPath(), { force: true, deleteBranch: BRANCH });
+    expect(existsSync(wtPath())).toBe(false);
+    expect(hasBranch(BRANCH)).toBe(false);
+  });
+
+  it("keeps the branch when the worktree is refused as dirty, even if told to delete it", async () => {
+    await prepareCheckout(input());
+    writeFileSync(join(wtPath(), "wip.txt"), "wip\n");
+    await fail(removeCheckout(clone, wtPath(), { deleteBranch: BRANCH }));
+    expect(hasBranch(BRANCH)).toBe(true);
+  });
+
   it("refuses a worktree with uncommitted changes", async () => {
     await prepareCheckout(input());
     writeFileSync(join(wtPath(), "wip.txt"), "wip\n");

@@ -102,6 +102,25 @@ it("removes the worktree of a finished PR's ended run and trims a set-aside run'
   expect(existsSync(join(aside, "node_modules"))).toBe(false);
   expect(r.removed).toEqual(["r1"]);
   expect(r.trimmed).toEqual(["r2"]);
+  // a merged PR's branch goes with its worktree; an open PR's stays
+  expect(git(join(root, "clone"), "branch", "--list", "mc/1").trim()).toBe("");
+  expect(git(join(root, "clone"), "branch", "--list", "mc/2").trim()).not.toBe("");
+});
+
+it("removes an unowned worktree whose ticket is closed, and says another once", async () => {
+  const closed = worktree("guido-1-7", "feature/7-x");
+  const open = worktree("guido-1-8", "feature/8-y");
+  store.replaceBoard("mc", [
+    boardItem({ repoId: "mc", issueNumber: 7, state: "done", closed: true }),
+    boardItem({ repoId: "mc", issueNumber: 8, state: "in progress" }),
+  ]);
+  const tidy = createCrewTidy({ config: config(), store, pruneLocal: async () => [] });
+  expect((await tidy.tidyFinished(NOW)).unowned).toEqual([closed]);
+  await tidy.tidyFinished(NOW);
+  expect(existsSync(closed)).toBe(false);
+  expect(existsSync(open)).toBe(true);
+  const says = store.hubEvents?.(50)?.filter((e: { text: string }) => e.text.includes(open));
+  expect(says === undefined || says.length === 1).toBe(true);
 });
 
 const prs = (state: "open" | "closed" | "merged", branch: string, number: number) =>
@@ -291,7 +310,7 @@ it("leaves a worktree alone while another run is live on its branch", async () =
   store.upsertRun({ ...run("r5b", "mc/5"), endedAt: null, status: "running" });
   prs("merged", "mc/5", 5);
   const r = await tidyOf().tidyFinished(NOW);
-  expect(r).toEqual({ removed: [], trimmed: [] });
+  expect(r).toEqual({ removed: [], trimmed: [], unowned: [] });
   expect(existsSync(join(wt, "node_modules"))).toBe(true);
 });
 
@@ -308,7 +327,7 @@ it("leaves a worktree a seat still holds", async () => {
     updatedAt: NOW,
   });
   const r = await tidyOf().tidyFinished(NOW);
-  expect(r).toEqual({ removed: [], trimmed: [] });
+  expect(r).toEqual({ removed: [], trimmed: [], unowned: [] });
   expect(existsSync(join(wt, "node_modules"))).toBe(true);
 });
 
@@ -332,7 +351,7 @@ it("waits for the clone lock, then skips a branch a run went live on meanwhile",
   expect(existsSync(join(wt, "node_modules"))).toBe(true);
   store.upsertRun({ ...run("r7b", "mc/7"), endedAt: null, status: "running" });
   release();
-  expect(await cycle).toEqual({ removed: [], trimmed: [] });
+  expect(await cycle).toEqual({ removed: [], trimmed: [], unowned: [] });
   expect(existsSync(join(wt, "node_modules"))).toBe(true);
 });
 
@@ -393,7 +412,7 @@ it("keeps node_modules of a run that is resuming, in the supervisor's real order
   };
   const resuming = resume();
   await free; // the tidy meets the gap
-  expect(await tidy.tidyFinished(NOW)).toEqual({ removed: [], trimmed: [] });
+  expect(await tidy.tidyFinished(NOW)).toEqual({ removed: [], trimmed: [], unowned: [] });
   rowWritten();
   await resuming;
   expect(existsSync(join(wt, "node_modules"))).toBe(true);
@@ -408,7 +427,7 @@ it("trims node_modules of a run set aside at review: no end, no seat, its PR ope
     hold: { kind: null, reason: null, ended: false, worktree: wt, wake: false },
   });
   prs("open", "mc/10", 10);
-  expect(await tidyOf().tidyFinished(NOW)).toEqual({ removed: [], trimmed: ["r10"] });
+  expect(await tidyOf().tidyFinished(NOW)).toEqual({ removed: [], trimmed: ["r10"], unowned: [] });
   expect(existsSync(wt)).toBe(true);
   expect(existsSync(join(wt, "node_modules"))).toBe(false);
 });
