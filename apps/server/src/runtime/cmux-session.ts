@@ -181,6 +181,9 @@ export function onHubStop(fn: (stop: HubStop, phase: HubStopPhase) => void): () 
 
 function tellHubStop(stop: HubStop, phase: HubStopPhase): void {
   if (phase === "stopping") lastRunStop.set(stop.runId, stop);
+  // a stop that outlived every signal stopped nothing: a later exit of the run is not its doing
+  else if (phase === "failed" && lastRunStop.get(stop.runId) === stop)
+    lastRunStop.delete(stop.runId);
   for (const fn of [...hubStopListeners]) {
     try {
       fn(stop, phase);
@@ -779,6 +782,8 @@ export interface CmuxSessionInput {
   save?: (state: CmuxSaved | null) => void;
   /** Keeps a stop the hub is making of the run's Claude outside this session (null: it failed), for a restarted hub. */
   keepHubStop?: (stop: HubStop | null) => void;
+  /** Forgets a kept stop that failed, only if it is still the one kept (a newer stop stays). */
+  dropHubStop?: (stop: HubStop) => void;
   log?: (m: string) => void;
   /** A resume: how far Claude's transcript (the same file, `--resume`) was read, so it is not copied again. */
   source?: { path: string; lines: number } | null;
@@ -954,6 +959,7 @@ function createCmuxDriver(
       // the run's other Claude (one cmux does not list): kept for a restarted hub, whose session
       // for this run's Claude ends the run as this stop
       if (phase === "stopping") i.keepHubStop?.(stop);
+      else if (phase === "failed") i.dropHubStop?.(stop);
       return;
     }
     // a close under way keeps its normal exit; another caller's stop is still kept for a restart

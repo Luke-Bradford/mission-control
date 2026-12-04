@@ -1322,6 +1322,11 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     else if (store.run(runId)?.endedAt === null)
       store.setSetting(cmuxHubStopKey(runId), JSON.stringify(stop));
   }
+  /** Forgets a kept stop that failed, unless a newer one has replaced it. */
+  function dropHubStop(runId: string, stop: HubStop): void {
+    const kept = savedHubStop(runId);
+    if (kept?.pid === stop.pid && kept.at === stop.at) store.deleteSetting(cmuxHubStopKey(runId));
+  }
   /** A stop the hub made of an open run's Claude, kept until the run ends (#2441). */
   const savedHubStop = (runId: string): HubStop | null => {
     const v = parseJson<unknown>(store.getSetting(cmuxHubStopKey(runId)), null) as {
@@ -3358,6 +3363,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
               : { seatWorkspace: store.getSetting(cmuxSeatWorkspaceKey(info.seat.id)) as string }),
             save: (saved) => keepWorkspace(run.id, saved),
             keepHubStop: (stop) => keepHubStop(run.id, stop),
+            dropHubStop: (stop) => dropHubStop(run.id, stop),
             log,
             unsent: unsentToFlight(info.seat.id, run.id, run.ticket),
             ...(deps.cmuxSubmitCheckMs === undefined
@@ -4550,6 +4556,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       claudeConfigDir: claudeConfigDir(process.env),
       save: (state) => keepWorkspace(runId, state),
       keepHubStop: (stop) => keepHubStop(runId, stop),
+      dropHubStop: (stop) => dropHubStop(runId, stop),
       log,
       unsent: unsentToFlight(row.seatId, runId, run.ticket),
       ...(deps.cmuxSubmitCheckMs === undefined ? {} : { submitCheckMs: deps.cmuxSubmitCheckMs }),

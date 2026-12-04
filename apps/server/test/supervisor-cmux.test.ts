@@ -1171,6 +1171,41 @@ describe("a Claude run in cmux", () => {
     );
   });
 
+  it("a hub's stop of a second Claude of the run, then a restart and the run's own Claude gone, ends the run as that stop (#2441)", async () => {
+    const tracked = spawn("sleep", ["60"], { stdio: "ignore" });
+    const second = spawn("sleep", ["60"], { stdio: "ignore" });
+    try {
+      fakeCmux({ claudePid: tracked.pid });
+      const first = make({ cmuxState: stateFile() });
+      first.sup.start();
+      const { runId } = await first.sup.startRun("guido-1", 42);
+      await untilStarted(() => expect(briefs()).toHaveLength(1));
+      lifecycle("running");
+      await until(() => expect(seatState("guido-1")).toBe("running"));
+      // the stop of a Claude cmux does not list, whose pid is not the one the run's session tracks
+      await until(() => expect(processInfo(second.pid as number)?.startedAt).toBeDefined());
+      expect(await stopFromOutside(runId, second.pid as number)).toBe(true);
+      const kept = JSON.parse(store.getSetting(cmuxHubStopKey(runId)) as string);
+      expect(kept.pid).toBe(second.pid);
+      await first.sup.stopAll();
+      reopenStore();
+
+      const again = make({ cmuxState: stateFile() });
+      again.sup.start();
+      await until(() => expect(again.sup.sessionAlive?.("guido-1")).toBe(true));
+      expect(store.run(runId)?.endedAt).toBeNull();
+      tracked.kill("SIGKILL");
+      await until(() => expect(store.run(runId)?.endedAt).not.toBeNull());
+      expect(store.run(runId)?.endedAt).toBe(kept.at);
+      expect(again.log).not.toHaveBeenCalledWith(
+        expect.stringContaining("the Claude process in cmux ended"),
+      );
+    } finally {
+      tracked.kill("SIGKILL");
+      second.kill("SIGKILL");
+    }
+  });
+
   // #2449: the Claude was still running when the restarted hub attached, and went later
   it("a hub restarted while the Claude it was stopping still runs ends the run as that stop when it goes", async () => {
     const claude = stubbornClaude();

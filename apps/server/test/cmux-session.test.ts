@@ -2742,6 +2742,29 @@ describe("with no cmux record of the session", () => {
     }
   });
 
+  it("a failed stop of another Claude of this run is forgotten: the run's own exit later is still a crash (#2441)", async () => {
+    // init is not ours to signal, so the stop outlives every signal and fails (never run as root)
+    if (process.getuid?.() === 0) return;
+    const kept: (HubStop | null)[] = [];
+    const dropped: HubStop[] = [];
+    const { h, c, seat } = await seatRun({
+      keepHubStop: (s) => kept.push(s),
+      dropHubStop: (s) => dropped.push(s),
+    });
+    expect(
+      await stopSeatClaude(fake(), seat, 1, {
+        graceMs: 50,
+        runId: "run-a",
+        pidStart: processInfo(1)?.startedAt,
+        reason: "its session closed",
+      }),
+    ).toBe(false);
+    expect(dropped).toEqual([kept[0]]);
+    c.kill("SIGKILL");
+    await wait(() => h.events.some((e) => e.kind === "exit"));
+    expect(h.events.find((e) => e.kind === "exit")).toMatchObject({ reason: CMUX_ENDED });
+  }, 30_000);
+
   it("a Claude another run's stop named is still a crash for this run (#2441)", async () => {
     const { h, c, seat } = await seatRun();
     // the hub stopped this pid for another run: its session did not match, so nothing was stopped
