@@ -764,16 +764,19 @@ export function uvLockProblems(
   const was = packagesOfLock(b);
   const now = packagesOfLock(a);
   const nowNames = new Set(now.map((p) => pyName(String(p.name))));
-  const wasNames = new Set(was.map((p) => pyName(String(p.name))));
   const nowByKey = new Map(now.map((p) => [lockKey(p), p]));
   const wasKeys = new Set(was.map(lockKey));
+  /** The project's own records that moved: a new local record is allowed only as one of these. */
+  const handled = new Set<string>();
   for (const old of was) {
     const key = lockKey(old);
     const fresh = nowByKey.get(key);
     if (fresh === undefined) {
       const root = isLocalPackage(old) ? now.find((p) => p.name === old.name) : undefined;
-      if (root !== undefined && isLocalPackage(root)) rootProblems(old, root, allowed, problems);
-      else if (
+      if (root !== undefined && isLocalPackage(root)) {
+        handled.add(lockKey(root));
+        rootProblems(old, root, allowed, problems);
+      } else if (
         findAllowed(String(old.name), allowed) === undefined &&
         nowNames.has(pyName(String(old.name)))
       ) {
@@ -785,18 +788,60 @@ export function uvLockProblems(
     }
   }
   for (const p of now) {
-    if (wasKeys.has(lockKey(p)) || (isLocalPackage(p) && wasNames.has(pyName(String(p.name)))))
-      continue;
+    if (wasKeys.has(lockKey(p)) || handled.has(lockKey(p))) continue;
     const pkg = findAllowed(String(p.name), allowed);
     if (pkg !== undefined && p.version !== pkg.version) {
       problems.push(`adds ${lockLabel(p)}, but FLIGHT allowed ${pkg.version}`);
     }
-    const source = p.source;
-    const indexOnly =
-      isObject(source) && Object.keys(source).length === 1 && typeof source.registry === "string";
-    if (!indexOnly) problems.push(`adds ${lockLabel(p)} with an unsafe source`);
+    if (!safeRecord(p, was)) problems.push(`adds ${lockLabel(p)} with an unsafe source`);
   }
   return problems;
+}
+
+const PYPI_INDEX = "https://pypi.org/simple";
+const PYPI_FILES = "https://files.pythonhosted.org";
+
+const registryOf = (p: Record<string, unknown>): string | null =>
+  isObject(p.source) && typeof p.source.registry === "string" ? p.source.registry : null;
+
+/** The files a lock record downloads: its sdist and wheels, as `{ url, hash }` objects. */
+const downloadsOf = (p: Record<string, unknown>): unknown[] => [
+  ...(isObject(p.sdist) ? [p.sdist] : []),
+  ...(Array.isArray(p.wheels) ? p.wheels : []),
+];
+
+const originOf = (url: string): string | null => {
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" ? u.origin : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Whether a new record comes from an index and downloads from hosts the lock already trusts: its
+ * registry is one an old record uses (or PyPI), and each sdist and wheel is an https URL with a
+ * hash, on an origin an old record of that registry downloads from (or PyPI's file host).
+ */
+function safeRecord(p: Record<string, unknown>, was: readonly Record<string, unknown>[]): boolean {
+  const source = p.source;
+  const registry = registryOf(p);
+  if (!isObject(source) || Object.keys(source).length !== 1 || registry === null) return false;
+  const sameIndex = was.filter((o) => registryOf(o) === registry);
+  if (sameIndex.length === 0 && registry !== PYPI_INDEX) return false;
+  const origins = new Set<string>(registry === PYPI_INDEX ? [PYPI_FILES] : []);
+  for (const o of sameIndex) {
+    for (const d of downloadsOf(o)) {
+      const origin = isObject(d) && typeof d.url === "string" ? originOf(d.url) : null;
+      if (origin !== null) origins.add(origin);
+    }
+  }
+  return downloadsOf(p).every((d) => {
+    if (!isObject(d) || typeof d.url !== "string" || typeof d.hash !== "string") return false;
+    const origin = originOf(d.url);
+    return origin !== null && origins.has(origin);
+  });
 }
 
 export const ADDED_DEPENDENCIES_HEADING = "## Added dependencies";

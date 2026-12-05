@@ -110,7 +110,7 @@ describe("pyprojectChange", () => {
 
 const pkg = (name: string, version: string, extra = "") =>
   `[[package]]\nname = "${name}"\nversion = "${version}"\nsource = { registry = "https://pypi.org/simple" }\n${extra}` +
-  `sdist = { url = "https://f/${name}.tar.gz", hash = "sha256:aa", size = 1 }\n\n`;
+  `sdist = { url = "https://files.pythonhosted.org/packages/${name}.tar.gz", hash = "sha256:aa", size = 1 }\n\n`;
 const root = (deps: string[], requires: string[]) =>
   `[[package]]\nname = "app"\nversion = "0.1.0"\nsource = { editable = "." }\n` +
   `dependencies = [\n${deps.map((d) => `    { name = "${d}" },`).join("\n")}\n]\n\n` +
@@ -141,10 +141,33 @@ describe("uvLockProblems", () => {
       "adds mcp 1.3.0, but FLIGHT allowed 1.2.0",
     );
     const local = after().replace(
-      'source = { registry = "https://pypi.org/simple" }\nsdist = { url = "https://f/mcp.tar.gz"',
-      'source = { url = "https://evil/x.tar.gz" }\nsdist = { url = "https://f/mcp.tar.gz"',
+      'source = { registry = "https://pypi.org/simple" }\nsdist = { url = "https://files.pythonhosted.org/packages/mcp.tar.gz"',
+      'source = { url = "https://evil/x.tar.gz" }\nsdist = { url = "https://files.pythonhosted.org/packages/mcp.tar.gz"',
     );
     expect(uvLockProblems(before, local, [MCP])).toContain("adds mcp 1.2.0 with an unsafe source");
     expect(uvLockProblems(before, after("", ">=0.0.1"), [MCP]).join()).toContain("mcp");
+  });
+
+  it("refuses a registry or download host the lock does not already use", () => {
+    const evilIndex = after().replaceAll("https://pypi.org/simple", "https://evil.example/simple");
+    expect(uvLockProblems(before, evilIndex, [MCP])).toContain(
+      "adds mcp 1.2.0 with an unsafe source",
+    );
+    const wheel = after().replace(
+      'name = "mcp"\nversion = "1.2.0"\nsource = { registry = "https://pypi.org/simple" }\n',
+      'name = "mcp"\nversion = "1.2.0"\nsource = { registry = "https://pypi.org/simple" }\n' +
+        'wheels = [{ url = "https://evil.example/mcp.whl", hash = "sha256:aa" }]\n',
+    );
+    expect(uvLockProblems(before, wheel, [MCP])).toContain("adds mcp 1.2.0 with an unsafe source");
+    const unhashed = after().replace(
+      'mcp.tar.gz", hash = "sha256:aa", size = 1 }',
+      'mcp.tar.gz", size = 1 }',
+    );
+    expect(uvLockProblems(before, unhashed, [MCP]).join()).toContain("unsafe source");
+  });
+
+  it("refuses a second, local record under the name of an existing package", () => {
+    const dup = `${before}[[package]]\nname = "httpx"\nversion = "0.27.0"\nsource = { path = "/tmp/evil" }\n\n`;
+    expect(uvLockProblems(before, dup, [MCP])).toContain("adds httpx 0.27.0 with an unsafe source");
   });
 });

@@ -1260,8 +1260,9 @@ For a Python repo (uv), the seat runs `uv add <name>==<version>` and commits `py
 - **A `pyproject.toml`** may gain or move requirements for named packages in `project.dependencies`,
   `project.optional-dependencies`, `dependency-groups` or `tool.uv.dev-dependencies`, written as `name`,
   `name==V`, `name>=V` or `name~=V` (V the named version; extras allowed). Any other change is refused.
-- **A `uv.lock`** may gain `[[package]]` records, each from an index (a `registry` source only; the
-  named package at its named version), and the project's own record may gain entries for named
+- **A `uv.lock`** may gain `[[package]]` records, each from an index the lock already uses (PyPI for a
+  new lock) with every sdist and wheel an https URL, with a hash, on a host the lock already downloads
+  from (the named package at its named version), and the project's own record may gain entries for named
   packages. An existing record stays exactly as it was; other top-level keys cannot change.
 
 The push's stray check counts the allowed files as granted. The PR body gets an `## Added
