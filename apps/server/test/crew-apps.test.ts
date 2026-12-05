@@ -1,5 +1,5 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -86,6 +86,114 @@ describe("crew apps", () => {
     }
   });
 
+  it("points an app command at the crew's shared pnpm store", () => {
+    const output = appCommand(
+      "ebull",
+      'printf "%s" "$pnpm_config_store_dir"',
+      5174,
+      5173,
+      "/crew/.stores/shared",
+    );
+    expect(output).toContain("pnpm_config_store_dir=/crew/.stores/shared");
+    expect(execFileSync("sh", ["-lc", output], { encoding: "utf8" })).toBe("/crew/.stores/shared");
+    expect(appCommand("ebull", "true", 5174, 5173)).not.toContain("pnpm_config_store_dir");
+  });
+  it("starts the shared store and a single install across autonomy-engine's two panes", async () => {
+    const ae = {
+      id: "guido-ae",
+      runId: "run-ae",
+      repoId: "autonomy-engine",
+      worktree: "/crew/ae",
+      workspace: "ae",
+    };
+    const pane = cmux();
+    pane.workspaces.mockResolvedValue([{ id: "ae", name: "guido-ae · #2", cwd: ae.worktree }]);
+    const apps = createCrewApps({
+      cmux: pane,
+      repos: () => [
+        { id: "autonomy-engine", commands: CREW_APP_DEFAULTS["autonomy-engine"] ?? [] },
+      ],
+      seats: () => [ae],
+      pnpmStoreDir: "/crew/.stores/shared",
+    });
+    await apps.start(ae.id);
+    const [web, server] = pane.newPane.mock.calls.map((call) => call[2] as string);
+    for (const command of [web, server])
+      expect(command).toContain("pnpm_config_store_dir=/crew/.stores/shared");
+    // the web pane never installs: it waits for the server pane's install, then skips pnpm's own check
+    expect(web).toContain("pnpm_config_verify_deps_before_run=false");
+    expect(web).toContain("until ");
+    expect(web).not.toContain("pnpm install");
+  });
+  it("keeps the web pane waiting on a restart until that restart's install finishes", async () => {
+    const ae = {
+      id: "guido-ae",
+      runId: "run-ae",
+      repoId: "autonomy-engine",
+      worktree: "/crew/ae",
+      workspace: "ae",
+    };
+    const pane = cmux();
+    pane.workspaces.mockResolvedValue([{ id: "ae", name: "guido-ae · #2", cwd: ae.worktree }]);
+    const apps = createCrewApps({
+      cmux: pane,
+      repos: () => [
+        { id: "autonomy-engine", commands: CREW_APP_DEFAULTS["autonomy-engine"] ?? [] },
+      ],
+      seats: () => [ae],
+    });
+    await apps.start(ae.id);
+    await apps.restart(ae.id);
+    const [first, second] = [pane.newPane.mock.calls[0], pane.newPane.mock.calls[2]].map(
+      (call) => call?.[2] as string,
+    );
+    const idOf = (command: string) => /MC_APP_START=(\S+)/.exec(command)?.[1] ?? "";
+    expect(idOf(first ?? "")).not.toBe("");
+    expect(idOf(second ?? "")).not.toBe(idOf(first ?? ""));
+    // the first start's install finished long ago: its marker is still on disk
+    const cwd = mkdtempSync(join(tmpdir(), "mc-crew-app-wait-"));
+    mkdirSync(join(cwd, "studio/node_modules"), { recursive: true });
+    mkdirSync(join(cwd, "bin"));
+    writeFileSync(join(cwd, "bin/pnpm"), "#!/bin/sh\necho vite-started\n", { mode: 0o755 });
+    writeFileSync(join(cwd, "studio/node_modules", `.mc-installed-${idOf(first ?? "")}`), "");
+    const run = () =>
+      // not a login shell: it would reset PATH and bypass the pnpm stub
+      execFileSync("sh", ["-c", (second ?? "").replace(" sh -lc ", " sh -c ")], {
+        cwd,
+        encoding: "utf8",
+        timeout: 1500,
+        env: { ...process.env, PATH: `${join(cwd, "bin")}:${process.env.PATH}` },
+      });
+    try {
+      expect(run).toThrow();
+      writeFileSync(join(cwd, "studio/node_modules", `.mc-installed-${idOf(second ?? "")}`), "");
+      expect(run()).toContain("vite-started");
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+  it("runs one install when the same seat is started twice at once", async () => {
+    const ae = {
+      id: "guido-ae",
+      runId: "run-ae",
+      repoId: "autonomy-engine",
+      worktree: "/crew/ae",
+      workspace: "ae",
+    };
+    const pane = cmux();
+    pane.workspaces.mockResolvedValue([{ id: "ae", name: "guido-ae · #2", cwd: ae.worktree }]);
+    const apps = createCrewApps({
+      cmux: pane,
+      repos: () => [
+        { id: "autonomy-engine", commands: CREW_APP_DEFAULTS["autonomy-engine"] ?? [] },
+      ],
+      seats: () => [ae],
+    });
+    await Promise.all([apps.start(ae.id), apps.start(ae.id)]);
+    const commands = pane.newPane.mock.calls.map((call) => call[2] as string);
+    expect(commands).toHaveLength(2);
+    expect(commands.filter((command) => command.includes("pnpm install"))).toHaveLength(1);
+  });
   it("adds eBull panes to its seat workspace on distinct ports without jobs", async () => {
     const pane = cmux();
     const apps = createCrewApps({
