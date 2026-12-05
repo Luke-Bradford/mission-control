@@ -1,5 +1,5 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -124,6 +124,60 @@ describe("crew apps", () => {
     expect(web).toContain("pnpm_config_verify_deps_before_run=false");
     expect(web).toContain("until ");
     expect(web).not.toContain("pnpm install");
+  });
+  it("keeps the web pane waiting on a restart until that restart's install finishes", async () => {
+    const ae = {
+      id: "guido-ae",
+      runId: "run-ae",
+      repoId: "autonomy-engine",
+      worktree: "/crew/ae",
+      workspace: "ae",
+    };
+    const pane = cmux();
+    pane.workspaces.mockResolvedValue([{ id: "ae", name: "guido-ae · #2", cwd: ae.worktree }]);
+    const apps = createCrewApps({
+      cmux: pane,
+      repos: () => [
+        { id: "autonomy-engine", commands: CREW_APP_DEFAULTS["autonomy-engine"] ?? [] },
+      ],
+      seats: () => [ae],
+    });
+    await apps.start(ae.id);
+    await apps.restart(ae.id);
+    const [first, second] = [pane.newPane.mock.calls[0], pane.newPane.mock.calls[2]].map(
+      (call) => call?.[2] as string,
+    );
+    const idOf = (command: string) => /MC_APP_START=(\S+)/.exec(command)?.[1] ?? "";
+    expect(idOf(first ?? "")).not.toBe("");
+    expect(idOf(second ?? "")).not.toBe(idOf(first ?? ""));
+    // the first start's install finished long ago: its marker is still on disk
+    const cwd = mkdtempSync(join(tmpdir(), "mc-crew-app-wait-"));
+    mkdirSync(join(cwd, "studio/node_modules"), { recursive: true });
+    mkdirSync(join(cwd, "bin"));
+    writeFileSync(join(cwd, "bin/pnpm"), "#!/bin/sh\necho vite-started\n", { mode: 0o755 });
+    writeFileSync(join(cwd, "studio/node_modules", `.mc-installed-${idOf(first ?? "")}`), "");
+    const run = () =>
+      execFileSync("sh", ["-c", second ?? ""], {
+        cwd,
+        encoding: "utf8",
+        timeout: 1500,
+        env: { ...process.env, PATH: `${join(cwd, "bin")}:${process.env.PATH}` },
+      });
+    try {
+      expect(run).toThrow();
+      writeFileSync(join(cwd, "studio/node_modules", `.mc-installed-${idOf(second ?? "")}`), "");
+      // a login shell may put the real pnpm ahead of the stub: either way the wait has ended and pnpm ran
+      const ran = (() => {
+        try {
+          return run();
+        } catch (error) {
+          return String((error as { stderr?: unknown }).stderr);
+        }
+      })();
+      expect(ran).toMatch(/vite-started|No projects found/);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
   it("adds eBull panes to its seat workspace on distinct ports without jobs", async () => {
     const pane = cmux();

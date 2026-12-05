@@ -24,13 +24,13 @@ export const CREW_APP_DEFAULTS: Readonly<Record<string, readonly CrewAppCommand[
       // The server pane owns the one install: this pane waits for it, and pnpm's own pre-run
       // dependency check is off so it never starts a second install
       command:
-        "cd studio && until [ -e node_modules/.mc-installed ]; do sleep 2; done && pnpm_config_verify_deps_before_run=false SERVER_PORT=$BACKEND_PORT pnpm --filter @autonomy-studio/web exec vite --host 127.0.0.1 --port $PORT --strictPort",
+        "cd studio && until [ -e node_modules/.mc-installed-$MC_APP_START ]; do sleep 2; done && pnpm_config_verify_deps_before_run=false SERVER_PORT=$BACKEND_PORT pnpm --filter @autonomy-studio/web exec vite --host 127.0.0.1 --port $PORT --strictPort",
       url: "http://127.0.0.1:$PORT",
     },
     {
       // the server needs shared built first, as studio's own dev script does
       command:
-        "cd studio && rm -f node_modules/.mc-installed && pnpm install --frozen-lockfile && touch node_modules/.mc-installed && pnpm --filter @autonomy-studio/shared build && PORT=$BACKEND_PORT pnpm --filter @autonomy-studio/server dev",
+        "cd studio && rm -f node_modules/.mc-installed-* && pnpm install --frozen-lockfile && touch node_modules/.mc-installed-$MC_APP_START && pnpm --filter @autonomy-studio/shared build && PORT=$BACKEND_PORT pnpm --filter @autonomy-studio/server dev",
       url: "http://127.0.0.1:$BACKEND_PORT/health",
     },
   ],
@@ -138,6 +138,7 @@ export function appCommand(
   port: number,
   backendPort: number,
   pnpmStoreDir?: string,
+  startId?: string,
 ) {
   const rendered = renderAppPorts(command, port, backendPort);
   const proxy =
@@ -149,7 +150,7 @@ export function appCommand(
     pnpmStoreDir === undefined
       ? ""
       : ` ${PNPM_STORE_ENV}=${SHELL_SAFE.test(pnpmStoreDir) ? pnpmStoreDir : quote(pnpmStoreDir)}`;
-  return `exec env PORT=${port} BACKEND_PORT=${backendPort}${store}${proxy} sh -lc ${quote(rendered)}`;
+  return `exec env PORT=${port} BACKEND_PORT=${backendPort}${store}${proxy}${startId === undefined ? "" : ` MC_APP_START=${startId}`} sh -lc ${quote(rendered)}`;
 }
 export function createCrewApps(deps: CrewAppsDeps): CrewApps {
   const now = deps.now ?? Date.now;
@@ -177,6 +178,7 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
       apps: { pane: string; url: string; answers: boolean | null }[];
     }
   >();
+  let startCount = 0;
   const repoOf = (id: string) => deps.repos().find((repo) => repo.id === id);
   const seatOf = (id: string) => deps.seats().find((seat) => seat.id === id);
   const reservedPorts = new Map<string, number>();
@@ -335,6 +337,8 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
     if (running.has(seatId)) await close(seatId);
     const startPort = portStart(seat.id);
     const backendPort = startPort + BACKEND_OFFSET;
+    // names this start's install marker: a marker an earlier start left never lets a pane run early
+    const startId = `${now().toString(36)}-${(startCount++).toString(36)}`;
     const apps: { pane: string; url: string; answers: boolean | null }[] = [];
     starting.set(seatId, { runId: seat.runId, workspace, worktree: seat.worktree, apps });
     // panes and both statuses are one start: any failure undoes all of it
@@ -344,7 +348,7 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
         const pane = await deps.cmux.newPane(
           workspace,
           seat.worktree,
-          appCommand(repo.id, entry.command, port, backendPort, deps.pnpmStoreDir),
+          appCommand(repo.id, entry.command, port, backendPort, deps.pnpmStoreDir, startId),
         );
         apps.push({ pane, url: renderAppPorts(entry.url, port, backendPort), answers: null });
       }
