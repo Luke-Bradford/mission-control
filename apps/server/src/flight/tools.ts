@@ -3229,7 +3229,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
    */
   async function adoptOutsideHead(
     run: Run,
-    a: z.output<typeof PrBasisArgs>,
+    a: z.output<typeof MergePrArgs>,
     repo: CcConfig["repos"][number],
     ctx: McToolContext,
   ): Promise<Result> {
@@ -3803,6 +3803,12 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
   }
 
   const PrBasisArgs = z.strictObject({ pr: issueNumber, basis: basisArg });
+  /** merge_pr also takes the repo the PR is in: one FLIGHT runs every repo's crew (#2323). */
+  const MergePrArgs = z.strictObject({
+    pr: issueNumber,
+    repo: z.string().min(1).max(100).optional(),
+    basis: basisArg,
+  });
   const SettleArgs = z.strictObject({
     runId: text(200),
     action: z.enum(["lift", "rereview", "accept", "rework", "second_review"]),
@@ -3877,8 +3883,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     // held when the run's repo is not its seat's own repo (any crew session's, #2323)
     return heldRun(store, config, now(), run, repoOfSeat(run.agentId)?.id, { action });
   }
-  function prRun(pr: number): Run | null {
-    const repo = repoOf();
+  function prRun(pr: number, repo: CcConfig["repos"][number] | undefined = repoOf()): Run | null {
     const found = store.pullRequest(repo?.id ?? "", pr);
     const row = found?.state === "open" ? found : undefined;
     const run = store
@@ -4205,11 +4210,14 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     ),
     superTool(
       MC_TOOL_NAMES.mergePr,
-      "Clear a crew PR for engine merge on any path (your own tools, access, CLAUDE.md and .github/** included), or merge an eligible PR with no unfinished crew run without inventing an author run. When the PR's head came from outside the run, it adopts that head so CI and RETRO check it. Exact-head QA, CI, always_ask approvals, acceptance and holds remain required. Each merge that needed your call is logged as a merge decision on the FLIGHT page, with its reasons; the hub sends no message.",
-      PrBasisArgs,
+      "Clear a crew PR for engine merge on any path (your own tools, access, CLAUDE.md and .github/** included), or merge an eligible PR with no unfinished crew run without inventing an author run. Give repo (a configured repo id) for a PR in another repo; it is judged by that repo's own rules and powers. When the PR's head came from outside the run, it adopts that head so CI and RETRO check it. Exact-head QA, CI, always_ask approvals, acceptance and holds remain required. Each merge that needed your call is logged as a merge decision on the FLIGHT page, with its reasons; the hub sends no message.",
+      MergePrArgs,
       "merge",
-      async (a, repo, ctx) => {
-        const run = prRun(a.pr);
+      async (a, ownRepo, ctx) => {
+        // the PR's repo, under its own rules and flight powers; FLIGHT's own repo when none is named
+        const repo = a.repo === undefined ? ownRepo : config.repos.find((r) => r.id === a.repo);
+        if (!repo) return fail(`Unknown repo ${a.repo}.`);
+        const run = prRun(a.pr, repo);
         if (run?.loop?.hold?.kind === UAT_PARK)
           return fail(
             "This PR waits for the operator's acceptance; only the operator can clear it.",
@@ -4321,7 +4329,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
           text: `Cleared PR #${a.pr}; the engine handles the merge.${posted.code !== 0 ? " Could not post the clearance basis." : ""}`,
         };
       },
-      z.toJSONSchema(PrBasisArgs),
+      z.toJSONSchema(MergePrArgs),
       // a landed merge logs its own decision with the run and ticket; a refusal is logged as any other
       { records: false, refusals: true },
     ),

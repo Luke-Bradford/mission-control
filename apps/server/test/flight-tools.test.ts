@@ -8167,6 +8167,72 @@ describe("superuser housekeeping", () => {
     expect(other).toEqual(refused("Run is in another lane."));
     expect(holdCalls).toEqual([]);
   });
+  it("merge_pr clears an awaiting-flight run in another repo when given its repo", async () => {
+    elevated();
+    need(cfg.repos[1]).flightPowers = "superuser";
+    cfg.crew?.sessions.push({
+      id: "s3",
+      repoId: "other",
+      checkout: "/tmp/none/clone3",
+      seats: [seat("guido-3", "GUIDO", { area: ["src/**"] })],
+    });
+    live("guido-3", "r-other", {
+      repoId: "other",
+      branch: "o/9",
+      ticket: "other#9",
+      loop: {
+        ...NEW_LOOP,
+        phase: "review",
+        prNumber: 12,
+        awaitingFlight: SHA,
+        touches: { sha: SHA, paths: ["CLAUDE.md"] },
+      },
+    });
+    store.replacePullRequests(
+      "other",
+      [
+        {
+          repoId: "other",
+          number: 12,
+          title: "Ready",
+          url: "u",
+          branch: "o/9",
+          ticket: "other#9",
+          state: "open",
+          isDraft: false,
+          review: null,
+          ci: "passing",
+          createdAt: NOW,
+          updatedAt: NOW,
+          mergedAt: null,
+          headSha: SHA,
+          mergeable: "MERGEABLE",
+        },
+      ],
+      NOW,
+    );
+    ghImpl = async (a) => ({
+      code: 0,
+      stdout:
+        a[0] === "pr" && a[1] === "view"
+          ? JSON.stringify({
+              author: { login: "me" },
+              isCrossRepository: false,
+              headRefOid: SHA,
+              headRefName: "o/9",
+            })
+          : "",
+      stderr: "",
+    });
+    // without the repo, the PR is looked up in FLIGHT's own repo and is not found
+    expect(await call("merge_pr", { pr: 12 })).toHaveProperty("isError", true);
+    expect(clearanceCalls).toEqual([]);
+    const result = await call("merge_pr", { pr: 12, repo: "other" });
+    expect(result).not.toHaveProperty("isError", true);
+    expect(clearanceCalls).toEqual([["r-other", SHA]]);
+    expect(ghCalls.some((a) => a.includes("--repo=o/other"))).toBe(true);
+    expect(await call("merge_pr", { pr: 12, repo: "nope" })).toHaveProperty("isError", true);
+  });
   it("refused reruns cost no shared budget", async () => {
     elevated();
     runPr();
