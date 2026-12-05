@@ -3964,7 +3964,7 @@ describe("allow_dependency", () => {
   it("refuses another file than a manifest or lockfile, and one the crew's rules run from", async () => {
     const r = await call("allow_dependency", A({ files: ["tsconfig.json"] }));
     expect(r).toEqual({
-      text: "Not allowed: tsconfig.json: only a package.json or pnpm-lock.yaml can be allowed.",
+      text: "Not allowed: tsconfig.json: only a package.json, pnpm-lock.yaml, pyproject.toml or uv.lock can be allowed.",
       isError: true,
     });
     expect((await call("allow_dependency", A({ files: [".github/package.json"] }))).isError).toBe(
