@@ -622,6 +622,31 @@ describe("startRun eligibility", () => {
     await refused(422, notOnBoardText("mc#42"));
   });
 
+  it("starts on a card the cache lacks when the live read finds it, and stores it", async () => {
+    store.replaceBoard("mc", [boardCard(7)]);
+    const readCard = vi.fn(async () => boardCard(42));
+    const { sup } = make({ rules: withRules(), fetchTicket: ticketWith({}), readCard });
+    sup.start();
+    await sup.startRun("guido-1", 42);
+    expect(readCard).toHaveBeenCalledWith("mc", 42);
+    expect(store.boardItem("mc", 42)).not.toBeNull();
+    expect(store.boardItem("mc", 7)).not.toBeNull();
+  });
+
+  it("still refuses a card the live read does not find either", async () => {
+    store.replaceBoard("mc", [boardCard(7)]);
+    await refused(422, notOnBoardText("mc#42"), { readCard: async () => null });
+  });
+
+  it("refuses when the cache lacks the card and the live read fails", async () => {
+    store.replaceBoard("mc", [boardCard(7)]);
+    await refused(502, "could not read o/mc#42 from GitHub", {
+      readCard: async () => {
+        throw new Error("down");
+      },
+    });
+  });
+
   it("refuses when the rules cannot be read", async () => {
     await refused(502, START_NO_RULES, { rules: async () => new RepoRulesError("no clone") });
   });

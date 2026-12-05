@@ -818,6 +818,12 @@ export async function main(): Promise<void> {
     profiles,
     checks: checkRecorder,
     fetchTicket: async (repo, n) => fetchTicket(repo, n, makeGql(await githubToken())),
+    readCard: async (repoId, n) => {
+      const repo = config.repos.find((r) => r.id === repoId);
+      return repo === undefined
+        ? null
+        : fetchQueueCard(repo, n, makeGql(await githubToken()), Date.now());
+    },
     externalReviewSubject: async (repo, review) => {
       const subject = await readExternalSubject(
         gh,
