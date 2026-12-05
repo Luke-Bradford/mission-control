@@ -407,6 +407,15 @@ class Migrations {
       CREATE INDEX IF NOT EXISTS run_attempts_run_kind ON run_attempts(run_id, kind, id);
       CREATE INDEX IF NOT EXISTS review_findings_author ON review_findings(author_run_id, severity);
     `);
+    // A path-grant decision approves one start (repo/path-grants.ts). Decisions made before that rule
+    // were never marked used, so the first start of this version seals them: only later ones count.
+    // Read first: an up-to-date database must open without taking the write lock.
+    if (
+      this.db.prepare("SELECT 1 FROM settings WHERE key = 'grant-claims-since'").get() === undefined
+    )
+      this.db.exec(
+        "INSERT OR IGNORE INTO settings(key, value) SELECT 'grant-claims-since', CAST(COALESCE(MAX(id), 0) AS TEXT) FROM flight_decisions WHERE kind = 'grant'",
+      );
     // 0 / null: stored before the card ids were read; the next GitHub poll fills them.
     this.addColumn("board_items", "created_at", "INTEGER NOT NULL DEFAULT 0");
     // When the seat's last turn ended; the engine's quiet-seat check reads it.

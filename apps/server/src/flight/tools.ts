@@ -1844,8 +1844,9 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
       const unlisted = granted.filter((p) => !listed.includes(p));
       if (unlisted.length > 0) return fail(grantNotOnTicketText(ref, unlisted));
       const extra = repo.protectedFiles ?? [];
+      const codex = config.accounts.find((a) => a.id === cfg.accountId)?.vendor === "codex";
       for (const p of granted) {
-        const why = pathGrantProblem(p, extra);
+        const why = pathGrantProblem(p, extra, codex);
         if (why !== null) return fail(grantUngrantableText(p, why));
       }
       record(at, {

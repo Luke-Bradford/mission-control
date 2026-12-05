@@ -29,11 +29,13 @@ import {
   commsCutMarker,
   DEFAULT_PROFILES,
   FLIGHT_SIGNALS_SETTING,
+  grantDecisionText,
   NEW_LOOP,
   usageCostUsd,
 } from "@mc/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pendingRunApproval } from "../src/attention/subjects.ts";
+import { approvedPaths } from "../src/repo/path-grants.ts";
 import { CLOSED_WORK_SQL, CommsQueries } from "../src/store/comms.ts";
 import { crewPromptPath, crewTranscriptPath } from "../src/store/crew-paths.ts";
 import {
@@ -133,6 +135,50 @@ describe("closed-work asks", () => {
     queries.settleAsksOfClosedWork(1);
     queries.openCommsItems();
     expect(performance.now() - started).toBeLessThan(500);
+  });
+});
+
+describe("path grants on upgrade", () => {
+  it("seals grant decisions made before the one-shot rule; only later ones count", () => {
+    const path = join(dir, "grants.sqlite");
+    const first = new Store(path);
+    const grant = (paths: string[]) =>
+      first.addFlightDecision({
+        at: 1,
+        kind: "grant",
+        seatId: "guido-1",
+        targetRunId: null,
+        ref: "mc#42",
+        questionId: null,
+        about: "mc#42: a ticket",
+        decision: grantDecisionText("mc#42", paths),
+        basis: "b",
+      });
+    grant(["package.json"]);
+    // the state before this code ran: the old decision was used by a run, and nothing marks it
+    (first as unknown as { db: DatabaseSync }).db
+      .prepare("DELETE FROM settings WHERE key = 'grant-claims-since'")
+      .run();
+    first.close();
+    const upgraded = new Store(path);
+    expect(approvedPaths(upgraded, "mc#42")).toEqual([]);
+    upgraded.addFlightDecision({
+      at: 2,
+      kind: "grant",
+      seatId: "guido-1",
+      targetRunId: null,
+      ref: "mc#42",
+      questionId: null,
+      about: "mc#42: a ticket",
+      decision: grantDecisionText("mc#42", ["studio/vitest.config.ts"]),
+      basis: "b",
+    });
+    expect(approvedPaths(upgraded, "mc#42")).toEqual(["studio/vitest.config.ts"]);
+    upgraded.close();
+    // a later open keeps the seal where it was
+    const again = new Store(path);
+    expect(approvedPaths(again, "mc#42")).toEqual(["studio/vitest.config.ts"]);
+    again.close();
   });
 });
 

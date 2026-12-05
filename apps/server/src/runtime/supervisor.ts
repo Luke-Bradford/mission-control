@@ -207,7 +207,12 @@ import { stageReviewEvidence } from "../pr-evidence/review.ts";
 import type { ReviewPreviews } from "../preview/review.ts";
 import { waitReader } from "../queue/dependencies.ts";
 import { cleanText } from "../repo/clean.ts";
-import { approvedPaths, runPathGrants, setRunPathGrants } from "../repo/path-grants.ts";
+import {
+  approvedPaths,
+  claimApprovals,
+  runPathGrants,
+  setRunPathGrants,
+} from "../repo/path-grants.ts";
 import { type ExternalReviewSubject, isExternalReview } from "../review/external.ts";
 import { openOlderFindings } from "../review/older-findings.ts";
 import { SHUTDOWN_TIMEOUT_MS } from "../shutdown.ts";
@@ -5271,7 +5276,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       if (def.mode === "writer" && !planner) {
         const extra = info.repo.protectedFiles ?? [];
         for (const p of pathsNeedingGrant(info.seat.area, ticketPathGrants(ticket.body), extra)) {
-          const why = pathGrantProblem(p, extra);
+          const why = pathGrantProblem(p, extra, isCodex(info));
           if (why !== null) throw new SupervisorError(422, grantUngrantableText(p, why));
           grants.push(p);
         }
@@ -5508,6 +5513,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
           }
         }
         setRunPathGrants(store, runId, grants);
+        claimApprovals(store, ref, grants, runId);
         // the lines report_evidence will hold the seat to, as the ticket words them now
         if (def.loop === "build" && !readOnly)
           store.setRunDoneWhen(runId, doneWhenItems(ticket.body));
