@@ -157,7 +157,8 @@ describe("crew apps", () => {
     writeFileSync(join(cwd, "bin/pnpm"), "#!/bin/sh\necho vite-started\n", { mode: 0o755 });
     writeFileSync(join(cwd, "studio/node_modules", `.mc-installed-${idOf(first ?? "")}`), "");
     const run = () =>
-      execFileSync("sh", ["-c", second ?? ""], {
+      // not a login shell: it would reset PATH and bypass the pnpm stub
+      execFileSync("sh", ["-c", (second ?? "").replace(" sh -lc ", " sh -c ")], {
         cwd,
         encoding: "utf8",
         timeout: 1500,
@@ -166,15 +167,7 @@ describe("crew apps", () => {
     try {
       expect(run).toThrow();
       writeFileSync(join(cwd, "studio/node_modules", `.mc-installed-${idOf(second ?? "")}`), "");
-      // a login shell may put the real pnpm ahead of the stub: either way the wait has ended and pnpm ran
-      const ran = (() => {
-        try {
-          return run();
-        } catch (error) {
-          return String((error as { stderr?: unknown }).stderr);
-        }
-      })();
-      expect(ran).toMatch(/vite-started|No projects found/);
+      expect(run()).toContain("vite-started");
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }
