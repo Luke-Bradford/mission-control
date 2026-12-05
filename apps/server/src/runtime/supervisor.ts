@@ -5271,7 +5271,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       if (def.mode === "writer" && !planner) {
         const extra = info.repo.protectedFiles ?? [];
         for (const p of pathsNeedingGrant(info.seat.area, ticketPathGrants(ticket.body), extra)) {
-          const why = pathGrantProblem(p, extra);
+          const why = pathGrantProblem(p, extra, isCodex(info));
           if (why !== null) throw new SupervisorError(422, grantUngrantableText(p, why));
           grants.push(p);
         }

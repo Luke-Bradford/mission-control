@@ -81,9 +81,14 @@ function globCovers(a: readonly string[], ai: number, e: readonly string[], ei: 
 /**
  * Why `path` cannot be granted, or null. A grant names one file. A nested file that a protected
  * glob covers is refused as well: the CLI's Edit denies match those globs at any depth and cannot
- * be narrowed to one nested file.
+ * be narrowed to one nested file. A Codex seat's edits go through `codexEditAllowed`, which checks
+ * grants first, so `codex` lifts that one refusal.
  */
-export function pathGrantProblem(path: string, extra: readonly string[] = []): string | null {
+export function pathGrantProblem(
+  path: string,
+  extra: readonly string[] = [],
+  codex = false,
+): string | null {
   if (!PLAIN_PATH.test(path) || path.split("/").some((s) => s === "." || s === "..")) {
     return "it is not a plain repo-relative file path";
   }
@@ -93,7 +98,7 @@ export function pathGrantProblem(path: string, extra: readonly string[] = []): s
   ) {
     return "the crew's own rules and hooks run from it";
   }
-  if (path.includes("/") && isProtectedPath(path, extra)) return NESTED_PROTECTED_PROBLEM;
+  if (!codex && path.includes("/") && isProtectedPath(path, extra)) return NESTED_PROTECTED_PROBLEM;
   return null;
 }
 

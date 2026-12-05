@@ -91,6 +91,17 @@ describe("pathGrantProblem", () => {
   ])("refuses %s", (p) => {
     expect(pathGrantProblem(p)).not.toBeNull();
   });
+
+  it("grants a nested protected file to a Codex seat, which checks grants before protection", () => {
+    expect(pathGrantProblem("studio/vitest.config.ts", [], true)).toBeNull();
+    expect(pathGrantProblem("studio/package.json", [], true)).toBeNull();
+    expect(pathGrantProblem("studio/vitest.config.ts")).not.toBeNull();
+  });
+
+  it("still refuses what the crew's rules run from, for a Codex seat", () => {
+    for (const p of [".github/workflows/ci.yml", ".claude/settings.json", "x/.git/config", "../x"])
+      expect(pathGrantProblem(p, [], true)).not.toBeNull();
+  });
 });
 
 describe("grantedPath and the decision text", () => {

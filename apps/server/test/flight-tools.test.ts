@@ -2479,6 +2479,25 @@ describe("start_seat", () => {
       expect(grants()).toEqual([]);
     });
 
+    it("grants a nested protected file to a Codex seat, and refuses it for a Claude seat", async () => {
+      withPaths("Paths: studio/vitest.config.ts");
+      const nested = { paths: ["studio/vitest.config.ts"] };
+      expect(await start(nested)).toEqual(
+        refused(
+          grantUngrantableText(
+            "studio/vitest.config.ts",
+            pathGrantProblem("studio/vitest.config.ts") as string,
+          ),
+        ),
+      );
+      expect(grants()).toEqual([]);
+      need(cfg.accounts[0]).vendor = "codex";
+      expect((await start(nested)).isError).toBeUndefined();
+      expect(grants().map((d) => d.decision)).toEqual([
+        grantDecisionText("mc#7", ["studio/vitest.config.ts"]),
+      ]);
+    });
+
     it("refuses a file that cannot be granted", async () => {
       withPaths("Paths: .github/workflows/ci.yml");
       const why = pathGrantProblem(".github/workflows/ci.yml") as string;

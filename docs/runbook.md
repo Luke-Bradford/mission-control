@@ -1219,8 +1219,9 @@ the start cannot prove it stays inside the area (for example `apps/**/server/**`
   the run starts; editing the ticket later changes nothing.
 - It covers the Edit and Write tools, the `mc commit` check, the push's stray check and the Codex
   write floor. Every other protected file and every other file outside the area stays refused.
-- Only a file at the repo's top can be granted when a protected-file rule covers it (`package.json`
-  yes, `apps/web/package.json` no). `.github/`, `.husky/`, `.claude/`, `.codex/`, `.npmrc`,
+- For a Claude seat, only a file at the repo's top can be granted when a protected-file rule covers
+  it (`package.json` yes, `apps/web/package.json` no). A Codex seat's edits check grants first, so
+  it can also be granted a nested protected file (`studio/vitest.config.ts`). `.github/`, `.husky/`, `.claude/`, `.codex/`, `.npmrc`,
   `.pnpmfile.cjs`, `.gitattributes`, `.gitmodules` and `.git` are never granted.
 - The merge gates do not change: a hard-rule path in the diff still needs FLIGHT's clearance (or the
   operator's, on a repo that keeps it) before merge, and the hub still won't install from a branch

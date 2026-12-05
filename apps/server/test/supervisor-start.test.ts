@@ -427,6 +427,20 @@ describe("startRun eligibility", () => {
       });
     });
 
+    it("holds a nested protected file for a Codex seat's run only", async () => {
+      approve(["apps/web/package.json"]);
+      const { sup, cfg } = make({
+        rules: withRules(),
+        fetchTicket: ticketWith({ body: "Paths: apps/web/package.json\n" }),
+      });
+      const account = cfg.accounts[0];
+      if (account) account.vendor = "codex";
+      sup.start();
+      const { runId } = await sup.startRun("guido-1", 42);
+      expect(runPathGrants(store, runId)).toEqual(["apps/web/package.json"]);
+      expect(runPathGrants(store, "guido-1:another")).toEqual([]);
+    });
+
     it("starts with FLIGHT's decision and holds the grant for that run only", async () => {
       approve();
       const { sup } = make({ rules: withRules(), fetchTicket: ticketWith({ body: BODY }) });
