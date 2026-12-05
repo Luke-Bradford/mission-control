@@ -101,6 +101,7 @@ import {
   MC_TMP_DIR_NAME,
   MC_TOOLS_NOT_LOADED,
   MCP_PATH,
+  type BoardItem,
   type McToolName,
   type ModelAdvice,
   mainConflictText,
@@ -635,6 +636,8 @@ export interface SupervisorDeps {
   /** The AUDIT seat's pack of the crew's record, as one JSON line (`audit/pack.ts`). */
   auditPack?: (seatId: string) => string;
   fetchTicket: (repo: CcConfig["repos"][number], n: number) => Promise<TicketView | null>;
+  /** The card as GitHub has it now. A start uses it when the cached board lacks the card (not yet polled). */
+  readCard?: (repoId: string, n: number) => Promise<BoardItem | null>;
   /** Fresh same-repository/default-branch provenance, only for a non-crew review subject. */
   externalReviewSubject?: (
     repo: CcConfig["repos"][number],
@@ -5185,7 +5188,23 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       }
       if (ticket === null) throw new SupervisorError(404, "unknown issue");
       // Every way a run starts ends here: the one eligibility check, before a worktree or a claim.
-      const card = store.boardItem(info.repo.id, issue) ?? undefined;
+      let card = store.boardItem(info.repo.id, issue) ?? undefined;
+      if (card === undefined && deps.readCard !== undefined) {
+        // a card added since the last poll is on GitHub's board but not in the cache yet
+        try {
+          card = (await deps.readCard(info.repo.id, issue)) ?? undefined;
+        } catch (e) {
+          throw new SupervisorError(502, `could not read ${info.repo.github}#${issue} from GitHub`, {
+            cause: e,
+          });
+        }
+        if (card !== undefined) {
+          store.replaceBoard(info.repo.id, [
+            ...store.board(info.repo.id).filter((i) => i.issueNumber !== issue),
+            card,
+          ]);
+        }
+      }
       if (card === undefined) throw new SupervisorError(422, notOnBoardText(ref));
       const rules = await deps.rules(info.repo.id);
       if (rules instanceof RepoRulesError) throw new SupervisorError(502, START_NO_RULES);
