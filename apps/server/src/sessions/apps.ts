@@ -324,7 +324,7 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
     save();
     deps.log?.(`Stopped ${seatId}'s ${app.repo.id} app panes.`);
   };
-  const start = async (seatId: string, restartedAt?: number) => {
+  const startNow = async (seatId: string, restartedAt?: number) => {
     const seat = seatOf(seatId);
     if (!seat) throw new CrewAppError("No live cmux workspace for this seat.");
     const workspace = await seatWorkspace(deps.cmux, seat.workspace);
@@ -377,6 +377,15 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
     starting.delete(seatId);
     save();
     deps.log?.(`Started ${seatId}'s ${repo.id} app panes.`);
+  };
+  /** One start at a time per seat: a second caller (a tick, a manual start) shares the first's result. */
+  const startsInFlight = new Map<string, Promise<void>>();
+  const start = (seatId: string, restartedAt?: number): Promise<void> => {
+    const inFlight = startsInFlight.get(seatId);
+    if (inFlight) return inFlight;
+    const next = startNow(seatId, restartedAt).finally(() => startsInFlight.delete(seatId));
+    startsInFlight.set(seatId, next);
+    return next;
   };
   const stop = async (seatId: string) => {
     await close(seatId);

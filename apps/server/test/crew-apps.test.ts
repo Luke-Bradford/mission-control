@@ -172,6 +172,28 @@ describe("crew apps", () => {
       rmSync(cwd, { recursive: true, force: true });
     }
   });
+  it("runs one install when the same seat is started twice at once", async () => {
+    const ae = {
+      id: "guido-ae",
+      runId: "run-ae",
+      repoId: "autonomy-engine",
+      worktree: "/crew/ae",
+      workspace: "ae",
+    };
+    const pane = cmux();
+    pane.workspaces.mockResolvedValue([{ id: "ae", name: "guido-ae · #2", cwd: ae.worktree }]);
+    const apps = createCrewApps({
+      cmux: pane,
+      repos: () => [
+        { id: "autonomy-engine", commands: CREW_APP_DEFAULTS["autonomy-engine"] ?? [] },
+      ],
+      seats: () => [ae],
+    });
+    await Promise.all([apps.start(ae.id), apps.start(ae.id)]);
+    const commands = pane.newPane.mock.calls.map((call) => call[2] as string);
+    expect(commands).toHaveLength(2);
+    expect(commands.filter((command) => command.includes("pnpm install"))).toHaveLength(1);
+  });
   it("adds eBull panes to its seat workspace on distinct ports without jobs", async () => {
     const pane = cmux();
     const apps = createCrewApps({
