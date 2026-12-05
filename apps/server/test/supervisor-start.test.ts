@@ -98,7 +98,7 @@ import { TestLock } from "../src/guard/lock.ts";
 import { TRIM_ENTRY } from "../src/guard/trim.ts";
 import { RunTokens } from "../src/mcp/tokens.ts";
 import { createMcTools } from "../src/mcp/tools.ts";
-import { runPathGrants } from "../src/repo/path-grants.ts";
+import { approvedPaths, runPathGrants } from "../src/repo/path-grants.ts";
 import { CLAUDE_MD_HEADING, ticketBrief } from "../src/runtime/brief.ts";
 import * as checkouts from "../src/runtime/checkouts.ts";
 import { CheckoutError, prepareCheckout, syncReusedWorktree } from "../src/runtime/checkouts.ts";
@@ -453,6 +453,20 @@ describe("startRun eligibility", () => {
       expect(runPathGrants(store, runId)).toEqual(["package.json"]);
       // the seat's next run, on a ticket with no Paths:, holds nothing
       expect(runPathGrants(store, "guido-1:another")).toEqual([]);
+    });
+
+    it("spends the approval on the run it starts, so a later start needs a new one", async () => {
+      approve();
+      const { sup } = make({ rules: withRules(), fetchTicket: ticketWith({ body: BODY }) });
+      sup.start();
+      expect(approvedPaths(store, "mc#42")).toEqual(["package.json"]);
+      const { runId } = await sup.startRun("guido-1", 42);
+      expect(runPathGrants(store, runId)).toEqual(["package.json"]);
+      expect(approvedPaths(store, "mc#42")).toEqual([]);
+      // the decision stays logged for audit
+      expect(store.flightDecisionsAbout("grant", "mc#42")).toHaveLength(1);
+      approve();
+      expect(approvedPaths(store, "mc#42")).toEqual(["package.json"]);
     });
 
     it("a decision for other paths, or another ticket, does not cover the start", async () => {
