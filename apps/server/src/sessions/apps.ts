@@ -1,5 +1,10 @@
 /** Keeps a live seat's development app in panes of that seat's cmux workspace. */
-import { renderAppPorts, SESSION_APP_HEALTH_STATUS_KEY, SESSION_APP_STATUS_KEY } from "@mc/core";
+import {
+  PNPM_STORE_ENV,
+  renderAppPorts,
+  SESSION_APP_HEALTH_STATUS_KEY,
+  SESSION_APP_STATUS_KEY,
+} from "@mc/core";
 import type { Cmux } from "../runtime/cmux.ts";
 import { probeLocal } from "./sessions.ts";
 
@@ -15,15 +20,17 @@ const BACKEND_OFFSET = PORT_BLOCK - 1;
 export const CREW_APP_DEFAULTS: Readonly<Record<string, readonly CrewAppCommand[]>> = {
   "autonomy-engine": [
     {
-      // vite.config.ts sends /api and /health to SERVER_PORT; it retries until the server is up
+      // vite.config.ts sends /api and /health to SERVER_PORT; it retries until the server is up.
+      // The server pane owns the one install: this pane waits for it, and pnpm's own pre-run
+      // dependency check is off so it never starts a second install
       command:
-        "cd studio && SERVER_PORT=$BACKEND_PORT pnpm --filter @autonomy-studio/web exec vite --host 127.0.0.1 --port $PORT --strictPort",
+        "cd studio && until [ -e node_modules/.mc-installed ]; do sleep 2; done && pnpm_config_verify_deps_before_run=false SERVER_PORT=$BACKEND_PORT pnpm --filter @autonomy-studio/web exec vite --host 127.0.0.1 --port $PORT --strictPort",
       url: "http://127.0.0.1:$PORT",
     },
     {
       // the server needs shared built first, as studio's own dev script does
       command:
-        "cd studio && pnpm install --frozen-lockfile && pnpm --filter @autonomy-studio/shared build && PORT=$BACKEND_PORT pnpm --filter @autonomy-studio/server dev",
+        "cd studio && rm -f node_modules/.mc-installed && pnpm install --frozen-lockfile && touch node_modules/.mc-installed && pnpm --filter @autonomy-studio/shared build && PORT=$BACKEND_PORT pnpm --filter @autonomy-studio/server dev",
       url: "http://127.0.0.1:$BACKEND_PORT/health",
     },
   ],
@@ -65,6 +72,8 @@ interface CrewAppsDeps {
   >;
   repos(): readonly CrewAppRepo[];
   seats(): readonly CrewAppSeat[];
+  /** The crew's shared pnpm store; the panes' installs use it instead of one per worktree. */
+  pnpmStoreDir?: string;
   now?(): number;
   probe?(url: string): Promise<boolean>;
   log?(message: string): void;
@@ -122,13 +131,25 @@ export async function seatWorkspace(
   return (await cmux.workspaces()).some((entry) => entry.id === workspace) ? workspace : null;
 }
 const quote = (value: string) => `'${value.replaceAll("'", "'\\\"'\\\"'")}'`;
-export function appCommand(repo: string, command: string, port: number, backendPort: number) {
+const SHELL_SAFE = /^[\w@%+=:,./-]+$/;
+export function appCommand(
+  repo: string,
+  command: string,
+  port: number,
+  backendPort: number,
+  pnpmStoreDir?: string,
+) {
   const rendered = renderAppPorts(command, port, backendPort);
   const proxy =
     repo.toLowerCase() === "ebull" && /cd frontend &&/.test(rendered)
       ? ` VITE_API_PROXY_TARGET=http://127.0.0.1:${backendPort}`
       : "";
-  return `exec env PORT=${port} BACKEND_PORT=${backendPort}${proxy} sh -lc ${quote(rendered)}`;
+  // the crew's shared store, so a new worktree downloads nothing the store already holds
+  const store =
+    pnpmStoreDir === undefined
+      ? ""
+      : ` ${PNPM_STORE_ENV}=${SHELL_SAFE.test(pnpmStoreDir) ? pnpmStoreDir : quote(pnpmStoreDir)}`;
+  return `exec env PORT=${port} BACKEND_PORT=${backendPort}${store}${proxy} sh -lc ${quote(rendered)}`;
 }
 export function createCrewApps(deps: CrewAppsDeps): CrewApps {
   const now = deps.now ?? Date.now;
@@ -323,7 +344,7 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
         const pane = await deps.cmux.newPane(
           workspace,
           seat.worktree,
-          appCommand(repo.id, entry.command, port, backendPort),
+          appCommand(repo.id, entry.command, port, backendPort, deps.pnpmStoreDir),
         );
         apps.push({ pane, url: renderAppPorts(entry.url, port, backendPort), answers: null });
       }

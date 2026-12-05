@@ -86,6 +86,45 @@ describe("crew apps", () => {
     }
   });
 
+  it("points an app command at the crew's shared pnpm store", () => {
+    const output = appCommand(
+      "ebull",
+      'printf "%s" "$pnpm_config_store_dir"',
+      5174,
+      5173,
+      "/crew/.stores/shared",
+    );
+    expect(output).toContain("pnpm_config_store_dir=/crew/.stores/shared");
+    expect(execFileSync("sh", ["-lc", output], { encoding: "utf8" })).toBe("/crew/.stores/shared");
+    expect(appCommand("ebull", "true", 5174, 5173)).not.toContain("pnpm_config_store_dir");
+  });
+  it("starts the shared store and a single install across autonomy-engine's two panes", async () => {
+    const ae = {
+      id: "guido-ae",
+      runId: "run-ae",
+      repoId: "autonomy-engine",
+      worktree: "/crew/ae",
+      workspace: "ae",
+    };
+    const pane = cmux();
+    pane.workspaces.mockResolvedValue([{ id: "ae", name: "guido-ae · #2", cwd: ae.worktree }]);
+    const apps = createCrewApps({
+      cmux: pane,
+      repos: () => [
+        { id: "autonomy-engine", commands: CREW_APP_DEFAULTS["autonomy-engine"] ?? [] },
+      ],
+      seats: () => [ae],
+      pnpmStoreDir: "/crew/.stores/shared",
+    });
+    await apps.start(ae.id);
+    const [web, server] = pane.newPane.mock.calls.map((call) => call[2] as string);
+    for (const command of [web, server])
+      expect(command).toContain("pnpm_config_store_dir=/crew/.stores/shared");
+    // the web pane never installs: it waits for the server pane's install, then skips pnpm's own check
+    expect(web).toContain("pnpm_config_verify_deps_before_run=false");
+    expect(web).toContain("until ");
+    expect(web).not.toContain("pnpm install");
+  });
   it("adds eBull panes to its seat workspace on distinct ports without jobs", async () => {
     const pane = cmux();
     const apps = createCrewApps({

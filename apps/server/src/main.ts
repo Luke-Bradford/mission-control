@@ -171,6 +171,7 @@ import { clearLeftovers, closeFinishedPreviews, LEFTOVERS_EVERY_MS } from "./rep
 import { EVIDENCE_FOLDERS, keepOutOfSpotlight } from "./repo/no-index.ts";
 import { branchOwned, createExternalReviews, readExternalSubject } from "./review/external.ts";
 import { rotatingLog } from "./run/rotating-log.ts";
+import { sharedPnpmStoreDir } from "./runtime/checkouts.ts";
 import { CMUX_COMMAND, createCmux, createCmuxSessionsCache, readOnlyCmux } from "./runtime/cmux.ts";
 import {
   cmuxSeatWorkspaceKey,
@@ -1235,6 +1236,7 @@ export async function main(): Promise<void> {
   const cmux = preview ? readOnlyCmux(liveCmux) : liveCmux;
   crewApps = createCrewApps({
     cmux,
+    pnpmStoreDir: config.crew === undefined ? undefined : sharedPnpmStoreDir(config.crew.worktrees),
     repos: () =>
       config.repos.flatMap((repo) => {
         const commands = repo.appCommands ?? CREW_APP_DEFAULTS[repo.id.toLowerCase()];
