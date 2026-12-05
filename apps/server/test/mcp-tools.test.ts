@@ -908,6 +908,43 @@ describe("commit", () => {
       expect(addedDependencies(store, RUN)).toEqual([HYP]);
     });
 
+    it("commits a Python pyproject.toml and uv.lock that add just the allowed package, and refuses another", async () => {
+      const MCP = { name: "mcp", version: "1.2.0", licence: "MIT" };
+      const pkg = (name: string, version: string) =>
+        `[[package]]\nname = "${name}"\nversion = "${version}"\nsource = { registry = "https://pypi.org/simple" }\n\n`;
+      const root = (deps: string[]) =>
+        `[[package]]\nname = "app"\nversion = "0.1.0"\nsource = { editable = "." }\ndependencies = [\n${deps
+          .map((d) => `    { name = "${d}" },`)
+          .join("\n")}\n]\n\n`;
+      const pyproject = (deps: string[]) =>
+        `[project]\nname = "app"\ndependencies = [${deps.map((d) => `"${d}"`).join(", ")}]\n`;
+      write("pyproject.toml", pyproject(["httpx>=0.27"]));
+      write("uv.lock", `version = 1\n\n${pkg("httpx", "0.27.0")}${root(["httpx"])}`);
+      git(wt, "add", "pyproject.toml", "uv.lock");
+      git(wt, "commit", "-qm", "python base");
+      allowRunDependencies(store, RUN, ["pyproject.toml", "uv.lock"], [MCP]);
+
+      write("pyproject.toml", pyproject(["httpx>=0.27", "mcp>=1.2.0"]));
+      write(
+        "uv.lock",
+        `version = 1\n\n${pkg("httpx", "0.27.0")}${pkg("mcp", "1.2.0")}${root(["httpx", "mcp"])}`,
+      );
+      const ok = await commit("feat: add mcp");
+      expect(ok.isError).toBeUndefined();
+      expect(git(wt, "show", "--name-only", "--format=", "HEAD").trim().split("\n").sort()).toEqual(
+        ["pyproject.toml", "uv.lock"],
+      );
+      expect(addedDependencies(store, RUN)).toEqual([MCP]);
+
+      write(
+        "uv.lock",
+        `version = 1\n\n${pkg("httpx", "0.28.0")}${pkg("mcp", "1.2.0")}${root(["httpx", "mcp"])}`,
+      );
+      const refused = await commit("fix: bump httpx");
+      expect(refused.isError).toBe(true);
+      expect(refused.text).toContain("Not committed: uv.lock changes httpx 0.27.0");
+    });
+
     it("commits an allowed existing dependency upgrade and its lockfile", async () => {
       write("package.json", manifest({ hyparquet: "1.32.0" }));
       write(

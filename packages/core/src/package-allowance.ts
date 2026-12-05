@@ -5,6 +5,7 @@
  */
 import { unclosedMarkdown } from "./guard.ts";
 import { NESTED_PROTECTED_PROBLEM, pathGrantProblem } from "./path-grants.ts";
+import { parseToml } from "./toml.ts";
 
 export interface AllowedPackage {
   name: string;
@@ -22,6 +23,8 @@ export const LICENCE = /^[A-Za-z0-9.+()\- ]{1,100}$/;
 
 const MANIFEST = "package.json";
 const LOCKFILE = "pnpm-lock.yaml";
+const PYPROJECT = "pyproject.toml";
+const UV_LOCK = "uv.lock";
 const DEP_FIELDS = [
   "dependencies",
   "devDependencies",
@@ -35,18 +38,21 @@ const LOCK_GROWS = new Set<string>(["importers", ...LOCK_RECORDS]);
 
 const baseName = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
 
-/** Whether `path` is a file an allowance can name: a package.json or pnpm-lock.yaml. */
+/** Whether `path` is a file an allowance can name: a package.json, pnpm-lock.yaml, pyproject.toml or uv.lock. */
 export function isAllowanceFile(path: string): boolean {
-  return baseName(path) === MANIFEST || baseName(path) === LOCKFILE;
+  return [MANIFEST, LOCKFILE, PYPROJECT, UV_LOCK].includes(baseName(path));
 }
 
 export const isManifest = (path: string): boolean => baseName(path) === MANIFEST;
+export const isPyproject = (path: string): boolean => baseName(path) === PYPROJECT;
+export const isUvLock = (path: string): boolean => baseName(path) === UV_LOCK;
 
 /** Why `path` cannot be in an allowance, or null. Unlike a start grant, a nested manifest can. */
 export function allowanceFileProblem(path: string): string | null {
   const why = pathGrantProblem(path);
   if (why !== null && why !== NESTED_PROTECTED_PROBLEM) return why;
-  if (!isAllowanceFile(path)) return `only a ${MANIFEST} or ${LOCKFILE} can be allowed`;
+  if (!isAllowanceFile(path))
+    return `only a ${MANIFEST}, ${LOCKFILE}, ${PYPROJECT} or ${UV_LOCK} can be allowed`;
   return null;
 }
 
@@ -499,6 +505,297 @@ export function lockfileProblems(
   const beforeOverrides = isObject(b.overrides) ? b.overrides : {};
   const afterOverrides = isObject(after.overrides) ? after.overrides : {};
   compareDeps(beforeOverrides, afterOverrides, "overrides", allowed, override, problems, added);
+  return problems;
+}
+
+/** A Python package name as PEP 503 compares it: lower case, runs of `-`, `_` and `.` as one `-`. */
+const pyName = (name: string): string => name.toLowerCase().replace(/[-_.]+/g, "-");
+const findAllowed = (name: string, allowed: readonly AllowedPackage[]) =>
+  allowed.find((p) => pyName(p.name) === pyName(name));
+
+/** One PEP 508 requirement as `name[extras]>=1.2.3`: only `==`, `>=` and `~=` with a version. */
+const REQUIREMENT =
+  /^([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[A-Za-z0-9._, -]*\])?\s*(?:(==|>=|~=)\s*([^\s,;]+))?$/;
+const requirementOf = (v: unknown) => {
+  const m = typeof v === "string" ? REQUIREMENT.exec(v.trim()) : null;
+  return m === null ? null : { name: m[1] as string, op: m[2], version: m[3] };
+};
+
+/**
+ * Compares two lists of dependency entries as sets: an entry in both is kept; each new one must
+ * name an allowed package and fit its version (`fits` returns null when it does); an old one that
+ * is gone must have a new entry for the same package. Each package new to the list goes in `added`.
+ */
+function compareEntries(
+  before: readonly unknown[],
+  after: readonly unknown[],
+  where: string,
+  allowed: readonly AllowedPackage[],
+  nameOf: (entry: unknown) => string | null,
+  fits: (entry: unknown, version: string) => string | null,
+  problems: string[],
+  added: string[],
+): void {
+  const old = [...before];
+  const fresh: unknown[] = [];
+  for (const entry of after) {
+    const i = old.findIndex((o) => same(o, entry));
+    if (i === -1) fresh.push(entry);
+    else old.splice(i, 1);
+  }
+  const freshNames = fresh.map((e) => nameOf(e));
+  for (const entry of fresh) {
+    const name = nameOf(entry);
+    const pkg = name === null ? undefined : findAllowed(name, allowed);
+    if (name === null || pkg === undefined) {
+      problems.push(notAllowedText(name ?? JSON.stringify(entry)));
+      continue;
+    }
+    const got = fits(entry, pkg.version);
+    if (got !== null) problems.push(otherVersionText(name, got, pkg.version));
+    else if (!old.some((o) => nameOf(o) !== null && pyName(nameOf(o) as string) === pyName(name))) {
+      if (!added.includes(pkg.name)) added.push(pkg.name);
+    }
+  }
+  for (const entry of old) {
+    const name = nameOf(entry);
+    const replaced =
+      name !== null && freshNames.some((n) => n !== null && pyName(n) === pyName(name));
+    if (!replaced)
+      problems.push(
+        `removes ${typeof entry === "string" ? entry : (name ?? "an entry")} from ${where}`,
+      );
+  }
+}
+
+const requirementName = (v: unknown): string | null => requirementOf(v)?.name ?? null;
+const requirementFits = (v: unknown, version: string): string | null => {
+  const r = requirementOf(v);
+  return r !== null && r.op !== undefined && r.version === version ? null : String(v);
+};
+
+/** The `pyproject.toml` places that list dependencies, each as `[where, list]`. */
+function pyprojectLists(doc: Record<string, unknown>): Map<string, unknown[]> {
+  const lists = new Map<string, unknown[]>();
+  const take = (where: string, v: unknown) => {
+    if (Array.isArray(v)) lists.set(where, v);
+  };
+  const tables = (where: string, v: unknown) => {
+    if (!isObject(v)) return;
+    for (const [group, list] of Object.entries(v)) take(`${where}.${group}`, list);
+  };
+  const project = isObject(doc.project) ? doc.project : {};
+  take("project.dependencies", project.dependencies);
+  tables("project.optional-dependencies", project["optional-dependencies"]);
+  tables("dependency-groups", doc["dependency-groups"]);
+  const tool = isObject(doc.tool) ? doc.tool : {};
+  const uv = isObject(tool.uv) ? tool.uv : {};
+  take("tool.uv.dev-dependencies", uv["dev-dependencies"]);
+  return lists;
+}
+
+/** The document with every dependency list taken out, to compare what is left. */
+function withoutPyprojectLists(doc: Record<string, unknown>): Record<string, unknown> {
+  const copy = JSON.parse(JSON.stringify(doc)) as Record<string, unknown>;
+  const project = isObject(copy.project) ? copy.project : null;
+  if (project !== null) {
+    delete project.dependencies;
+    delete project["optional-dependencies"];
+  }
+  delete copy["dependency-groups"];
+  const tool = isObject(copy.tool) ? copy.tool : null;
+  if (tool !== null && isObject(tool.uv)) delete tool.uv["dev-dependencies"];
+  return copy;
+}
+
+const parseDoc = (text: string | null): Record<string, unknown> | null => {
+  if (text === null) return {};
+  try {
+    return parseToml(text);
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * What a pyproject.toml change does: the named packages it adds, and every way it goes beyond
+ * them. A named package may be added to or upgraded in any dependency list, as `name`, `name==V`,
+ * `name>=V` or `name~=V` (V the named version, extras allowed). `before` is null for a new file.
+ */
+export function pyprojectChange(
+  before: string | null,
+  after: string,
+  allowed: readonly AllowedPackage[],
+): { problems: string[]; added: string[] } {
+  const a = parseDoc(after);
+  const b = parseDoc(before);
+  if (a === null || b === null) return { problems: ["is not valid TOML"], added: [] };
+  const problems: string[] = [];
+  const added: string[] = [];
+  if (!same(withoutPyprojectLists(b), withoutPyprojectLists(a))) {
+    problems.push("changes something besides the added dependencies");
+  }
+  const was = pyprojectLists(b);
+  const now = pyprojectLists(a);
+  for (const where of new Set([...was.keys(), ...now.keys()])) {
+    compareEntries(
+      was.get(where) ?? [],
+      now.get(where) ?? [],
+      where,
+      allowed,
+      requirementName,
+      requirementFits,
+      problems,
+      added,
+    );
+  }
+  return { problems, added };
+}
+
+const packagesOfLock = (doc: Record<string, unknown>): Record<string, unknown>[] =>
+  (Array.isArray(doc.package) ? doc.package : []).filter(isObject);
+
+const lockKey = (p: Record<string, unknown>): string =>
+  `${String(p.name)} ${String(p.version ?? "")} ${JSON.stringify(p.source ?? null)}`;
+const lockLabel = (p: Record<string, unknown>): string =>
+  p.version === undefined ? String(p.name) : `${String(p.name)} ${String(p.version)}`;
+/** A package of the project itself (editable, virtual or local), not one from an index. */
+const isLocalPackage = (p: Record<string, unknown>): boolean => {
+  const s = p.source;
+  return isObject(s) && ["editable", "virtual", "directory", "path"].some((k) => k in s);
+};
+
+const entryName = (v: unknown): string | null =>
+  isObject(v) && typeof v.name === "string" ? v.name : null;
+const specifierFits = (v: unknown, version: string): string | null => {
+  const spec = isObject(v) ? v.specifier : undefined;
+  if (spec === undefined) return null;
+  return typeof spec === "string" &&
+    new RegExp(`^(==|>=|~=)\\s*${version.replace(/\./g, "\\.")}$`).test(spec)
+    ? null
+    : String(spec);
+};
+const anyEntry = (): null => null;
+
+/** The project's own `[[package]]`: it may only gain or move entries for named packages. */
+function rootProblems(
+  was: Record<string, unknown>,
+  now: Record<string, unknown>,
+  allowed: readonly AllowedPackage[],
+  problems: string[],
+): void {
+  const label = lockLabel(now);
+  const lists = ["dependencies"] as const;
+  const tables = ["dev-dependencies", "optional-dependencies"] as const;
+  const meta = (p: Record<string, unknown>) => (isObject(p.metadata) ? p.metadata : {});
+  const strip = (p: Record<string, unknown>) => {
+    const copy = { ...p };
+    for (const k of [...lists, ...tables]) delete copy[k];
+    const m = { ...meta(p) };
+    delete m["requires-dist"];
+    delete m["requires-dev"];
+    if (isObject(p.metadata) || Object.keys(m).length > 0) copy.metadata = m;
+    return copy;
+  };
+  if (!same(strip(was), strip(now))) problems.push(`changes ${label}`);
+  const none: string[] = [];
+  const compare = (
+    b: unknown,
+    a: unknown,
+    where: string,
+    fits: typeof specifierFits | typeof anyEntry,
+  ) =>
+    compareEntries(
+      Array.isArray(b) ? b : [],
+      Array.isArray(a) ? a : [],
+      where,
+      allowed,
+      entryName,
+      fits,
+      problems,
+      none,
+    );
+  compare(was.dependencies, now.dependencies, `${label} dependencies`, anyEntry);
+  const groups = (
+    b: unknown,
+    a: unknown,
+    where: string,
+    fits: typeof specifierFits | typeof anyEntry,
+  ) => {
+    const bo = isObject(b) ? b : {};
+    const ao = isObject(a) ? a : {};
+    for (const g of new Set([...Object.keys(bo), ...Object.keys(ao)]))
+      compare(bo[g], ao[g], `${where} ${g}`, fits);
+  };
+  for (const t of tables) groups(was[t], now[t], `${label} ${t}`, anyEntry);
+  compare(
+    meta(was)["requires-dist"],
+    meta(now)["requires-dist"],
+    `${label} requires-dist`,
+    specifierFits,
+  );
+  groups(
+    meta(was)["requires-dev"],
+    meta(now)["requires-dev"],
+    `${label} requires-dev`,
+    specifierFits,
+  );
+}
+
+/**
+ * What goes beyond the named packages in a uv.lock change. New `[[package]]` records may be added
+ * (the named packages at their named version, and what they pull in), each from an index with no
+ * local path. An existing record stays exactly as it was, except the project's own record, which
+ * may gain entries for the named packages, and a named package, which may move to its version.
+ * A record may go only when it is a named package or no package of that name is left.
+ */
+export function uvLockProblems(
+  before: string | null,
+  after: string,
+  allowed: readonly AllowedPackage[],
+): string[] {
+  const a = parseDoc(after);
+  const b = parseDoc(before);
+  if (a === null || b === null || !Array.isArray(a.package)) return ["is not a uv lockfile"];
+  const problems: string[] = [];
+  for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    if (key !== "package" && !same(a[key], b[key])) problems.push(`changes ${key}`);
+  }
+  const was = packagesOfLock(b);
+  const now = packagesOfLock(a);
+  const nowNames = new Set(now.map((p) => pyName(String(p.name))));
+  const wasNames = new Set(was.map((p) => pyName(String(p.name))));
+  const nowByKey = new Map(now.map((p) => [lockKey(p), p]));
+  const wasKeys = new Set(was.map(lockKey));
+  for (const old of was) {
+    const key = lockKey(old);
+    const fresh = nowByKey.get(key);
+    if (fresh === undefined) {
+      const root = isLocalPackage(old) ? now.find((p) => p.name === old.name) : undefined;
+      if (root !== undefined && isLocalPackage(root)) rootProblems(old, root, allowed, problems);
+      else if (
+        findAllowed(String(old.name), allowed) === undefined &&
+        nowNames.has(pyName(String(old.name)))
+      ) {
+        problems.push(`changes ${lockLabel(old)}`);
+      }
+    } else if (!same(old, fresh)) {
+      if (isLocalPackage(old)) rootProblems(old, fresh, allowed, problems);
+      else problems.push(`changes ${lockLabel(old)}`);
+    }
+  }
+  for (const p of now) {
+    if (wasKeys.has(lockKey(p)) || (isLocalPackage(p) && wasNames.has(pyName(String(p.name)))))
+      continue;
+    const pkg = findAllowed(String(p.name), allowed);
+    if (pkg !== undefined && p.version !== pkg.version) {
+      problems.push(`adds ${lockLabel(p)}, but FLIGHT allowed ${pkg.version}`);
+    }
+    const source = p.source;
+    const indexOnly =
+      isObject(source) && Object.keys(source).length === 1 && typeof source.registry === "string";
+    if (!indexOnly) problems.push(`adds ${lockLabel(p)} with an unsafe source`);
+  }
   return problems;
 }
 
