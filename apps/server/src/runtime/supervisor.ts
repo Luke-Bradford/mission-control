@@ -49,6 +49,7 @@ import {
   adviceStepOf,
   auditStartRefusedText,
   BLOCKING_SEVERITIES,
+  type BoardItem,
   CANNOT_START,
   CMUX_NEEDS_INPUT_TEXT,
   CODEX_COMMAND,
@@ -101,7 +102,6 @@ import {
   MC_TMP_DIR_NAME,
   MC_TOOLS_NOT_LOADED,
   MCP_PATH,
-  type BoardItem,
   type McToolName,
   type ModelAdvice,
   mainConflictText,
@@ -5194,9 +5194,13 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         try {
           card = (await deps.readCard(info.repo.id, issue)) ?? undefined;
         } catch (e) {
-          throw new SupervisorError(502, `could not read ${info.repo.github}#${issue} from GitHub`, {
-            cause: e,
-          });
+          throw new SupervisorError(
+            502,
+            `could not read ${info.repo.github}#${issue} from GitHub`,
+            {
+              cause: e,
+            },
+          );
         }
         if (card !== undefined) {
           store.replaceBoard(info.repo.id, [
