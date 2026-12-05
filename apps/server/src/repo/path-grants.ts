@@ -25,13 +25,19 @@ export function setRunPathGrants(
   if (paths.length > 0) store.setSetting(RUN_GRANT_KEY(runId), JSON.stringify(paths));
 }
 
+/** Grant decisions up to this id predate the one-shot rule; the store seals them at its first open. */
+const SEALED_KEY = "grant-claims-since";
 const CLAIM_KEY = (decisionId: number): string => `grant-claimed:${decisionId}`;
 
 /** Grant decisions for `ref` that no run has used yet; a decision approves one start. */
 function unclaimedGrants(store: Pick<Store, "flightDecisionsAbout" | "getSetting">, ref: string) {
   return store
     .flightDecisionsAbout("grant", ref)
-    .filter((d) => store.getSetting(CLAIM_KEY(d.id)) === null);
+    .filter(
+      (d) =>
+        d.id > Number(store.getSetting(SEALED_KEY) ?? 0) &&
+        store.getSetting(CLAIM_KEY(d.id)) === null,
+    );
 }
 
 /** The paths FLIGHT's grant decisions for `ref` have approved and no run has used yet. */
