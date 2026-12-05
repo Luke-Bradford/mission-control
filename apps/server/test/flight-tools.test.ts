@@ -201,6 +201,7 @@ import { createMcTools } from "../src/mcp/tools.ts";
 import { stageReviewEvidence } from "../src/pr-evidence/review.ts";
 import { type PrEvidenceStore, prEvidenceStore } from "../src/pr-evidence/store.ts";
 import { runDependencyAllowance } from "../src/repo/dependency-allowance.ts";
+import { externalReviewKey } from "../src/review/external.ts";
 import type { Cmux } from "../src/runtime/cmux.ts";
 import {
   CMUX_DIALOG_CHANGED,
@@ -305,6 +306,7 @@ let engineOn: boolean;
 let lifts: boolean;
 let refuseWith: OperatorRefusal | null = null;
 let rulesNow: RepoRules;
+let rulesRepos: string[];
 /** Set: the repo rules cannot be read. */
 let rulesFail: RepoRulesError | null;
 let startImpl: () => Promise<{ runId: string; branch: string }>;
@@ -436,6 +438,7 @@ beforeEach(() => {
   lifts = true;
   refuseWith = null;
   rulesNow = DEFAULT_REPO_RULES;
+  rulesRepos = [];
   rulesFail = null;
   reorderImpl = async () => ({ ok: true, text: "Changed Priority on the board." });
   startImpl = async () => ({ runId: "", branch: "" });
@@ -653,7 +656,10 @@ beforeEach(() => {
         return { ok: true };
       },
     },
-    rules: async () => rulesFail ?? rulesNow,
+    rules: async (repoId) => {
+      rulesRepos.push(repoId);
+      return rulesFail ?? rulesNow;
+    },
     board: {
       edit: async (...args) => {
         editCalls.push(args);
@@ -8232,6 +8238,103 @@ describe("superuser housekeeping", () => {
     expect(clearanceCalls).toEqual([["r-other", SHA]]);
     expect(ghCalls.some((a) => a.includes("--repo=o/other"))).toBe(true);
     expect(await call("merge_pr", { pr: 12, repo: "nope" })).toHaveProperty("isError", true);
+  });
+  it("merge_pr merges an eligible outside PR in another repo, and touches nothing in FLIGHT's own", async () => {
+    elevated();
+    const other = need(cfg.repos[1]);
+    other.flightPowers = "superuser";
+    other.autonomy = "merge";
+    rulesNow = { ...DEFAULT_REPO_RULES, hardRules: [], hardRulesSet: true };
+    const outside = {
+      repoId: "other",
+      number: 12,
+      title: "Outside",
+      url: "u",
+      branch: "person/change",
+      base: "main",
+      ticket: null,
+      state: "open" as const,
+      isDraft: false,
+      review: null,
+      ci: "passing" as const,
+      createdAt: NOW,
+      updatedAt: NOW,
+      mergedAt: null,
+      headSha: SHA,
+      mergeable: "MERGEABLE" as const,
+    };
+    store.replacePullRequests("other", [outside], NOW);
+    // the same number in FLIGHT's own repo: a regression would find this one
+    store.replacePullRequests("mc", [{ ...outside, repoId: "mc", branch: "person/own" }], NOW);
+    const reviewId = store.requestReview({
+      authorRunId: externalReviewKey("other", 12),
+      repoId: "other",
+      seatId: "retro-1",
+      prNumber: 12,
+      sha: SHA,
+      epoch: 0,
+      attempt: 1,
+      round: 1,
+      at: NOW,
+    });
+    if (reviewId === null) throw new Error("review was not queued");
+    store.setReviewState(reviewId, ["queued"], "running", { at: NOW, runId: "retro:review" });
+    store.recordFindings(reviewId, "retro:review", {
+      verdict: { spec: "pass", quality: "pass" },
+      summary: "Checked.",
+      findings: [],
+      at: NOW,
+    });
+    let merged = false;
+    const facts = {
+      headRefOid: SHA,
+      baseRefOid: SHA_B,
+      changedFiles: 1,
+      reviewDecision: "",
+      mergeable: "MERGEABLE",
+      closingIssuesReferences: [],
+      statusCheckRollup: [
+        { __typename: "CheckRun", name: "check", status: "COMPLETED", conclusion: "SUCCESS" },
+        { __typename: "StatusContext", context: "mc/review", state: "SUCCESS" },
+      ],
+    };
+    const wire = {
+      number: 12,
+      state: "open",
+      draft: false,
+      title: "Outside",
+      body: "Outside.",
+      labels: [],
+      head: { sha: SHA, ref: "person/change", repo: { full_name: "o/other" } },
+      base: { ref: "main", repo: { full_name: "o/other", default_branch: "main" } },
+    };
+    ghImpl = async (a) => {
+      let value: unknown;
+      if (a[0] === "pr" && a[1] === "merge") {
+        merged = true;
+        value = {};
+      } else if (a.includes("--json=state,headRefOid"))
+        value = { state: merged ? "MERGED" : "OPEN", headRefOid: SHA };
+      else if (a[0] === "pr") value = facts;
+      else if (a[1]?.includes("/files?"))
+        value = [[{ filename: "src/example.ts", status: "modified" }]];
+      else value = wire;
+      return { code: 0, stdout: JSON.stringify(value), stderr: "" };
+    };
+    const result = await call("merge_pr", { pr: 12, repo: "other" });
+    expect(result).not.toHaveProperty("isError", true);
+    expect(result.text).toContain("Merged external PR #12");
+    expect(ghCalls.find((a) => a[0] === "pr" && a[1] === "merge")).toEqual([
+      "pr",
+      "merge",
+      "12",
+      "--repo=o/other",
+      "--merge",
+      `--match-head-commit=${SHA}`,
+    ]);
+    expect(ghCalls.some((a) => a.some((x) => x.includes("o/mc")))).toBe(false);
+    expect(new Set(rulesRepos)).toEqual(new Set(["other"]));
+    expect(clearanceCalls).toEqual([]);
   });
   it("refused reruns cost no shared budget", async () => {
     elevated();
