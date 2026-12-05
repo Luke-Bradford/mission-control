@@ -1232,8 +1232,8 @@ the start cannot prove it stays inside the area (for example `apps/**/server/**`
 A seat that needs a package added or upgraded asks FLIGHT with `mc ask_flight`. The commit tool's refusal of
 `package.json` or `pnpm-lock.yaml` names this route. FLIGHT decides, then calls
 `mc allow_dependency { runId, files, packages, basis }`:
-- `files` lists the manifest and lockfile paths. Only files named `package.json` or `pnpm-lock.yaml`
-  can be listed, nested ones included.
+- `files` lists the manifest and lockfile paths. Only files named `package.json`, `pnpm-lock.yaml`,
+  `pyproject.toml` or `uv.lock` can be listed, nested ones included.
 - `packages` lists each package with its exact SemVer version (no range, no leading zero) and its
   licence, such as `{ name: "hyparquet", version: "1.33.2", licence: "MIT" }`.
 
@@ -1254,6 +1254,16 @@ accepts an allowed file only when its change affects just the named packages:
   to a named package's allowed version. Other records must stay exactly as they were. Its
   `overrides` entries may change only for named packages at their exact allowed versions. Any
   change to another top-level key, such as `settings`, is refused.
+
+For a Python repo (uv), the seat runs `uv add <name>==<version>` and commits `pyproject.toml` and
+`uv.lock`. Names are lower case, as in `packages`:
+- **A `pyproject.toml`** may gain or move requirements for named packages in `project.dependencies`,
+  `project.optional-dependencies`, `dependency-groups` or `tool.uv.dev-dependencies`, written as `name`,
+  `name==V`, `name>=V` or `name~=V` (V the named version; extras allowed). Any other change is refused.
+- **A `uv.lock`** may gain `[[package]]` records, each from an index the lock already uses (PyPI for a
+  new lock) with every sdist and wheel an https URL, with a hash, on a host the lock already downloads
+  from (the named package at its named version), and the project's own record may gain entries for named
+  packages. An existing record stays exactly as it was; other top-level keys cannot change.
 
 The push's stray check counts the allowed files as granted. The PR body gets an `## Added
 dependencies` section, with each added package's version and licence as allowed when its commit

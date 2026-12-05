@@ -97,6 +97,8 @@ import {
   isManifest,
   isProtectedPath,
   isPrRefsLine,
+  isPyproject,
+  isUvLock,
   lessonCommsText,
   lessonProposedText,
   lessonSecretText,
@@ -202,6 +204,7 @@ import {
   pushPrDoneText,
   pushReferenceText,
   pushSecretText,
+  pyprojectChange,
   REPO_LESSON_MAX,
   REVERT_STRAYS,
   REVIEW_CHECK_IDS,
@@ -235,6 +238,7 @@ import {
   specialPathsText,
   stepUpAdvice,
   unclosedMarkdown,
+  uvLockProblems,
   VERDICTS,
   withSection,
 } from "@mc/core";
@@ -2651,10 +2655,16 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
           const after = await read(`:${p}`);
           let problems: string[];
           if (after === null) problems = ["is deleted"];
-          else if (isManifest(p)) {
-            const change = manifestChange(before, after, allowance.packages);
+          else if (isManifest(p) || isPyproject(p)) {
+            const change = (isManifest(p) ? manifestChange : pyprojectChange)(
+              before,
+              after,
+              allowance.packages,
+            );
             problems = change.problems;
             depsAdded.push(...change.added);
+          } else if (isUvLock(p)) {
+            problems = uvLockProblems(before, after, allowance.packages);
           } else {
             const parsed = (text: string | null): unknown => {
               if (text === null) return null;
