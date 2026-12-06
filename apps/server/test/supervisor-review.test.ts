@@ -2146,6 +2146,23 @@ describe("a run set aside in review", () => {
     expect(store.run(runId)).toMatchObject({ endedAt: null });
   });
 
+  it("wakeRun keeps the resume time for the carry-on line only when asked to (carryOn)", async () => {
+    for (const carryOn of [false, true]) {
+      const { sup, runId } = await idleRun();
+      store.setRunLoop(runId, NEW_LOOP);
+      await sup.setAside(runId);
+      store.setRunLoop(runId, {
+        ...NEW_LOOP,
+        hold: { kind: null, reason: null, ended: false, worktree: wt(), wake: true },
+      });
+      await sup.wakeRun(runId, { carryOn });
+      const resumedAt = sup.seatFacts("guido-1")?.resumedAt ?? null;
+      if (carryOn) expect(resumedAt).not.toBeNull();
+      else expect(resumedAt).toBeNull();
+      await sup.endRun("guido-1", { hold: true });
+    }
+  });
+
   it("wakeRun keeps the crash that the seat was in as an Activity row", async () => {
     const { sup, runId } = await aside(false);
     const other = await sup.startRun("guido-1", 43, { loop: NEW_LOOP });
