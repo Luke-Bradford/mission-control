@@ -5302,47 +5302,6 @@ describe("the engine runs reviews", () => {
     expect(h.sent[0]?.text).toContain("Bot check: https://ci.example/review");
   });
 
-  it("keeps a repo-bot review split into several findings reported across passes", async () => {
-    const repo = need(config.repos[0]);
-    repo.review = {
-      kind: "repo-bot",
-      check: "Claude Code Review",
-      verdict: "comment",
-      actor: "claude[bot]",
-    };
-    report();
-    await h.engine.reconcileRun(RUN);
-    const part = (n: number) => ({
-      file: "apps/server/src/example.ts",
-      line: n,
-      summary: `Part ${n} of 2`,
-      scenario: "The bot found a problem.",
-      fix: "Fix it.",
-    });
-    setPr({
-      ci: "passing",
-      checks: [
-        {
-          name: "Claude Code Review",
-          state: "passing",
-          kind: "check",
-          conclusion: "success",
-          attempt: 1,
-          url: null,
-        },
-      ],
-      repoBotReview: {
-        actor: "claude[bot]",
-        sha: SHA,
-        verdict: "changes",
-        findings: [part(1), part(2)],
-      },
-    });
-    for (let i = 0; i < 4; i++) await h.engine.reconcileRun(RUN);
-    expect(reviewRows()).toMatchObject([{ seatId: "repo-bot", state: "reported", blocking: 2 }]);
-    expect(h.sent).toHaveLength(1);
-  });
-
   it("marks a green draft ready on a repo-bot repo with superuser powers, before any verdict", async () => {
     const repo = need(config.repos[0]);
     repo.review = {
@@ -9502,6 +9461,53 @@ describe("the engine runs reviews", () => {
       await h.engine.reconcileRun(RUN);
       expect(h.wakes).toEqual([RUN]);
       expect(sentKeys()).toEqual([wakeDue(first().id)]);
+    });
+
+    it("a repo-bot review split into several findings stays reported and wakes the set-aside run once", async () => {
+      const repo = need(config.repos[0]);
+      repo.review = {
+        kind: "repo-bot",
+        check: "Claude Code Review",
+        verdict: "comment",
+        actor: "claude[bot]",
+      };
+      h.asideOn = true;
+      seatIdle(RUN);
+      store.setSeatSession({ ...need(store.seatSession(SEAT)), worktree: WT });
+      report();
+      await h.engine.reconcileRun(RUN);
+      const part = (n: number) => ({
+        file: "apps/server/src/example.ts",
+        line: n,
+        summary: `Part ${n} of 2`,
+        scenario: "The bot found a problem.",
+        fix: "Fix it.",
+      });
+      setPr({
+        ci: "passing",
+        checks: [
+          {
+            name: "Claude Code Review",
+            state: "passing",
+            kind: "check",
+            conclusion: "success",
+            attempt: 1,
+            url: null,
+          },
+        ],
+        repoBotReview: {
+          actor: "claude[bot]",
+          sha: SHA,
+          verdict: "changes",
+          findings: [part(1), part(2)],
+        },
+      });
+      await h.engine.reconcileRun(RUN);
+      expect(h.asides).toEqual([RUN]);
+      for (let i = 0; i < 4; i++) await h.engine.reconcileRun(RUN);
+      expect(reviewRows()).toMatchObject([{ seatId: "repo-bot", state: "reported", blocking: 2 }]);
+      expect(h.wakes).toEqual([RUN]);
+      expect(h.sent).toHaveLength(1);
     });
 
     it("waits for a busy seat, and comes back when the other run ends", async () => {
