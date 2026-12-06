@@ -222,16 +222,25 @@ export const REVIEW_NOT_WANTED = "the review is no longer wanted";
 export const notReviewSeatText = (call: string): string => `${call} is not a review seat`;
 export const DIFF_CUT_LINE = "\n[cut at 1 MiB: read the changed files for the rest]\n";
 
+/** Rework: a finding names one line; its class (every case of the same problem in the diff) is the fix. */
+export const FIX_CLASS_TEXT =
+  "Fix the whole class of each finding across the full diff, not only the cited line: for a nullable column, check every nullable column; for an aggregate, every aggregate.";
+/** A repo-bot repo's bot blocks again on the next case of the same problem; push only after a self-review. */
+export const REPO_BOT_SELF_REVIEW_TEXT =
+  "Before you push, review the full diff against the repo review bot's own review prompt (the workflow file behind its check, under .github/workflows) and fix anything it would mark BLOCKING or WARNING.";
+
 /** RETRO's blocking findings as a numbered, implementable list for the author seat. */
 export function fixText(i: {
   retro: string;
   sha: string;
   findings: readonly ReviewFinding[];
   reportPermalink?: string;
+  /** The repo's own review bot gates its PRs: add the self-review step. */
+  repoBot?: boolean;
 }): string {
   const ordered = BLOCKING_SEVERITIES.flatMap((s) => i.findings.filter((f) => f.severity === s));
   const n = ordered.length;
-  const head = `${i.retro} reviewed ${i.sha.slice(0, 7)} and found ${n} ${n === 1 ? "issue" : "issues"} to resolve before this PR can merge. Please address each finding below, or explain in your evidence note why you think it should not change. Commit any fix with mc commit, then call mc report_evidence and say what changed or which finding you are responding to and why. ${i.retro} will review the response.`;
+  const head = `${i.retro} reviewed ${i.sha.slice(0, 7)} and found ${n} ${n === 1 ? "issue" : "issues"} to resolve before this PR can merge. Please address each finding below, or explain in your evidence note why you think it should not change. ${FIX_CLASS_TEXT}${i.repoBot ? ` ${REPO_BOT_SELF_REVIEW_TEXT}` : ""} Commit any fix with mc commit, then call mc report_evidence and say what changed or which finding you are responding to and why. ${i.retro} will review the response.`;
   const entries = ordered.map(
     (f, k) =>
       `${k + 1}. [${f.severity}] ${f.line === 0 ? f.file : `${f.file}:${f.line}`} — ${f.summary}\n   Why: ${f.scenario}\n   Suggested fix: ${f.fix}`,

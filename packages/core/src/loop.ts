@@ -1946,6 +1946,7 @@ function dueLine(s: LoopSnapshot, loop: RunLoop): LoopAction | null {
         sha: rv.P,
         findings: rv.R.findings,
         reportPermalink: rv.cur.reportPermalink,
+        ...(s.repoBotReview ? { repoBot: true } : {}),
       }),
     };
   }

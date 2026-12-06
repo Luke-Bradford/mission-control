@@ -103,7 +103,7 @@ const input: BriefInput = {
 };
 
 const WRITER_CLOSE =
-  "Commit with the mc commit tool, never git. When the ticket's work is done and committed, call mc report_evidence with a short note of what changed and how to deploy it and one doneWhen entry for each line of the ticket's ## Done when (met with its evidence, a test name, a file or a measurement; or not met with the reason). Mission Control refuses a report that leaves a line out. Mission Control pushes, opens the draft PR and runs CI; it messages you if CI fails. For a review comment, fix it, commit, and report again. Write package names without the @ (mc/core, not @mc/core); a bare @name reads as a mention and is refused. Ask FLIGHT with mc ask_flight only for a decision you cannot make. Call FLIGHT with mc call_flight { reason, ref } when you are blocked on something outside your area, need a decision you cannot make, or dispute a finding; it wakes within 5 minutes.";
+  "Commit with the mc commit tool, never git. When the ticket's work is done and committed, call mc report_evidence with a short note of what changed and how to deploy it and one doneWhen entry for each line of the ticket's ## Done when (met with its evidence, a test name, a file or a measurement; or not met with the reason). Mission Control refuses a report that leaves a line out. Mission Control pushes, opens the draft PR and runs CI; it messages you if CI fails. For a review comment, fix it, commit, and report again. Fix the whole class of each finding across the full diff, not only the cited line: for a nullable column, check every nullable column; for an aggregate, every aggregate. Write package names without the @ (mc/core, not @mc/core); a bare @name reads as a mention and is refused. Ask FLIGHT with mc ask_flight only for a decision you cannot make. Call FLIGHT with mc call_flight { reason, ref } when you are blocked on something outside your area, need a decision you cannot make, or dispute a finding; it wakes within 5 minutes.";
 const READONLY_CLOSE =
   "You read and report; you cannot commit, push or open PRs. Ask FLIGHT with mc ask_flight if you need a decision. Call FLIGHT with mc call_flight { reason, ref } when you are blocked on something outside your area, need a decision you cannot make, or dispute a finding; it wakes within 5 minutes. Reply with your findings, starting with DONE.";
 const OLD_CLOSE =
@@ -111,6 +111,10 @@ const OLD_CLOSE =
 
 describe("ticketBrief path grant", () => {
   it("names the files FLIGHT approved beyond the area, and only when there are some", () => {
+    expect(ticketBrief(input)).not.toContain("repo review bot's own review prompt");
+    expect(ticketBrief({ ...input, repoBot: true })).toContain(
+      "review the full diff against the repo review bot's own review prompt",
+    );
     expect(ticketBrief(input)).not.toContain("FLIGHT also approved");
     expect(ticketBrief({ ...input, granted: [] })).not.toContain("FLIGHT also approved");
     expect(ticketBrief({ ...input, granted: ["package.json", ".gitignore"] })).toContain(
