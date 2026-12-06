@@ -4,8 +4,8 @@
  */
 import {
   type BoardItem,
-  dependsOn,
   type DependencyWait,
+  dependsOn,
   type FlightBlocked,
   hudColumnOf,
   type PullRequestView,
