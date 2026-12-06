@@ -1253,9 +1253,8 @@ function namesOnlyCommit(body: string, headSha: string): boolean {
   return refs.every((ref) => head.startsWith(ref));
 }
 
-/** A bot's login: GitHub Apps end in "[bot]", and Actions comments as "github-actions". */
-const isBotLogin = (login: string): boolean =>
-  login === "github-actions" || login.endsWith("[bot]");
+/** Who posts a check-verdict bot's findings when the policy names no actor: Actions workflows. */
+const DEFAULT_CHECK_BOT_ACTOR = "github-actions";
 
 /**
  * For a repo whose bot is judged by its check (not by a review or comment from a named actor), the
@@ -1273,8 +1272,9 @@ function checkBotComment(
   if (policy === undefined || policy.verdict === "comment" || headSha === null) return null;
   const comments = path(n, "comments", "nodes");
   if (!Array.isArray(comments)) return null;
+  const actor = policy.actor ?? DEFAULT_CHECK_BOT_ACTOR;
   const comment = comments.findLast((candidate) => {
-    if (!isObj(candidate) || !isBotLogin(str(path(candidate, "author", "login"), ""))) return false;
+    if (!isObj(candidate) || str(path(candidate, "author", "login"), "") !== actor) return false;
     const body = str(candidate.body, "").trim();
     if (body === "") return false;
     return (
@@ -1287,7 +1287,7 @@ function checkBotComment(
   if (!isObj(comment)) return null;
   const body = str(comment.body, "").trim();
   return {
-    actor: str(path(comment, "author", "login"), ""),
+    actor,
     sha: headSha,
     verdict: "changes",
     findings: [

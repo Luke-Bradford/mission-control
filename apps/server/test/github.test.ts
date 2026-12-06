@@ -2166,6 +2166,47 @@ describe("collectGithub pull requests", () => {
     });
   });
 
+  it("sends the check bot's findings, not a newer comment from another bot", async () => {
+    const head = "a".repeat(40);
+    const botRepo = {
+      ...repo,
+      review: { kind: "repo-bot" as const, check: "Claude Code Review", verdict: "check" as const },
+    };
+    const findings = `Review of ${head}\n1. Guard the empty list in app/a.py`;
+    const { gql } = stub({
+      prPages: [
+        prPage([
+          pull(10, {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    oid: head,
+                    statusCheckRollup: {
+                      state: "FAILURE",
+                      contexts: { nodes: [checkRun("Claude Code Review", "FAILURE")] },
+                    },
+                  },
+                },
+              ],
+            },
+            comments: {
+              nodes: [
+                { author: { login: "github-actions" }, body: findings },
+                { author: { login: "dependabot[bot]" }, body: `Bumped a dependency (${head})` },
+              ],
+            },
+          }),
+        ]),
+      ],
+    });
+    await collectGithub(botRepo, store, gql, NOW);
+    expect(prs()[0]?.repoBotReview).toMatchObject({
+      actor: "github-actions",
+      findings: [{ scenario: findings, fix: findings }],
+    });
+  });
+
   it("classifies current-head bot comment verdict markers", async () => {
     const head = "a".repeat(40);
     const botRepo = {
