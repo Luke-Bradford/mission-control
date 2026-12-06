@@ -2,6 +2,7 @@ import {
   type BoardItem,
   columnOf,
   FLIGHT_MAIN_SETTING,
+  fixText,
   hudColumnOf,
   PR_MAX_PAGES,
   PR_PAGE_SIZE,
@@ -2113,6 +2114,174 @@ describe("collectGithub pull requests", () => {
       actor: "claude[bot]",
       sha: head,
       verdict: "approved",
+    });
+  });
+
+  it("carries the bot's PR comment for a check-verdict repo, so the author can read what to change", async () => {
+    const head = "a".repeat(40);
+    const botRepo = {
+      ...repo,
+      review: { kind: "repo-bot" as const, check: "Claude Code Review", verdict: "check" as const },
+    };
+    const { gql } = stub({
+      prPages: [
+        prPage([
+          pull(10, {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    oid: head,
+                    statusCheckRollup: {
+                      state: "FAILURE",
+                      contexts: { nodes: [checkRun("Claude Code Review", "FAILURE")] },
+                    },
+                  },
+                },
+              ],
+            },
+            comments: {
+              nodes: [
+                { author: { login: "person" }, body: `${head} please look` },
+                {
+                  author: { login: "github-actions" },
+                  body: `Review of ${head}\n1. Guard the empty list in app/a.py`,
+                },
+              ],
+            },
+          }),
+        ]),
+      ],
+    });
+    await collectGithub(botRepo, store, gql, NOW);
+    expect(prs()[0]?.repoBotReview).toMatchObject({
+      sha: head,
+      verdict: "changes",
+      findings: [
+        {
+          summary: "The repository bot requested changes.",
+          scenario: `Review of ${head}\n1. Guard the empty list in app/a.py`,
+          fix: `Review of ${head}\n1. Guard the empty list in app/a.py`,
+        },
+      ],
+    });
+  });
+
+  it("sends the check bot's findings, not a newer comment from another bot", async () => {
+    const head = "a".repeat(40);
+    const botRepo = {
+      ...repo,
+      review: { kind: "repo-bot" as const, check: "Claude Code Review", verdict: "check" as const },
+    };
+    const findings = `Review of ${head}\n1. Guard the empty list in app/a.py`;
+    const { gql } = stub({
+      prPages: [
+        prPage([
+          pull(10, {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    oid: head,
+                    statusCheckRollup: {
+                      state: "FAILURE",
+                      contexts: { nodes: [checkRun("Claude Code Review", "FAILURE")] },
+                    },
+                  },
+                },
+              ],
+            },
+            comments: {
+              nodes: [
+                { author: { login: "github-actions" }, body: findings },
+                { author: { login: "dependabot[bot]" }, body: `Bumped a dependency (${head})` },
+              ],
+            },
+          }),
+        ]),
+      ],
+    });
+    await collectGithub(botRepo, store, gql, NOW);
+    expect(prs()[0]?.repoBotReview).toMatchObject({
+      actor: "github-actions",
+      findings: [{ scenario: findings, fix: findings }],
+    });
+  });
+
+  describe("a check-verdict bot's PR comment", () => {
+    const head = "a".repeat(40);
+    const collectWith = async (
+      review: { actor?: string },
+      comments: { login: string; body: string }[],
+    ) => {
+      const botRepo = {
+        ...repo,
+        review: {
+          kind: "repo-bot" as const,
+          check: "Claude Code Review",
+          verdict: "check" as const,
+          ...review,
+        },
+      };
+      const { gql } = stub({
+        prPages: [
+          prPage([
+            pull(10, {
+              commits: {
+                nodes: [
+                  {
+                    commit: {
+                      oid: head,
+                      statusCheckRollup: {
+                        state: "FAILURE",
+                        contexts: { nodes: [checkRun("Claude Code Review", "FAILURE")] },
+                      },
+                    },
+                  },
+                ],
+              },
+              comments: {
+                nodes: comments.map((c) => ({ author: { login: c.login }, body: c.body })),
+              },
+            }),
+          ]),
+        ],
+      });
+      await collectGithub(botRepo, store, gql, NOW);
+      return prs()[0]?.repoBotReview;
+    };
+
+    it("reads Actions' comment under either spelling of its login", async () => {
+      for (const login of ["github-actions", "github-actions[bot]"]) {
+        const found = await collectWith({}, [{ login, body: `${head}\n1. Fix a.py` }]);
+        expect(found?.findings[0]?.fix).toBe(`${head}\n1. Fix a.py`);
+      }
+    });
+
+    it("reads a configured custom actor such as claude[bot], and ignores Actions then", async () => {
+      const found = await collectWith({ actor: "claude[bot]" }, [
+        { login: "claude[bot]", body: `${head}\n1. Fix a.py` },
+        { login: "github-actions[bot]", body: `${head} newer` },
+      ]);
+      expect(found).toMatchObject({
+        actor: "claude[bot]",
+        findings: [{ fix: `${head}\n1. Fix a.py` }],
+      });
+    });
+
+    it("keeps a finding that starts past the first 2000 characters", async () => {
+      const body = `${head}\n1. ${"x".repeat(2500)}\n2. LATE-FINDING in b.py`;
+      const found = await collectWith({}, [{ login: "github-actions", body }]);
+      const text = fixText({
+        retro: "RETRO-1",
+        sha: head,
+        findings: (found?.findings ?? []).map((f) => ({
+          ...f,
+          severity: "Important" as const,
+          category: "spec" as const,
+        })),
+      });
+      expect(text).toContain("LATE-FINDING in b.py");
     });
   });
 

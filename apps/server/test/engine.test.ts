@@ -175,7 +175,7 @@ import { defined } from "./defined.ts";
 
 const START = Date.parse("2026-10-21T10:00:00Z");
 const HUB = START + 30 * 60_000;
-const REPO = "mc";
+let REPO = "mc";
 const SEAT = "guido-1";
 const RETRO = "retro-1";
 const KNOWN_SEATS = [SEAT, RETRO, "guido-2", "retro-2", "retro-cx"];
@@ -5292,11 +5292,13 @@ describe("the engine runs reviews", () => {
         file: "apps/server/src/example.ts",
         line: 4,
         summary: "Reject the empty value.",
-        scenario: "The bot found an empty request value.",
+        scenario: "The bot found an empty request value.\nBot check: https://ci.example/review",
         fix: "Reject it at the boundary.",
       },
     ]);
     expect(h.sent[0]?.text).toContain("Reject the empty value.");
+    // the check's log stays as a fallback to the bot's own text
+    expect(h.sent[0]?.text).toContain("Bot check: https://ci.example/review");
   });
 
   it("marks a green draft ready on a repo-bot repo with superuser powers, before any verdict", async () => {
@@ -10237,5 +10239,106 @@ describe("designFailedIn: the head's last design verdict", () => {
         }),
       ),
     ).toBe(true);
+  });
+});
+
+describe("a crew run in a second repo", () => {
+  const SECOND = "ebull";
+
+  beforeEach(async () => {
+    // the shared setup built the run in the first repo: build it again in the second
+    h.engine.stop();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+    REPO = SECOND;
+    dir = mkdtempSync(join(tmpdir(), "mc-engine-"));
+    store = new Store(join(dir, "mc.sqlite"));
+    config = makeConfig();
+    config.crew?.sessions[0]?.seats.push({
+      id: RETRO,
+      role: "RETRO",
+      mode: "scratch",
+      accountId: "claude-main",
+      model: "opus",
+      area: [],
+    });
+    store.replaceBoard(REPO, [item()]);
+    store.upsertRun(run());
+    seatIdle(RUN);
+    h = harness();
+    await h.engine.tick();
+    h.moves.length = 0;
+  });
+
+  afterEach(() => {
+    REPO = "mc";
+  });
+
+  it("sends the seat the numbered findings of a blocking review", async () => {
+    report();
+    await h.engine.reconcileRun(RUN);
+    setPr({ ci: "passing" });
+    await h.engine.reconcileRun(RUN);
+    await h.engine.tick();
+    store.setSeatTurnStarted(SEAT, clock);
+    clock += MIN;
+    const id = defined(store.reviewsOfRun(RUN)[0]).id;
+    const reviewRun = defined(store.review(id)?.runId);
+    expect(
+      store.recordFindings(id, reviewRun, {
+        verdict: { spec: "pass", quality: "fail" },
+        summary: "broken",
+        findings: [
+          {
+            severity: "Important",
+            file: "apps/a.ts",
+            line: 3,
+            summary: "a Important thing",
+            scenario: "it breaks",
+            fix: "change it",
+          },
+        ],
+        at: clock,
+      }),
+    ).toBe(true);
+    for (const l of h.listeners) l({ kind: "findings", seatId: RETRO, runId: reviewRun });
+    for (const l of h.listeners) l({ kind: "idle", seatId: SEAT, runId: RUN, resumed: false });
+    await h.engine.reconcileRun(RUN);
+    expect(h.sent[0]?.key).toBe(`fix:${RUN}:0:${id}`);
+    expect(h.sent[0]?.text).toContain("1. [Important] apps/a.ts:3 — a Important thing");
+  });
+
+  it("wakes a run set aside and sends its seat the findings", async () => {
+    h.asideOn = true;
+    seatIdle(RUN);
+    store.setSeatSession({ ...defined(store.seatSession(SEAT)), worktree: join("/", "wt-aside") });
+    report();
+    await h.engine.reconcileRun(RUN);
+    setPr({ ci: "passing" });
+    await h.engine.reconcileRun(RUN);
+    await vi.waitFor(() => expect(h.asides).toEqual([RUN]));
+    const id = defined(store.reviewsOfRun(RUN)[0]).id;
+    const reviewRun = defined(store.review(id)?.runId);
+    expect(
+      store.recordFindings(id, reviewRun, {
+        verdict: { spec: "pass", quality: "fail" },
+        summary: "broken",
+        findings: [
+          {
+            severity: "Important",
+            file: "apps/a.ts",
+            line: 3,
+            summary: "a Important thing",
+            scenario: "it breaks",
+            fix: "change it",
+          },
+        ],
+        at: clock,
+      }),
+    ).toBe(true);
+    for (const l of h.listeners) l({ kind: "findings", seatId: RETRO, runId: reviewRun });
+    await vi.waitFor(() => expect(h.sent[0]?.key).toBe(`fix:${RUN}:0:${id}`));
+    expect(h.wakes).toEqual([RUN]);
+    expect(h.sent[0]?.text).toContain("1. [Important] apps/a.ts:3 — a Important thing");
   });
 });

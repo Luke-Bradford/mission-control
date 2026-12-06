@@ -11,6 +11,8 @@ import {
   controllerCheckOf,
   type DefectRefs,
   type Escalation,
+  FINDING_FIX_MAX,
+  FINDING_SCENARIO_MAX,
   type GithubRateLimit,
   githubCollector,
   inferTicket,
@@ -1251,6 +1253,77 @@ function namesOnlyCommit(body: string, headSha: string): boolean {
   return refs.every((ref) => head.startsWith(ref));
 }
 
+/** Who posts a check-verdict bot's findings when the policy names no actor: Actions workflows. */
+const DEFAULT_CHECK_BOT_ACTOR = "github-actions";
+
+/** GraphQL names an App's login "claude" where REST says "claude[bot]": compare without the suffix. */
+const botName = (login: string): string => login.replace(/\[bot\]$/, "");
+
+/** Most findings one bot comment is stored as; fixText trims the list to its own budget. */
+const BOT_COMMENT_CHUNKS_MAX = 8;
+
+/** A long bot comment cut into pieces that each fit a finding's fix field, at line breaks where it can. */
+function chunkComment(body: string): string[] {
+  const chunks: string[] = [];
+  let rest = body;
+  while (rest.length > FINDING_FIX_MAX && chunks.length < BOT_COMMENT_CHUNKS_MAX - 1) {
+    const at = rest.lastIndexOf("\n", FINDING_FIX_MAX);
+    const cut = at > FINDING_FIX_MAX / 2 ? at : FINDING_FIX_MAX;
+    chunks.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  chunks.push(rest.slice(0, FINDING_FIX_MAX));
+  return chunks.filter((chunk) => chunk !== "");
+}
+
+/**
+ * For a repo whose bot is judged by its check (not by a review or comment from a named actor), the
+ * bot's newest PR comment on this head: the check only links an Actions log the author cannot open,
+ * and the findings are in the comment. A comment counts for the head when it names it, or was
+ * posted after the head commit and names no other commit.
+ */
+function checkBotComment(
+  repo: CcConfig["repos"][number],
+  n: Record<string, unknown>,
+  headSha: string | null,
+  headCommittedAt: number | null,
+): PullRequestView["repoBotReview"] {
+  const policy = repo.review;
+  if (policy === undefined || policy.verdict === "comment" || headSha === null) return null;
+  const comments = path(n, "comments", "nodes");
+  if (!Array.isArray(comments)) return null;
+  const actor = policy.actor ?? DEFAULT_CHECK_BOT_ACTOR;
+  const comment = comments.findLast((candidate) => {
+    if (
+      !isObj(candidate) ||
+      botName(str(path(candidate, "author", "login"), "")) !== botName(actor)
+    )
+      return false;
+    const body = str(candidate.body, "").trim();
+    if (body === "") return false;
+    return (
+      body.includes(headSha) ||
+      (headCommittedAt !== null &&
+        namesOnlyCommit(body, headSha) &&
+        Date.parse(str(candidate.createdAt, "")) >= headCommittedAt)
+    );
+  });
+  if (!isObj(comment)) return null;
+  const body = str(comment.body, "").trim();
+  return {
+    actor,
+    sha: headSha,
+    verdict: "changes",
+    findings: chunkComment(body).map((chunk, k, all) => ({
+      file: ".github/pull-request",
+      line: 0,
+      summary: `The repository bot requested changes${all.length > 1 ? ` (part ${k + 1} of ${all.length})` : ""}.`,
+      scenario: chunk.slice(0, FINDING_SCENARIO_MAX),
+      fix: chunk,
+    })),
+  };
+}
+
 function repoBotComment(
   repo: CcConfig["repos"][number],
   n: Record<string, unknown>,
@@ -1466,7 +1539,9 @@ function mapPr(
     mergeCommitSha: str(path(n, "mergeCommit", "oid"), "") || null,
     headSha,
     repoBotReview:
-      repoBotReview(repo, n, headSha) ?? repoBotComment(repo, n, headSha, headCommittedAt),
+      repoBotReview(repo, n, headSha) ??
+      repoBotComment(repo, n, headSha, headCommittedAt) ??
+      checkBotComment(repo, n, headSha, headCommittedAt),
     mergeable: lookup(MERGEABLE, n.mergeable),
     isCrossRepository: typeof n.isCrossRepository === "boolean" ? n.isCrossRepository : null,
     author: str(path(n, "author", "login"), "") || null,
