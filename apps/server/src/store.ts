@@ -139,11 +139,15 @@ import { externalReviewKey } from "./review/external-key.ts";
 import { openOlderFindings } from "./review/older-findings.ts";
 import * as attention from "./store/attention.ts";
 import {
+  type AuditTicket,
   auditEventLastSeen,
   auditItems,
+  auditTickets,
+  openAuditTicket,
   recordAuditEvent,
   recordAuditItem,
   recordSilenceAlarm,
+  updateAuditTicket,
 } from "./store/audit.ts";
 import { CommsQueries, cutCommsText } from "./store/comms.ts";
 import { flightQueries } from "./store/flight.ts";
@@ -2137,6 +2141,34 @@ export class Store {
     return Number(done.changes) > 0;
   }
 
+  /** The AUDIT report saved just before report `id` for the repo, or null. */
+  auditReportBefore(repoId: RepoId, id: number): AuditReport | null {
+    return this.auditReportRow(
+      "SELECT * FROM audit_reports WHERE repo_id = ? AND id < ? ORDER BY id DESC LIMIT 1",
+      repoId,
+      id,
+    );
+  }
+
+  /** Records the ticket filed for a repeated Audit finding. */
+  openAuditTicket(t: Parameters<typeof openAuditTicket>[1]): void {
+    openAuditTicket(this.db, t);
+  }
+
+  /** Notes the report that last named a ticket's finding, or marks the ticket resolved. */
+  updateAuditTicket(
+    repoId: RepoId,
+    key: string,
+    change: Parameters<typeof updateAuditTicket>[3],
+  ): void {
+    updateAuditTicket(this.db, repoId, key, change);
+  }
+
+  /** A repo's tickets for repeated Audit findings, open ones first. */
+  auditTickets(repoId: RepoId): AuditTicket[] {
+    return auditTickets(this.db, repoId);
+  }
+
   /** The newest AUDIT report of a repo, or null before the first. */
   latestAuditReport(repoId: RepoId): AuditReport | null {
     return this.auditReportRow(
@@ -2212,8 +2244,8 @@ export class Store {
     return this.auditReportRow("SELECT * FROM audit_reports WHERE run_id = ?", runId);
   }
 
-  private auditReportRow(sql: string, arg: string): AuditReport | null {
-    const row = this.db.prepare(sql).get(arg) as
+  private auditReportRow(sql: string, ...args: (string | number)[]): AuditReport | null {
+    const row = this.db.prepare(sql).get(...args) as
       | {
           id: number;
           repo_id: string;

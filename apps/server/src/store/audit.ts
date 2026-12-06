@@ -67,3 +67,49 @@ export function recordSilenceAlarm(
      ON CONFLICT(kind, subject) DO UPDATE SET state = 'open', detail = excluded.detail, at = excluded.at`,
   ).run(subject, detail, at);
 }
+
+export interface AuditTicket {
+  repoId: string;
+  key: string;
+  issue: number;
+  state: "open" | "resolved";
+  openedAt: number;
+  lastReportId: number;
+}
+
+/** Records the ticket filed for a repeated finding; a resolved row for the key is replaced. */
+export function openAuditTicket(
+  db: DatabaseSync,
+  t: { repoId: string; key: string; issue: number; reportId: number; at: number },
+): void {
+  db.prepare(
+    `INSERT INTO audit_tickets (repo_id, key, issue, state, opened_at, last_report_id, updated_at)
+     VALUES (?, ?, ?, 'open', ?, ?, ?)
+     ON CONFLICT(repo_id, key) DO UPDATE SET issue = excluded.issue, state = 'open',
+       opened_at = excluded.opened_at, last_report_id = excluded.last_report_id,
+       updated_at = excluded.updated_at`,
+  ).run(t.repoId, t.key, t.issue, t.at, t.reportId, t.at);
+}
+
+/** Notes the report that last named an open ticket's finding, or marks the ticket resolved. */
+export function updateAuditTicket(
+  db: DatabaseSync,
+  repoId: string,
+  key: string,
+  change: { reportId: number; at: number; state?: "resolved" },
+): void {
+  db.prepare(
+    `UPDATE audit_tickets SET last_report_id = ?, updated_at = ?, state = COALESCE(?, state)
+     WHERE repo_id = ? AND key = ?`,
+  ).run(change.reportId, change.at, change.state ?? null, repoId, key);
+}
+
+/** A repo's tickets for repeated findings, open ones first. */
+export function auditTickets(db: DatabaseSync, repoId: string): AuditTicket[] {
+  return db
+    .prepare(
+      `SELECT repo_id AS repoId, key, issue, state, opened_at AS openedAt, last_report_id AS lastReportId
+         FROM audit_tickets WHERE repo_id = ? ORDER BY state = 'open' DESC, opened_at DESC`,
+    )
+    .all(repoId) as unknown as AuditTicket[];
+}

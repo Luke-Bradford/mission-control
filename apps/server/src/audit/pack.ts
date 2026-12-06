@@ -39,7 +39,12 @@ const previousOf = (r: AuditReport | null, now: number) =>
         id: r.id,
         hoursAgo: hours(now - r.at),
         verdict: r.verdict,
-        findings: r.findings.map((f) => ({ rank: f.rank, area: f.area, problem: f.problem })),
+        findings: r.findings.map((f) => ({
+          rank: f.rank,
+          area: f.area,
+          ...(f.key === undefined ? {} : { key: f.key }),
+          problem: f.problem,
+        })),
       };
 
 /**
@@ -175,6 +180,14 @@ export function buildAuditPack(i: {
       i.config.repos.map((r) => r.id),
       since,
     ),
+    // the tickets the hub filed for repeated findings: the next report says whether each measure moved
+    tickets:
+      repoId === ""
+        ? []
+        : store
+            .auditTickets(repoId)
+            .filter((t) => t.state === "open")
+            .map((t) => ({ key: t.key, issue: t.issue, hoursOpen: hours(now - t.openedAt) })),
     previous: previousOf(repoId === "" ? null : store.latestAuditReport(repoId), now),
   });
 }

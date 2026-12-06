@@ -549,6 +549,7 @@ describe("report_audit", () => {
   const finding = (rank: number, over: Record<string, unknown> = {}) => ({
     rank,
     area: "flow",
+    key: `measure-${rank}:mc`,
     problem: `problem ${rank}`,
     evidence: "1 of 4 build seats is running; Ready has 0 and Backlog 12",
     cause: "nothing was promoted",
@@ -577,7 +578,11 @@ describe("report_audit", () => {
 
   it("saves one report, ranked, emits agents and ends the run; a second call is refused", async () => {
     const ended: string[] = [];
-    const ts = auditTools({ onAudited: (_s, r) => ended.push(r) });
+    const filed: number[][] = [];
+    const ts = auditTools({
+      onAudited: (_s, r) => ended.push(r),
+      onAuditSaved: (r) => filed.push(r.findings.map((f) => f.rank)),
+    });
     const out = await call(ts, {
       verdict: "One of four build seats is working.",
       findings: [finding(2), finding(1, { owner: "operator" })],
@@ -590,11 +595,23 @@ describe("report_audit", () => {
       [2, "problem 2", "flight"],
     ]);
     expect(saved?.at).toBe(NOW);
+    expect(saved?.findings.map((f) => f.key)).toEqual(["measure-1:mc", "measure-2:mc"]);
+    expect(filed).toEqual([[1, 2]]);
     expect(emitted).toContain("agents");
     expect(ended).toEqual([AUDIT_RUN]);
     const again = await call(ts, { verdict: "v", findings: [] });
     expect(again).toMatchObject({ isError: true, text: MC_AUDIT_ALREADY });
     expect(ended).toEqual([AUDIT_RUN]);
+  });
+
+  it("refuses a finding without a key or with a malformed one", async () => {
+    const ts = auditTools();
+    const { key: _k, ...keyless } = finding(1);
+    for (const f of [keyless, finding(1, { key: "Has Spaces" })]) {
+      const out = await call(ts, { verdict: "v", findings: [f] });
+      expect(out.isError).toBe(true);
+    }
+    expect(store.auditReportOfRun(AUDIT_RUN)).toBeNull();
   });
 
   it("is the AUDIT seat's only way out: it is not offered messages, FLIGHT or report_evidence", () => {
