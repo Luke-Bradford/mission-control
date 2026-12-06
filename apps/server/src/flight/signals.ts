@@ -1010,6 +1010,16 @@ export function recordSeatCall(store: Store, repo: string, call: SeatCall): bool
   return true;
 }
 
+let lastHubCallAt = 0;
+/**
+ * A millisecond no other hub call has used: a call's signal key is seat:at, so two hub calls in
+ * one millisecond would overwrite each other. Shared by every caller that calls as `hub`.
+ */
+export function hubCallAt(now: number): number {
+  lastHubCallAt = Math.max(now, lastHubCallAt + 1);
+  return lastHubCallAt;
+}
+
 /**
  * Records a seat's call where FLIGHT reads its wake facts. Calls from another crew session must
  * not stay in that session's repository signal record, because FLIGHT watches its own session.

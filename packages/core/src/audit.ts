@@ -530,9 +530,18 @@ export const auditHrefOk = (href: string): boolean => {
   }
 };
 
+/** A finding key: the measure and what it is about, such as `ci-first-pass:autonomy-engine`. */
+export const AUDIT_FINDING_KEY = /^[a-z0-9][a-z0-9._-]*(:[a-z0-9._-]+)*$/;
+export const AUDIT_FINDING_KEY_MAX = 80;
+/** The Priority and board column a ticket for a repeated finding is filed with. */
+export const AUDIT_REPEAT_PRIORITY = "P1";
+export const AUDIT_REPEAT_COLUMN = "Ready" as const;
+
 export interface AuditReportFinding {
   rank: number;
   area: AuditReportArea;
+  /** Names the measure; the same key in two consecutive reports of one area is a repeat. Absent on reports saved before keys. */
+  key?: string;
   problem: string;
   evidence: string;
   cause: string;
@@ -568,3 +577,52 @@ export const auditNoteText = (written: string, next: string): string =>
   `AUDIT's report, written ${written}. Next by ${next}.`;
 export const MC_AUDIT_NO_REPORT =
   "No AUDIT report yet. Until the first one, these are the hub's own checks.";
+
+/** A finding in the report before this one, matched by area and key. */
+export const auditRepeatOf = (
+  previous: AuditReport | null,
+  f: AuditReportFinding,
+): AuditReportFinding | null =>
+  f.key === undefined
+    ? null
+    : (previous?.findings.find((p) => p.key === f.key && p.area === f.area) ?? null);
+
+/** The title of the ticket a repeated finding becomes. */
+export const auditRepeatTitle = (f: AuditReportFinding): string =>
+  `Audit finding repeats: ${f.problem}`.slice(0, 120);
+
+const evidenceLine = (label: string, report: AuditReport, f: AuditReportFinding): string =>
+  `- ${label} (report ${report.id}, ${new Date(report.at).toISOString()}): ${f.evidence}`;
+
+/** The body of a new ticket: outcome, evidence from both reports, and when it is done. */
+export function auditRepeatBody(
+  f: AuditReportFinding,
+  now: { report: AuditReport; finding: AuditReportFinding },
+  before: { report: AuditReport; finding: AuditReportFinding },
+): string {
+  return [
+    "## Outcome",
+    `The measure \`${f.key}\` (${f.area}) is fixed: ${f.problem} Audit's next report no longer names it.`,
+    "",
+    "## Why",
+    `Audit named this finding in two reports in a row. Likely cause, as Audit saw it: ${f.cause}`,
+    "",
+    "## Evidence",
+    evidenceLine("Earlier", before.report, before.finding),
+    evidenceLine("Latest", now.report, now.finding),
+    "",
+    "## Done when",
+    `- [ ] The measure \`${f.key}\` has moved toward its target, shown by the figures in Audit's next report.`,
+    "- [ ] Close this ticket only with a merged change, or a written reason the next Audit report checks.",
+    "",
+    `Filed by Mission Control from the Audit key \`${f.key}\`.`,
+  ].join("\n");
+}
+
+/** The comment a later report adds to the ticket that is still open. */
+export const auditRepeatUpdate = (report: AuditReport, f: AuditReportFinding): string =>
+  `Audit report ${report.id} names \`${f.key}\` again.\n\n${evidenceLine("Latest", report, f)}`;
+
+/** The comment when a report no longer names the finding. */
+export const auditRepeatResolved = (report: AuditReport, key: string): string =>
+  `Resolved: Audit report ${report.id} (${new Date(report.at).toISOString()}) no longer names \`${key}\`.`;

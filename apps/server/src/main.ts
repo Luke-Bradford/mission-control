@@ -43,7 +43,9 @@ import { buildApp, crewGuardDeps } from "./api.ts";
 import { LocalNotifications } from "./attention/local-notifications.ts";
 import { releaseWaitingOperator } from "./attention/needs-you-actions.ts";
 import { buildAuditPack } from "./audit/pack.ts";
+import { fileAuditRepeats } from "./audit/repeats.ts";
 import { AUDIT_TICK_MS, auditTick } from "./audit/timer.ts";
+import { activeAway } from "./away.ts";
 import { routineBriefChoices } from "./brief/routine.ts";
 import { ChangeBus } from "./bus.ts";
 import { CliHold } from "./cli/update.ts";
@@ -104,8 +106,10 @@ import { hudShotStore } from "./flight/hud-store.ts";
 import { MergeConflicts } from "./flight/merge-conflicts.ts";
 import { deliversToFlight, readFlightMode } from "./flight/mode.ts";
 import { operatorCall } from "./flight/operator-call.ts";
+import { createPickRefill } from "./flight/pick-refill.ts";
 import { flightSeat } from "./flight/seat.ts";
 import { idleSeatWake, recordSeatCallForFlight } from "./flight/signals.ts";
+import { createHubSweep, SWEEP_EVERY_MS as HUB_SWEEP_EVERY_MS } from "./flight/sweep.ts";
 import { createCrewTidy } from "./flight/tidy.ts";
 import { createFlightTools } from "./flight/tools.ts";
 import { createFlightWatch } from "./flight/watch.ts";
@@ -963,6 +967,33 @@ export async function main(): Promise<void> {
     onEvidence: (seatId, runId) => supervisor.emitEvidence(seatId, runId),
     onFindings: (seatId, runId) => supervisor.emitFindings(seatId, runId),
     onPlanned: (_s, runId) => supervisor.endRunByEngine(runId),
+    onAuditSaved: (report) => {
+      fileAuditRepeats(
+        {
+          config,
+          store,
+          gh,
+          cwd: crewDir(dbPath),
+          board: engineBoard,
+          canWrite: () =>
+            engine.status().on && !activeAway(store, Date.now(), config.operator.timezone),
+          textAllowed: async (text, repoGithub, issue) => {
+            const problem = prTextProblem(text, {
+              repo: repoGithub,
+              issue,
+              known: await readKnown(mcDeps, "external_review"),
+              label: "Audit ticket",
+            });
+            return problem?.problem ?? null;
+          },
+          now: Date.now,
+          log,
+        },
+        report,
+      ).catch((e: unknown) => {
+        log(`audit: filing repeats failed: ${e instanceof Error ? e.message : String(e)}`);
+      });
+    },
     onAudited: (_s, runId) => {
       supervisor.endRunByEngine(runId).catch((e: unknown) => {
         log(
@@ -1476,6 +1507,23 @@ export async function main(): Promise<void> {
     clearStartupNotice: () => store.setSetting(HUB_WATCHDOG_RESTART_SETTING, ""),
   });
 
+  const pickRefill = createPickRefill({
+    config,
+    store,
+    enabled: () => engineOn,
+    rules: engineRules,
+    fetchBody: async (repoId, issue) => {
+      const repo = config.repos.find((r) => r.id === repoId);
+      if (repo === undefined) return null;
+      return fetchTicket(repo, issue, makeGql(await githubToken()));
+    },
+    board: engineBoard,
+    hubLogin,
+    now: Date.now,
+    log: (line) => log(line),
+    attention: () => bus.emit("attention"),
+  });
+
   // Update runs in this process's own checkout, and never on a preview server.
   const updater =
     hubRoot === null
@@ -1723,6 +1771,7 @@ export async function main(): Promise<void> {
       stopFocusRetry();
       offInstructionNotices();
       flightWatch.stop();
+      pickRefill.stop();
       sessionWatch.stop();
       engine.stop();
       await scheduler.stop();
@@ -1836,6 +1885,24 @@ export async function main(): Promise<void> {
     trackTimer(setInterval(everyTenMinutes, TIDY_EVERY_MS)).unref();
     trackTimer(setInterval(quietly("sweep", tidy.sweep), SWEEP_EVERY_MS)).unref();
     trackTimer(setTimeout(quietly("sweep", tidy.sweep), TIDY_EVERY_MS)).unref();
+    // Each hour, one cheap pass for what the controller used to check by hand; FLIGHT is woken only for a finding.
+    const hubSweep = createHubSweep({
+      config,
+      store,
+      gh,
+      cwd: crewDir(dbPath),
+      branches: branchTidy,
+      worktrees: crewTidy,
+      attention: () => bus.emit("attention"),
+      log: (line) => log(line),
+    });
+    const hourly = () => {
+      hubSweep.run().catch((e: unknown) => {
+        log(`hub sweep failed: ${e instanceof Error ? e.message : String(e)}`);
+      });
+    };
+    trackTimer(setInterval(hourly, HUB_SWEEP_EVERY_MS)).unref();
+    trackTimer(setTimeout(hourly, 5 * 60_000)).unref();
   }
   // Local only: pictures, evidence and scratch of finished work are removed from the data folder.
   if (!preview) {
@@ -1955,6 +2022,7 @@ export async function main(): Promise<void> {
   trackTimer(setTimeout(() => void leftovers(), 5_000)).unref();
   crewReloader.start();
   flightWatch.start();
+  pickRefill.start();
   stopDiscovery = startCodexDiscovery({
     config,
     bus,

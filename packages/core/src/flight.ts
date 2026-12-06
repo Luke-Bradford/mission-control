@@ -1117,6 +1117,21 @@ export const FLIGHT_IDLE_SEAT_AGAIN_MAX_MS = 8 * 60 * 60_000;
 /** How long after FLIGHT was last told of an idle crew it is told again, by how often it has been. */
 export const idleAgainGap = (repeats: number): number =>
   Math.min(FLIGHT_IDLE_SEAT_AGAIN_MS * 2 ** Math.max(0, repeats), FLIGHT_IDLE_SEAT_AGAIN_MAX_MS);
+/**
+ * A repo whose pick column is empty while a developer seat is idle and promotable backlog waits
+ * wakes FLIGHT with a promote order after this long (#2515).
+ */
+export const FLIGHT_PICK_EMPTY_WAKE_MS = 10 * 60_000;
+/** The "Promote now" call repeats this often while the column stays empty and a seat idle (#2515). */
+export const FLIGHT_PICK_WAKE_REPEAT_MS = 60 * 60_000;
+/** The hub promotes the top cards itself once the column has stayed empty this long (#2515). */
+export const FLIGHT_PICK_EMPTY_PROMOTE_MS = 30 * 60_000;
+/** A card In progress with no live run or PR for this long is returned to the pick column by FLIGHT (#2515). */
+export const FLIGHT_STUCK_IN_PROGRESS_MS = 2 * 60 * 60_000;
+/** How often the hub looks at every repo's pick column. */
+export const FLIGHT_PICK_REFILL_TICK_MS = 60_000;
+/** The setting that keeps when each repo's pick column emptied and what FLIGHT was told. */
+export const FLIGHT_PICK_REFILL_SETTING = "flight.pick-refill";
 /** A park this old, still unsettled, is a wake reason. */
 export const FLIGHT_OLD_PARK_MS = 15 * 60_000;
 /** A PR green and reviewed that has not merged for this long is a wake reason. */

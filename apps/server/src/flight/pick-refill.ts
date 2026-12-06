@@ -1,0 +1,363 @@
+/**
+ * Keeps each repo's pick column from staying empty while developer seats idle and the backlog has
+ * work (#2515). An empty column with an idle seat and promotable cards wakes FLIGHT with a promote
+ * order after 10 minutes; after 30 the hub moves the top cards to the column itself. Cards In
+ * progress with no live run are listed for FLIGHT to return. The only GitHub write is a card's
+ * Status move, the one FLIGHT already makes under `promote_backlog`.
+ */
+import {
+  areaLabelsFor,
+  areaLabelsOf,
+  type BoardItem,
+  claimedByOther,
+  FLIGHT_PICK_EMPTY_PROMOTE_MS,
+  FLIGHT_PICK_EMPTY_WAKE_MS,
+  FLIGHT_PICK_REFILL_SETTING,
+  FLIGHT_PICK_REFILL_TICK_MS,
+  FLIGHT_PICK_WAKE_REPEAT_MS,
+  FLIGHT_STUCK_IN_PROGRESS_MS,
+  hudColumnOf,
+  inLane,
+  planHolds,
+  priorityRank,
+  type RepoRules,
+  seatDef,
+  WAITING_OPERATOR_LABEL,
+} from "@mc/core";
+import { activeAway } from "../away.ts";
+import { pausedSeat } from "../config/crew-pause.ts";
+import type { CcConfig, CrewSeatConfig } from "../config.ts";
+import { accountAtStop } from "../engine/queue.ts";
+import { RepoRulesError } from "../engine/rules.ts";
+import type { Move, MoveResult } from "../github/board.ts";
+import { parseJson } from "../json.ts";
+import type { Store } from "../store.ts";
+import { prototypeBlock, readyBlock, readyEarlyBlock } from "./ready-checks.ts";
+import { crewSeats, flightSeat } from "./seat.ts";
+import { hubCallAt, recordSeatCallForFlight } from "./signals.ts";
+import { seatFree } from "./tools.ts";
+
+/** The seat name on the calls the hub makes to FLIGHT. */
+const HUB_CALLER = "hub";
+
+interface RepoRecord {
+  /** When the pick column was first seen empty with an idle seat and promotable cards. */
+  emptySince: number;
+  /** When FLIGHT was last told to promote: repeated hourly while the seat stays idle. */
+  wokeAt: number | null;
+  promoted: boolean;
+  /** Cards the promote checks refused this spell, by ref, with why: not fetched or tried again. */
+  refused: Record<string, string>;
+  /** FLIGHT has been told about the refused cards. */
+  refusedTold: boolean;
+}
+interface RefillState {
+  repos: Record<string, RepoRecord>;
+  /** Cards already flagged as stuck In progress, by ref. */
+  stuck: string[];
+}
+
+export interface PickRefillDeps {
+  config: CcConfig;
+  store: Store;
+  /** Off in a preview, with MC_NO_LOOP_WRITES=1, or with no crew: the hub writes nothing. */
+  enabled: () => boolean;
+  rules: (repoId: string) => Promise<RepoRules | RepoRulesError>;
+  /** A ticket's body and prototype-link problem, or null when it cannot be read. */
+  fetchBody: (
+    repoId: string,
+    issue: number,
+  ) => Promise<{ body: string; prototypeProblem?: string | null } | null>;
+  board: { move: (m: Move) => Promise<MoveResult> };
+  hubLogin: string | null;
+  now: () => number;
+  log: (line: string) => void;
+  attention: () => void;
+}
+export interface PickRefill {
+  tick(): Promise<void>;
+  start(): void;
+  stop(): void;
+}
+
+const refOf = (repoId: string, issue: number): string => `${repoId}#${issue}`;
+
+export function createPickRefill(deps: PickRefillDeps): PickRefill {
+  const { config, store } = deps;
+  let interval: ReturnType<typeof setInterval> | null = null;
+  let running = false;
+
+  const read = (): RefillState => {
+    const v = parseJson(
+      store.getSetting(FLIGHT_PICK_REFILL_SETTING),
+      null,
+    ) as Partial<RefillState> | null;
+    return { repos: v?.repos ?? {}, stuck: Array.isArray(v?.stuck) ? v.stuck : [] };
+  };
+  const save = (state: RefillState): void => {
+    const value = JSON.stringify(state);
+    if (store.getSetting(FLIGHT_PICK_REFILL_SETTING) !== value)
+      store.setSetting(FLIGHT_PICK_REFILL_SETTING, value);
+  };
+  const call = (repoId: string, reason: string, ref: string | null): void => {
+    recordSeatCallForFlight(config, store, repoId, {
+      seat: HUB_CALLER,
+      reason,
+      ref,
+      at: hubCallAt(deps.now()),
+    });
+    deps.attention();
+  };
+
+  /** The build seats of the repo's crew sessions that hold no run and may start one. */
+  const idleSeats = (repoId: string, at: number): CrewSeatConfig[] =>
+    (config.crew?.sessions ?? [])
+      .filter((s) => s.repoId === repoId)
+      .flatMap((s) => s.seats)
+      .filter(
+        (s) =>
+          seatDef(s).loop === "build" &&
+          !s.retiring &&
+          pausedSeat(store, s.id) === null &&
+          store.seatSession(s.id)?.state !== "stopped" &&
+          seatFree(store, [], s.id) &&
+          !accountAtStop(config, store, s.accountId, at),
+      );
+
+  /** Backlog and Refinement cards a promote could move now, best first. */
+  const promotable = (
+    repoId: string,
+    rules: RepoRules,
+    seats: readonly CrewSeatConfig[],
+  ): BoardItem[] => {
+    const lane = config.crew?.lane;
+    const needsSize = rules.needs.includes("size");
+    const laneDefault = config.crew?.laneDefault ?? false;
+    const active = store.activeTickets();
+    return store
+      .board(repoId)
+      .filter((card) => {
+        const column = hudColumnOf(card);
+        if (card.closed || (column !== "Backlog" && column !== "Refinement")) return false;
+        if (!inLane(card.labels, lane, laneDefault)) return false;
+        if (card.labels.includes(WAITING_OPERATOR_LABEL)) return false;
+        // what the promote checks would refuse anyway, known without fetching the body
+        if (needsSize && card.size === null) return false;
+        if (card.blockedBy.some((b) => !b.closed)) return false;
+        if (claimedByOther(card, deps.hubLogin)) return false;
+        if (active.has(refOf(repoId, card.issueNumber))) return false;
+        if (planHolds(rules.planSignoff, store.plans.get(repoId, card.issueNumber))) return false;
+        const areas = areaLabelsOf(rules, card);
+        return (
+          areas.length === 1 &&
+          seats.some((s) => areaLabelsFor(rules, s.area).includes(areas[0] ?? ""))
+        );
+      })
+      .sort(
+        (a, b) =>
+          priorityRank(a.priority) - priorityRank(b.priority) ||
+          a.createdAt - b.createdAt ||
+          a.issueNumber - b.issueNumber,
+      );
+  };
+
+  /**
+   * Moves up to `limit` of `cards` to Ready. A card the promote checks or the board refuse is put in
+   * `refused` with why, and never fetched again this spell.
+   */
+  const promote = async (
+    repoId: string,
+    rules: RepoRules,
+    cards: readonly BoardItem[],
+    limit: number,
+    refused: Record<string, string>,
+  ): Promise<BoardItem[]> => {
+    const moved: BoardItem[] = [];
+    const repo = config.repos.find((r) => r.id === repoId);
+    for (const card of cards) {
+      if (moved.length >= limit) break;
+      const ref = refOf(repoId, card.issueNumber);
+      if (ref in refused) continue;
+      try {
+        const early = readyEarlyBlock(store, ref, card);
+        if (early !== null) {
+          refused[ref] = early;
+          continue;
+        }
+        const ticket = await deps.fetchBody(repoId, card.issueNumber);
+        if (ticket === null) continue;
+        const block =
+          prototypeBlock(ref, ticket, repo?.github) ??
+          readyBlock({ store, repoId, ref, card, body: ticket.body, rules });
+        if (block !== null) {
+          refused[ref] = block;
+          continue;
+        }
+        const result = await deps.board.move({
+          runId: `refill:${repoId}`,
+          repoId,
+          issue: card.issueNumber,
+          column: "Ready",
+        });
+        if (!result.ok) {
+          deps.log(`pick refill: ${ref} not moved: ${result.reason}`);
+          refused[ref] = result.reason;
+          continue;
+        }
+        moved.push(card);
+      } catch (e) {
+        deps.log(`pick refill: ${ref} not moved: ${e instanceof Error ? e.message : e}`);
+      }
+    }
+    return moved;
+  };
+
+  async function repoPass(repoId: string, state: RefillState, at: number): Promise<void> {
+    const repo = config.repos.find((r) => r.id === repoId);
+    const rules = repo?.autonomy === "merge" ? await deps.rules(repoId) : null;
+    if (rules === null || rules instanceof RepoRulesError || !rules.promoteBacklog) {
+      delete state.repos[repoId];
+      return;
+    }
+    const board = store.board(repoId);
+    const picked = board.some((c) => !c.closed && hudColumnOf(c) === "Ready");
+    const seats = idleSeats(repoId, at);
+    const cards = picked || seats.length === 0 ? [] : promotable(repoId, rules, seats);
+    if (cards.length === 0) {
+      delete state.repos[repoId];
+      return;
+    }
+    const record = state.repos[repoId] ?? {
+      emptySince: at,
+      wokeAt: null,
+      promoted: false,
+      refused: {},
+      refusedTold: false,
+    };
+    state.repos[repoId] = record;
+    const empty = at - record.emptySince;
+    if (
+      empty >= FLIGHT_PICK_EMPTY_WAKE_MS &&
+      !record.promoted &&
+      (record.wokeAt === null || at - record.wokeAt >= FLIGHT_PICK_WAKE_REPEAT_MS)
+    ) {
+      // repeated hourly while the seat stays idle, so a promote nobody made is never forgotten
+      record.wokeAt = at;
+      const top = cards.slice(0, 5).map((c) => `${refOf(repoId, c.issueNumber)} ${c.title}`);
+      const later =
+        empty < FLIGHT_PICK_EMPTY_PROMOTE_MS
+          ? `The hub promotes the top cards itself in ${Math.round((FLIGHT_PICK_EMPTY_PROMOTE_MS - empty) / 60_000)} minutes if you do not.`
+          : "The hub could not promote them itself; move them to Ready.";
+      call(
+        repoId,
+        `Promote now: ${repoId}'s pick column has been empty for ${Math.round(empty / 60_000)} minutes, ${seats.length} developer seat${seats.length === 1 ? " is" : "s are"} idle and ${cards.length} promotable card${cards.length === 1 ? "" : "s"} wait in the backlog (${seats.map((s) => s.id).join(", ")}). Top: ${top.join("; ")}. ${later}`,
+        null,
+      );
+    }
+    if (empty >= FLIGHT_PICK_EMPTY_PROMOTE_MS) {
+      if (record.promoted || activeAway(store, at, config.operator.timezone)) return;
+      record.refused ??= {};
+      const moved = await promote(repoId, rules, cards, seats.length * 2, record.refused);
+      const refusedNow = Object.entries(record.refused);
+      const refusedText = `Refused by the promote checks and left in the backlog: ${refusedNow.map(([ref, why]) => `${ref} (${why})`).join("; ")}.`;
+      if (moved.length === 0) {
+        // told once per spell: later ticks skip the refused cards and say nothing
+        if (refusedNow.length === 0 || record.refusedTold) return;
+        record.refusedTold = true;
+        call(
+          repoId,
+          `${repoId}: its pick column stayed empty for ${Math.round(empty / 60_000)} minutes with ${seats.length} idle seat${seats.length === 1 ? "" : "s"}, but the hub could move no card to Ready. ${refusedText}`,
+          null,
+        );
+        return;
+      }
+      record.promoted = true;
+      if (refusedNow.length > 0) record.refusedTold = true;
+      call(
+        repoId,
+        `${repoId}: its pick column stayed empty for ${Math.round(empty / 60_000)} minutes with ${seats.length} idle seat${seats.length === 1 ? "" : "s"}, so the hub moved ${moved.length} card${moved.length === 1 ? "" : "s"} to Ready: ${moved.map((c) => `${refOf(repoId, c.issueNumber)} ${c.title}`).join("; ")}.${refusedNow.length > 0 ? ` ${refusedText}` : ""}`,
+        refOf(repoId, moved[0]?.issueNumber ?? 0),
+      );
+      deps.log(
+        `pick refill: ${repoId}: moved ${moved.map((c) => c.issueNumber).join(", ")} to Ready`,
+      );
+      return;
+    }
+  }
+
+  /** Cards In progress for over two hours with no live run and no open PR: FLIGHT returns them. */
+  function stuckPass(repoId: string, state: RefillState, at: number): void {
+    const stuckNow = store
+      .board(repoId)
+      .filter((c) => {
+        const ref = refOf(repoId, c.issueNumber);
+        return (
+          !c.closed &&
+          hudColumnOf(c) === "In progress" &&
+          at - c.updatedAt >= FLIGHT_STUCK_IN_PROGRESS_MS &&
+          !store.hasLiveRunOnTicket(repoId, ref) &&
+          !store
+            .pullRequests(repoId)
+            .some(
+              (pr) =>
+                pr.state === "open" &&
+                (pr.ticket === ref || pr.closingIssues?.includes(c.issueNumber) === true),
+            )
+        );
+      })
+      .map((c) => c);
+    const refs = new Set(stuckNow.map((c) => refOf(repoId, c.issueNumber)));
+    state.stuck = state.stuck.filter((r) => !r.startsWith(`${repoId}#`) || refs.has(r));
+    const fresh = stuckNow.filter((c) => !state.stuck.includes(refOf(repoId, c.issueNumber)));
+    if (fresh.length === 0) return;
+    for (const c of fresh) state.stuck.push(refOf(repoId, c.issueNumber));
+    call(
+      repoId,
+      `${fresh.length} card${fresh.length === 1 ? " is" : "s are"} In progress in ${repoId} with no live run and no open PR for over 2 hours; return ${fresh.length === 1 ? "it" : "them"} to the pick column: ${fresh
+        .slice(0, 10)
+        .map((c) => `${refOf(repoId, c.issueNumber)} ${c.title}`)
+        .join("; ")}${fresh.length > 10 ? `; and ${fresh.length - 10} more` : ""}.`,
+      null,
+    );
+  }
+
+  async function tick(): Promise<void> {
+    if (running || !deps.enabled() || flightSeat(config) === null) return;
+    running = true;
+    try {
+      const at = deps.now();
+      const state = read();
+      const repos = [
+        ...new Set(
+          crewSeats(config).length === 0 ? [] : (config.crew?.sessions ?? []).map((s) => s.repoId),
+        ),
+      ];
+      for (const repoId of repos) {
+        try {
+          await repoPass(repoId, state, at);
+          stuckPass(repoId, state, at);
+        } catch (e) {
+          deps.log(`pick refill: ${repoId}: ${e instanceof Error ? e.message : e}`);
+        }
+        // saved per repo: a move that landed is never forgotten by a later repo's failure
+        save(state);
+      }
+    } finally {
+      running = false;
+    }
+  }
+
+  return {
+    tick,
+    start() {
+      if (interval !== null) return;
+      interval = setInterval(() => void tick(), FLIGHT_PICK_REFILL_TICK_MS);
+      interval.unref();
+      void tick();
+    },
+    stop() {
+      if (interval !== null) clearInterval(interval);
+      interval = null;
+    },
+  };
+}
