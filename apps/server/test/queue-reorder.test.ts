@@ -1,3 +1,4 @@
+import { clearDependencyStateCache } from "../src/queue/dependencies.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -179,6 +180,26 @@ it("applies FLIGHT's reorder directly without leaving an approval item", async (
   expect(deps.edit).toHaveBeenCalledTimes(2);
   expect(store.notes().filter((item) => item.key.startsWith("queue-reorder:"))).toEqual([]);
 });
+
+it.each([
+  ["closed", true],
+  ["open", false],
+] as const)(
+  "reads a Depends on issue with no board card from GitHub: %s",
+  async (state, allowed) => {
+    clearDependencyStateCache();
+    const read: number[] = [];
+    deps.fetchTicket = async (repo, n) => {
+      read.push(n);
+      if (n === 77) return { ...(await ticket(repo, n)), state };
+      return { ...(await ticket(repo, n)), body: "Depends on #77\n## Done when\n- Verified" };
+    };
+    const run = reorderQueue(deps, "guido-1", "demo#2", "demo#1");
+    if (allowed) await expect(run).resolves.toMatchObject({ ok: true });
+    else await expect(run).rejects.toThrow("Card no longer eligible for this seat.");
+    expect(read).toContain(77);
+  },
+);
 
 it("leaves no approval note or pending record when the direct reorder is refused after saving", async () => {
   let fetches = 0;

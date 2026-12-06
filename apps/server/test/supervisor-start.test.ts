@@ -84,6 +84,7 @@ import {
   wakeLine,
   wrongAreaText,
 } from "@mc/core";
+import { clearDependencyStateCache } from "../src/queue/dependencies.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { pausedSeat, writeCrewPause } from "../src/config/crew-pause.ts";
 import { loadProfiles, profileHash } from "../src/config/profiles.ts";
@@ -368,6 +369,26 @@ describe("startRun eligibility", () => {
     await refused(422, waitsOnText("mc#42", ["mc#43", "mc#99"]), {
       fetchTicket: ticketWith({ body: "Depends on #43, #45 and #99\n" }),
     });
+  });
+
+  it("7a: a Depends on issue with no board card is read from GitHub: closed starts, open refuses", async () => {
+    clearDependencyStateCache();
+    const read: number[] = [];
+    const fetchTicket =
+      (dep: "open" | "closed"): FetchTicket =>
+      async (_repo, n) => {
+        read.push(n);
+        return n === 77
+          ? { ...TICKET, state: dep, body: "" }
+          : { ...TICKET, labels: ["area:server"], body: "Depends on #77\n" };
+      };
+    await refused(422, waitsOnText("mc#42", ["mc#77"]), { fetchTicket: fetchTicket("open") });
+    expect(read).toContain(77);
+    clearDependencyStateCache();
+    const { sup } = make({ rules: withRules(), fetchTicket: fetchTicket("closed") });
+    sup.start();
+    await sup.startRun("guido-1", 42);
+    expect(read.filter((n) => n === 77)).toHaveLength(2);
   });
 
   it("8: refuses a research ticket", async () => {

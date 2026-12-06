@@ -165,6 +165,7 @@ import {
   wrongColumnText,
 } from "@mc/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearDependencyStateCache } from "../src/queue/dependencies.ts";
 import { buildApp } from "../src/api.ts";
 import { AttentionMaterialsError } from "../src/attention/attention-materials.ts";
 import { evaluateHolds, holds } from "../src/attention/holds.ts";
@@ -2886,6 +2887,29 @@ describe("start_seat", () => {
       board(sc(7, { labels: ["area:server"] }), sc(5, { closed: true }), sc(6));
       fetchImpl = async (n) => ticket(n, { body: `${DONE}Depends on #5, #6\n` });
       await nothingStarted(waitsOnText("mc#7", ["mc#6"]));
+    });
+
+    it("7a: a Depends on issue with no board card is read from GitHub: closed starts, open refuses", async () => {
+      clearDependencyStateCache();
+      board(sc(7, { labels: ["area:server"] }));
+      fetchImpl = async (n) =>
+        n === 88
+          ? ticket(n, { state: "closed" })
+          : n === 89
+            ? ticket(n, { state: "open" })
+            : ticket(n, { body: `${DONE}Depends on #88\n` });
+      expect((await start()).isError).toBeUndefined();
+      expect(startCalls).toHaveLength(1);
+      expect(fetchCalls).toContain(88);
+      startCalls = [];
+      fetchImpl = async (n) =>
+        n === 88
+          ? ticket(n, { state: "closed" })
+          : n === 89
+            ? ticket(n, { state: "open" })
+            : ticket(n, { body: `${DONE}Depends on #89\n` });
+      await nothingStarted(waitsOnText("mc#7", ["mc#89"]));
+      expect(fetchCalls).toContain(89);
     });
 
     it("7b: a Depends on line the card stores, naming the dependency and its PR", async () => {
