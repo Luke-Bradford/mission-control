@@ -1110,6 +1110,9 @@ Setup's board action also creates the board's fields and the repo's type labels,
 - **`repos[].keep_branches`** (default `[]`) lists branches the hub never deletes, on top of the
   default branch and `archive/*`: an exact name, or a prefix ending in `*` (`release/*`). See
   "Branch tidying". A change needs a hub restart.
+- **`repos[].operator_only_labels`** (default `[]`) lists labels that mark a ticket only the operator
+  may decide (eBull: real money, order execution, data deletion). The hourly hub sweep does not call a
+  ticket with one of these labels parked. See "Hourly hub sweep". A change needs a hub restart.
 - **`repos[].full_suite`** (default `[]`) lists the commands that run a repo's whole suite, as
   prefixes, e.g. `["pnpm -s test"]`.
   - A seat's Bash call is a full suite when it starts with an entry's words, unless a later word
@@ -2842,6 +2845,7 @@ touched.
   Activity page.
 - **Never touched:** the default branch, `archive/*`, and `repos[].keep_branches`. If any read of
   branches or PRs fails, nothing is deleted for that repo.
+- **Stale branches (hourly sweep).** See "Hourly hub sweep".
 - **Local.** Every 10 minutes the hub fetches each seat clone with `--prune` and drops the local
   branches that are merged into the default branch or whose remote is gone, and a crew branch whose
   tip a closed PR carried once origin no longer has it. A branch checked out in
@@ -3370,3 +3374,27 @@ runs from (`hubRepo`, found at startup from the checkout's origin); another repo
 wins a name clash). Another repo's web PR is previewed by its `run_command`; PR screenshots work only for the hub's own repo. A QA report
 comment and the PR screenshot links posted to GitHub name the hub route in code, not a link, unless the hub has a public address. A repo with no `commands` gets this repo's pnpm defaults only if it is the hub's own repo; any other repo gets the `checks` from its `CLAUDE.md` Mission Control block (writer and review seats alike).
 Times show in `operator.timezone`. `operator.locale` (a BCP 47 tag, default `en-GB`) is read into the config view and used by the core and server formatters; the HUD's clock and date formatters read it too (`useLocale()` in `apps/web/src/clock.ts`), keeping the three-letter month and weekday names. The web-change fact the review and design flow use comes from each repo's own `area:web` globs (`apps/web/**` only for the hub's own repo). A non-hub repo's review preview runs its own `run_command`; PR screenshots stay hub-only.
+
+## Hourly hub sweep
+
+Once an hour (first pass five minutes after the hub starts, where the engine runs) the hub checks what
+the controller used to check by hand. Each finding is one FLIGHT call from the `hub` seat, read at
+FLIGHT's next wake; the hub wakes FLIGHT only when it raised one. A clean sweep raises nothing and costs
+no tokens.
+
+- **Failed runs.** Per repo, `gh run list --status=failure`: runs created since the last sweep (at most
+  24 hours back), grouped by workflow and branch. A repeat on one branch, and any failure on `main`, is
+  named. A repo whose runs cannot be read is skipped until the next hour.
+- **Parked on the operator.** Open tickets assigned to a login in `operator.github_logins`, or labelled
+  `waiting:operator`, unless they carry a label in the repo's `operator_only_labels`. Each is raised
+  once a day.
+- **Stale branches.** Remote branches with no open PR, no live run and no commit for 7 days, whether
+  this hub made them or not. Before a delete the hub fetches the tip and writes
+  `branch-archive/<repo>-<sha>-<branch>.bundle` and a line in `branch-archive/<repo>.list` next to the
+  hub's database (`~/.local/share/mission-control/branch-archive/`). A branch that cannot be archived
+  stays. The delete is conditional on that tip, so a push since keeps the branch. Never touched: the
+  default branch, `archive/*`, `backup/*`, `repos[].keep_branches`, and repos an observed loop works in.
+  To restore: `git fetch <bundle> <branch>`, then push it.
+- **Stale worktrees.** A run that ended over a day ago whose PR merged or closed, or whose seat is no
+  longer in config, loses its worktree when the worktree is clean. One with uncommitted changes stays
+  and FLIGHT is told once.
