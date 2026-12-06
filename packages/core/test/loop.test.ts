@@ -3987,8 +3987,31 @@ describe("ciVerdict", () => {
     });
   });
 
-  it("a failing check outside required does not count", () => {
-    expect(ciVerdict([chk("check", "passing"), chk("lint", "failing")], ["check"]).ci).toBe(
+  it("a failing check outside required fails CI and is named", () => {
+    expect(ciVerdict([chk("check", "passing"), chk("lint", "failing")], ["check"])).toEqual({
+      ci: "failing",
+      failing: ["lint"],
+      pending: [],
+      missing: [],
+    });
+  });
+
+  it("a pending check outside required does not hold CI", () => {
+    expect(ciVerdict([chk("check", "passing"), chk("build", "pending")], ["check"]).ci).toBe(
+      "passing",
+    );
+  });
+
+  it("a failing check outside required beats a missing required one", () => {
+    expect(ciVerdict([chk("build", "failing")], ["check"])).toMatchObject({
+      ci: "failing",
+      failing: ["build"],
+      missing: ["check"],
+    });
+  });
+
+  it("a failing mc/review outside required is not CI", () => {
+    expect(ciVerdict([chk("check", "passing"), chk("mc/review", "failing")], ["check"]).ci).toBe(
       "passing",
     );
   });

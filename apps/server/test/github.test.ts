@@ -2327,10 +2327,10 @@ describe("collectGithub pull requests", () => {
       rules: { nodes: [] },
     });
 
-    it("a failing check that branch protection does not require leaves CI passing", async () => {
+    it("a failing check that branch protection does not require still fails CI", async () => {
       const { gql } = stub({ prPages: [red()], protection: rule("lint", "mc/review") });
       await collectGithub(repo, store, gql, NOW);
-      expect(prs()[0]?.ci).toBe("passing");
+      expect(prs()[0]?.ci).toBe("failing");
       expect(ciDeciders(store, repo)).toEqual({ names: ["lint"], source: "protection" });
       expect(ciDecidedByText(ciDeciders(store, repo))).toBe("branch protection requires lint");
     });
@@ -2356,7 +2356,7 @@ describe("collectGithub pull requests", () => {
         },
       });
       await collectGithub(botRepo, store, gql, NOW);
-      expect(prs()[0]?.ci).toBe("passing");
+      expect(prs()[0]?.ci).toBe("failing");
       expect(ciDeciders(store, botRepo)).toEqual({ names: ["lint"], source: "protection" });
     });
 
@@ -2365,7 +2365,12 @@ describe("collectGithub pull requests", () => {
         ...repo,
         review: { kind: "repo-bot" as const, check: "review", verdict: "check" as const },
       };
-      const { gql } = stub({ prPages: [red()], protection: rule("review") });
+      const green = prPage([
+        pull(1, {
+          commits: heads("FAILURE", checkRun("lint", "SUCCESS"), checkRun("review", "FAILURE")),
+        }),
+      ]);
+      const { gql } = stub({ prPages: [green], protection: rule("review") });
       await collectGithub(botRepo, store, gql, NOW);
       expect(prs()[0]?.ci).toBe("passing");
       expect(ciDeciders(store, botRepo)).toEqual({ names: [], source: "protection" });

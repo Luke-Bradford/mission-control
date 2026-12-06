@@ -1399,7 +1399,8 @@ export function ciDecidedByText(d: CiDeciders): string {
 
 /**
  * The CI verdict of a PR head's checks as the deciders judge it. The repo's review bot is its own
- * gate, so its check never decides CI; with no deciding check left, reported checks pass.
+ * gate, so its check never decides CI. With no deciding check left, reported checks pass unless one
+ * of them is failing: a failing check of any name fails CI.
  */
 export function prCiVerdict(
   repo: CcConfig["repos"][number],
@@ -1410,8 +1411,10 @@ export function prCiVerdict(
     repo.review === undefined ? checks : checks.filter((c) => c.name !== repo.review?.check);
   const names = deciders.names.filter((c) => c !== repo.review?.check);
   if (deciders.source !== "every" && names.length === 0) {
-    const reported = own.some((c) => c.name !== REVIEW_STATUS_CONTEXT);
-    return { ci: reported ? "passing" : null, failing: [], pending: [], missing: [] };
+    const reported = own.filter((c) => c.name !== REVIEW_STATUS_CONTEXT);
+    const failing = [...new Set(reported.filter((c) => c.state === "failing").map((c) => c.name))];
+    const ci = failing.length > 0 ? "failing" : reported.length > 0 ? "passing" : null;
+    return { ci, failing, pending: [], missing: [] };
   }
   return ciVerdict(own, names);
 }
