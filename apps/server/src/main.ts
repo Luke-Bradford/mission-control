@@ -975,6 +975,15 @@ export async function main(): Promise<void> {
           board: engineBoard,
           canWrite: () =>
             engine.status().on && !activeAway(store, Date.now(), config.operator.timezone),
+          textAllowed: async (text, repoGithub, issue) => {
+            const problem = prTextProblem(text, {
+              repo: repoGithub,
+              issue,
+              known: await readKnown(mcDeps, "external_review"),
+              label: "Audit ticket",
+            });
+            return problem?.problem ?? null;
+          },
           now: Date.now,
           log,
         },

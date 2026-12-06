@@ -25,6 +25,8 @@ export interface AuditRepeatDeps {
   };
   /** False while GitHub writes are off or the operator is away: nothing is filed this pass. */
   canWrite: () => boolean;
+  /** The problem with `text` as GitHub text (secret, mention, cross-repo reference), else null. */
+  textAllowed: (text: string, repo: string, issue: number | null) => Promise<string | null>;
   now: () => number;
   log?: (line: string) => void;
 }
@@ -50,7 +52,14 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
       .filter((t) => t.state === "open")
       .map((t) => [t.key, t]),
   );
+  /** True when `text` may go to GitHub; otherwise logs why and the write is skipped. */
+  const allowed = async (text: string, issue: number | null): Promise<boolean> => {
+    const problem = await i.textAllowed(text, repo.github, issue);
+    if (problem !== null) i.log?.(`audit: not written to GitHub, ${problem}`);
+    return problem === null;
+  };
   const comment = async (issue: number, body: string): Promise<boolean> => {
+    if (!(await allowed(body, issue))) return false;
     const r = await gh(
       ["issue", "comment", String(issue), `--repo=${repo.github}`, `--body=${body}`],
       {
@@ -61,6 +70,37 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
       i.log?.(`audit: gh issue comment ${issue} failed (${String(r.code)}): ${r.stderr}`);
     return r.code === 0;
   };
+  /** Priority P1 and the Ready column, on a repo whose board the hub writes. */
+  const toReady = async (issue: number, reportId: number): Promise<void> => {
+    // a draft repo's board is never written
+    if (repo.autonomy !== "merge") return;
+    const edited = await i.board.edit?.(repo.id, issue, { priority: AUDIT_REPEAT_PRIORITY });
+    if (!edited?.ok)
+      i.log?.(`audit: setting Priority on #${issue} failed: ${edited?.reason ?? "no board edit"}`);
+    const moved = await i.board.move({
+      runId: moveRunId(reportId),
+      repoId: repo.id,
+      issue,
+      column: AUDIT_REPEAT_COLUMN,
+    });
+    if (!moved.ok)
+      i.log?.(`audit: moving #${issue} to ${AUDIT_REPEAT_COLUMN} failed: ${moved.reason}`);
+  };
+  /** Whether GitHub says the issue is closed; an unreadable answer counts as open. */
+  const isClosed = async (issue: number): Promise<boolean> => {
+    const r = await gh(
+      ["issue", "view", String(issue), `--repo=${repo.github}`, "--json", "state"],
+      {
+        cwd,
+      },
+    );
+    if (r.code !== 0) return false;
+    try {
+      return (JSON.parse(r.stdout) as { state?: string }).state === "CLOSED";
+    } catch {
+      return false;
+    }
+  };
   const named = new Set<string>();
   for (const f of report.findings) {
     if (f.key === undefined || named.has(f.key)) continue;
@@ -68,20 +108,39 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
     const ticket = open.get(f.key);
     try {
       if (ticket !== undefined) {
-        if (await comment(ticket.issue, auditRepeatUpdate(report, f)))
+        const text = auditRepeatUpdate(report, f);
+        // a ticket closed without the measure moving has no owner: it goes back to Ready
+        if (await isClosed(ticket.issue)) {
+          if (!(await allowed(text, ticket.issue))) continue;
+          const r = await gh(
+            ["issue", "reopen", String(ticket.issue), `--repo=${repo.github}`, `--comment=${text}`],
+            { cwd },
+          );
+          if (r.code !== 0) {
+            i.log?.(
+              `audit: gh issue reopen ${ticket.issue} failed (${String(r.code)}): ${r.stderr}`,
+            );
+            continue;
+          }
+          store.updateAuditTicket(report.repoId, f.key, { reportId: report.id, at: i.now() });
+          await toReady(ticket.issue, report.id);
+          continue;
+        }
+        if (await comment(ticket.issue, text))
           store.updateAuditTicket(report.repoId, f.key, { reportId: report.id, at: i.now() });
         continue;
       }
       const before = auditRepeatOf(previous, f);
       if (previous === null || before === null) continue;
+      const title = auditRepeatTitle(f);
+      const body = auditRepeatBody(
+        f,
+        { report, finding: f },
+        { report: previous, finding: before },
+      );
+      if (!(await allowed(`${title}\n\n${body}`, null))) continue;
       const created = await gh(
-        [
-          "issue",
-          "create",
-          `--repo=${repo.github}`,
-          `--title=${auditRepeatTitle(f)}`,
-          `--body=${auditRepeatBody(f, { report, finding: f }, { report: previous, finding: before })}`,
-        ],
+        ["issue", "create", `--repo=${repo.github}`, `--title=${title}`, `--body=${body}`],
         { cwd },
       );
       if (created.code !== 0) {
@@ -114,21 +173,7 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
         i.log?.(`audit: gh project item-add failed for #${issue}: ${added.stderr}`);
         continue;
       }
-      // a draft repo's board is never written
-      if (repo.autonomy !== "merge") continue;
-      const edited = await i.board.edit?.(repo.id, issue, { priority: AUDIT_REPEAT_PRIORITY });
-      if (!edited?.ok)
-        i.log?.(
-          `audit: setting Priority on #${issue} failed: ${edited?.reason ?? "no board edit"}`,
-        );
-      const moved = await i.board.move({
-        runId: moveRunId(report.id),
-        repoId: repo.id,
-        issue,
-        column: AUDIT_REPEAT_COLUMN,
-      });
-      if (!moved.ok)
-        i.log?.(`audit: moving #${issue} to ${AUDIT_REPEAT_COLUMN} failed: ${moved.reason}`);
+      await toReady(issue, report.id);
     } catch (e) {
       i.log?.(`audit: filing ${f.key} failed: ${e instanceof Error ? e.message : String(e)}`);
     }

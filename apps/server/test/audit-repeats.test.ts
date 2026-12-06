@@ -15,8 +15,10 @@ let moves: Move[];
 let edits: { issue: number; fields: unknown }[];
 let logs: string[];
 let nextIssue: number;
+let closed: boolean;
 
 beforeEach(() => {
+  closed = false;
   store = newStore();
   calls = [];
   moves = [];
@@ -28,6 +30,8 @@ afterEach(() => store.close());
 
 const gh: GhRunner = async (args) => {
   calls.push(args);
+  if (args[0] === "issue" && args[1] === "view")
+    return { code: 0, stdout: JSON.stringify({ state: closed ? "CLOSED" : "OPEN" }), stderr: "" };
   if (args[0] === "issue" && args[1] === "create")
     return { code: 0, stdout: `https://github.com/o/mc/issues/${nextIssue++}\n`, stderr: "" };
   return { code: 0, stdout: "", stderr: "" };
@@ -54,6 +58,8 @@ const deps = (config: CcConfig = merge(), canWrite = true) => ({
     },
   },
   canWrite: () => canWrite,
+  textAllowed: async (text: string) =>
+    /(^|\s)@[a-z]/i.test(text) ? "it mentions someone with @" : null,
   now: () => NOW,
   log: (l: string) => logs.push(l),
 });
@@ -149,6 +155,35 @@ describe("Audit findings that repeat", () => {
     expect(created()).toHaveLength(1);
     expect(moves).toHaveLength(0);
     expect(edits).toHaveLength(0);
+  });
+
+  it("writes nothing to GitHub when the text would notify someone", async () => {
+    await report([keyed({ evidence: "see @octocat" })]);
+    await report([keyed({ evidence: "see @octocat" })]);
+    expect(created()).toHaveLength(0);
+    expect(logs.join("\n")).toContain("not written to GitHub");
+    expect(store.auditTickets("mc")).toHaveLength(0);
+  });
+
+  it("holds back a comment that would notify someone", async () => {
+    await report([keyed()]);
+    await report([keyed()]);
+    await report([keyed({ evidence: "see @octocat" })]);
+    expect(comments()).toHaveLength(0);
+    expect(logs.join("\n")).toContain("not written to GitHub");
+  });
+
+  it("reopens a ticket that was closed while Audit still names it, and puts it back in Ready", async () => {
+    await report([keyed()]);
+    await report([keyed()]);
+    closed = true;
+    await report([keyed({ evidence: "50% over 7 days" })]);
+    const reopen = calls.find((c) => c[0] === "issue" && c[1] === "reopen") ?? [];
+    expect(reopen[2]).toBe("100");
+    expect(reopen.join(" ")).toContain("50% over 7 days");
+    expect(created()).toHaveLength(1);
+    expect(moves).toHaveLength(2);
+    expect(edits).toHaveLength(2);
   });
 
   it("gives the next report the open tickets, and each finding's key", async () => {
