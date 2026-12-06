@@ -163,6 +163,7 @@ describe("addRepo", () => {
           requiredChecks: [],
           protectedFiles: [],
           keepBranches: [],
+          operatorOnlyLabels: [],
           autonomy: "draft",
           flightPowers: "standard",
         },

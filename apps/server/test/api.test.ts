@@ -2421,6 +2421,7 @@ describe("add a repo (POST /api/repos)", () => {
       requiredChecks: [],
       protectedFiles: [],
       keepBranches: [],
+      operatorOnlyLabels: [],
       autonomy: "draft",
       flightPowers: "standard",
     });
