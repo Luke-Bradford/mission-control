@@ -350,6 +350,7 @@ let operatorImpl: () => Promise<{ status: number; body: string }>;
 let tidyImpl: CrewTidy;
 let resumeImpl: (runId: string) => Promise<void>;
 let wakeCalls: string[];
+let strandedHook: (() => void) | null;
 let wakeImpl: (runId: string) => Promise<void>;
 let strandedPath: string | null;
 let shotsKnown: string[];
@@ -491,6 +492,7 @@ beforeEach(() => {
   resumeCalls = [];
   wakeCalls = [];
   wakeImpl = async () => {};
+  strandedHook = null;
   strandedPath = null;
   resumeImpl = async () => {};
   operatorCalls = [];
@@ -629,7 +631,10 @@ beforeEach(() => {
         wakeCalls.push(runId);
         await wakeImpl(runId);
       },
-      strandedWorktree: async () => strandedPath,
+      strandedWorktree: async () => {
+        strandedHook?.();
+        return strandedPath;
+      },
       sessionAlive: (seatId) => aliveNow.includes(seatId),
     },
     engine: {
@@ -1201,6 +1206,28 @@ describe("resume_seat", () => {
     expect(result.isError).toBe(true);
     expect(store.run("r-gone")?.loop).toMatchObject({ phase: "ci", prNumber: 9 });
     expect(store.run("r-gone")?.loop?.hold?.wake).not.toBe(true);
+  });
+
+  it("refuses, writing nothing, when the run is parked while the worktree is looked up", async () => {
+    need(cfg.repos[0]).flightPowers = "superuser";
+    store.upsertRun(run("r-gone", "guido-1", { branch: "feature/x", loop: { ...NEW_LOOP } }));
+    store.setSeatSession({ ...row("guido-1", "r-gone"), runId: null, worktree: null });
+    strandedPath = "/wt/guido-1-7";
+    const parkedHold = {
+      kind: "flight" as const,
+      reason: "parked",
+      ended: false,
+      worktree: null,
+      wake: false,
+    };
+    const parkedLoop = { ...NEW_LOOP, hold: parkedHold };
+    strandedHook = () => store.setRunLoop("r-gone", parkedLoop);
+
+    const result = await call("resume_seat", { seat: "guido-1", basis: "its process died" });
+
+    expect(result.isError).toBe(true);
+    expect(wakeCalls).toEqual([]);
+    expect(store.run("r-gone")?.loop).toEqual(parkedLoop);
   });
 
   it("skips an older held or non-working run to wake the stranded working one", async () => {

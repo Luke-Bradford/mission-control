@@ -3954,7 +3954,19 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     if (worktree === null || run.loop == null)
       return fail(`${call}'s run has no worktree to come back to.`);
     const fresh = store.run(run.id);
-    if (!fresh || fresh.endedAt !== null || fresh.loop == null)
+    // the lookup awaited: the run may have been parked, held, moved or put back on a seat meanwhile
+    if (
+      !fresh ||
+      fresh.endedAt !== null ||
+      fresh.loop == null ||
+      fresh.agentId !== seatId ||
+      fresh.reviewId != null ||
+      fresh.loop.phase !== "working" ||
+      fresh.loop.hold?.kind ||
+      held(fresh) ||
+      !inRunLane(fresh) ||
+      store.seatSession(seatId)?.runId === fresh.id
+    )
       return fail("Run is no longer waiting.");
     const before = fresh.loop.hold;
     const wrote = leaveSeat(before, worktree, true);
