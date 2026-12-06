@@ -400,7 +400,7 @@ const RESUME_FAILED = "could not resume the session";
 const keeperStreakKey = (seatId: string) => `cmux.keeperStreak:${seatId}`;
 const seatClaudeKey = (seatId: string) => `cmux.seatClaude:${seatId}`;
 /** A process command that runs Claude: the `claude` binary, or its package's script. */
-const CLAUDE_COMMAND = /(^|[/\s])claude(\s|$)|claude-code/;
+const CLAUDE_PROCESS = /(^|[/\s])claude(\s|$)|claude-code/;
 export const SEAT_WORKSPACE_BUSY = "a Claude still runs in the seat's workspace and would not stop";
 /** How long `stopAll` waits for a Stop's `close` line to reach its keeper's socket. */
 const CLOSE_SENT_WAIT_MS = 1000;
@@ -1106,7 +1106,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
   const isClaudePid = (pid: number): boolean => {
     try {
       const info = (deps.processStart ?? processInfo)(pid);
-      return info !== null && CLAUDE_COMMAND.test(info.command);
+      return info !== null && CLAUDE_PROCESS.test(info.command);
     } catch {
       return false;
     }
