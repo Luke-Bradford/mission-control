@@ -34,7 +34,7 @@ import { parseJson } from "../json.ts";
 import type { Store } from "../store.ts";
 import { prototypeBlock, readyBlock, readyEarlyBlock } from "./ready-checks.ts";
 import { crewSeats, flightSeat } from "./seat.ts";
-import { recordSeatCallForFlight } from "./signals.ts";
+import { hubCallAt, recordSeatCallForFlight } from "./signals.ts";
 import { seatFree } from "./tools.ts";
 
 /** The seat name on the calls the hub makes to FLIGHT. */
@@ -104,7 +104,7 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
       seat: HUB_CALLER,
       reason,
       ref,
-      at: deps.now(),
+      at: hubCallAt(deps.now()),
     });
     deps.attention();
   };
