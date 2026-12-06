@@ -10290,4 +10290,38 @@ describe("a crew run in a second repo", () => {
     expect(h.sent[0]?.key).toBe(`fix:${RUN}:0:${id}`);
     expect(h.sent[0]?.text).toContain("1. [Important] apps/a.ts:3 — a Important thing");
   });
+
+  it("wakes a run set aside and sends its seat the findings", async () => {
+    h.asideOn = true;
+    seatIdle(RUN);
+    store.setSeatSession({ ...defined(store.seatSession(SEAT)), worktree: join("/", "wt-aside") });
+    report();
+    await h.engine.reconcileRun(RUN);
+    setPr({ ci: "passing" });
+    await h.engine.reconcileRun(RUN);
+    await vi.waitFor(() => expect(h.asides).toEqual([RUN]));
+    const id = defined(store.reviewsOfRun(RUN)[0]).id;
+    const reviewRun = defined(store.review(id)?.runId);
+    expect(
+      store.recordFindings(id, reviewRun, {
+        verdict: { spec: "pass", quality: "fail" },
+        summary: "broken",
+        findings: [
+          {
+            severity: "Important",
+            file: "apps/a.ts",
+            line: 3,
+            summary: "a Important thing",
+            scenario: "it breaks",
+            fix: "change it",
+          },
+        ],
+        at: clock,
+      }),
+    ).toBe(true);
+    for (const l of h.listeners) l({ kind: "findings", seatId: RETRO, runId: reviewRun });
+    await vi.waitFor(() => expect(h.sent[0]?.key).toBe(`fix:${RUN}:0:${id}`));
+    expect(h.wakes).toEqual([RUN]);
+    expect(h.sent[0]?.text).toContain("1. [Important] apps/a.ts:3 — a Important thing");
+  });
 });
