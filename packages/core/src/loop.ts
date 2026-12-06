@@ -673,6 +673,10 @@ export const answeredLineText =
   "The operator answered your question. The answer is in your Comms inbox: read it and carry on with the ticket.";
 export const answerLineKey = (runId: string, questionId: number): string =>
   `answer:${runId}:${questionId}`;
+/** The line a run gets when FLIGHT wakes it after its process ended mid-build: nothing else is queued for it. */
+export const strandedWakeLineText =
+  "Your session ended before you were done. Your work is still in the worktree: check where you were and carry on with the ticket.";
+export const strandedWakeLineKey = (runId: string, at: number): string => `woke:${runId}:${at}`;
 export const wokenEventText = (call: string): string => `back to ${call} for rework`;
 export const wakeFailedText = (reason: string): string =>
   `could not go back to its seat: ${reason}`;

@@ -533,6 +533,7 @@ describe("the mc tools", () => {
         endRun: vi.fn(),
         endAsideRun: vi.fn(),
         resumeRun: vi.fn(),
+        wakeRun: vi.fn(),
         interrupt: vi.fn(),
         answerDialog: vi.fn(),
       },
