@@ -37,7 +37,9 @@ import {
   FLIGHT_MODE_SETTING,
   FLIGHT_NOTE_KEY,
   FLIGHT_NOTE_SECTIONS,
+  FLIGHT_READY_STALL_MS,
   FLIGHT_RETROSPECTIVE_SETTING,
+  FLIGHT_REVIEW_STALL_MS,
   FLIGHT_REWORK_UNSENT_MS,
   FLIGHT_ROTATIONS_MAX,
   FLIGHT_RUN_TOOLS_SETTING,
@@ -5595,6 +5597,59 @@ describe("a blocking review whose rework was never sent (#2357)", () => {
     await advanceTo(reportedAt + FLIGHT_REWORK_UNSENT_MS + step);
     expect(sendCalls).toHaveLength(1);
     expect(sendCalls[0]?.text).toContain(`guido-eb run r-eb (eb#5): review ${id} (round 1)`);
+  });
+});
+
+describe("a run's PR that stops moving (#2503)", () => {
+  /** Starts the watch idle, then puts a run in review on a PR between its ticks, and returns the clock helper. */
+  async function stalledRun(ci: "passing" | null) {
+    liveCrew();
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendCalls).toHaveLength(0);
+    const step = 10_000;
+    const advanceTo = async (at: number) => {
+      while (nowMs < at) {
+        nowMs += step;
+        await vi.advanceTimersByTimeAsync(step);
+      }
+    };
+    // between the watch's 5-minute ticks, so only the deadline's own timer is on time
+    await advanceTo(nowMs + 2 * MIN);
+    const sha = "e".repeat(40);
+    store.upsertRun(run("r-guido", "guido-1", { ticket: "mc#7" }));
+    store.setRunPush({ runId: "r-guido", sha, at: nowMs });
+    store.setRunLoop("r-guido", { ...NEW_LOOP, phase: "review", prNumber: 7 }, nowMs);
+    store.upsertPullRequests("mc", [stored(7, { headSha: sha, ci })], nowMs);
+    const at = nowMs;
+    if (ci === "passing")
+      store.addLoopEvent("r-guido:0:passed", "r-guido", `CI passed on ${sha.slice(0, 7)}`, at);
+    return { at, step, advanceTo };
+  }
+
+  it("wakes FLIGHT once at the ready deadline for a green draft", async () => {
+    const { at, step, advanceTo } = await stalledRun("passing");
+    await advanceTo(at + FLIGHT_READY_STALL_MS - step);
+    expect(sendCalls).toHaveLength(0);
+    await advanceTo(at + FLIGHT_READY_STALL_MS + step);
+    expect(sendCalls).toHaveLength(1);
+    expect(sendCalls[0]?.text).toContain("run r-guido: PR #7 (mc#7)");
+    expect(sendCalls[0]?.text).toContain("not marked it ready");
+    listener?.({ kind: "idle", seatId: "flight-1", runId: "r-flight", resumed: false });
+    await advanceTo(at + FLIGHT_READY_STALL_MS + 10 * MIN);
+    expect(sendCalls).toHaveLength(1);
+  });
+
+  it("wakes FLIGHT once at the review deadline for a run with no review", async () => {
+    const { at, step, advanceTo } = await stalledRun(null);
+    await advanceTo(at + FLIGHT_REVIEW_STALL_MS - step);
+    expect(sendCalls).toHaveLength(0);
+    await advanceTo(at + FLIGHT_REVIEW_STALL_MS + step);
+    expect(sendCalls).toHaveLength(1);
+    expect(sendCalls[0]?.text).toContain("no review started");
+    listener?.({ kind: "idle", seatId: "flight-1", runId: "r-flight", resumed: false });
+    await advanceTo(at + FLIGHT_REVIEW_STALL_MS + 10 * MIN);
+    expect(sendCalls).toHaveLength(1);
   });
 });
 
