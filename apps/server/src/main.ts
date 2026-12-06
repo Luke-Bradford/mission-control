@@ -43,7 +43,9 @@ import { buildApp, crewGuardDeps } from "./api.ts";
 import { LocalNotifications } from "./attention/local-notifications.ts";
 import { releaseWaitingOperator } from "./attention/needs-you-actions.ts";
 import { buildAuditPack } from "./audit/pack.ts";
+import { fileAuditRepeats } from "./audit/repeats.ts";
 import { AUDIT_TICK_MS, auditTick } from "./audit/timer.ts";
+import { activeAway } from "./away.ts";
 import { routineBriefChoices } from "./brief/routine.ts";
 import { ChangeBus } from "./bus.ts";
 import { CliHold } from "./cli/update.ts";
@@ -963,6 +965,24 @@ export async function main(): Promise<void> {
     onEvidence: (seatId, runId) => supervisor.emitEvidence(seatId, runId),
     onFindings: (seatId, runId) => supervisor.emitFindings(seatId, runId),
     onPlanned: (_s, runId) => supervisor.endRunByEngine(runId),
+    onAuditSaved: (report) => {
+      fileAuditRepeats(
+        {
+          config,
+          store,
+          gh,
+          cwd: crewDir(dbPath),
+          board: engineBoard,
+          canWrite: () =>
+            engine.status().on && !activeAway(store, Date.now(), config.operator.timezone),
+          now: Date.now,
+          log,
+        },
+        report,
+      ).catch((e: unknown) => {
+        log(`audit: filing repeats failed: ${e instanceof Error ? e.message : String(e)}`);
+      });
+    },
     onAudited: (_s, runId) => {
       supervisor.endRunByEngine(runId).catch((e: unknown) => {
         log(

@@ -17,10 +17,13 @@ import {
   ASK_FLIGHT_COMMS_POINTER,
   ASK_FLIGHT_SELF,
   ASKED_FLIGHT,
+  AUDIT_FINDING_KEY,
+  AUDIT_FINDING_KEY_MAX,
   AUDIT_REPORT_AREAS,
   AUDIT_REPORT_FINDINGS_MAX,
   AUDIT_REPORT_LINKS_MAX,
   AUDIT_REPORT_OWNERS,
+  type AuditReport,
   AWAY_PLAN_REFUSED,
   alreadyOnOriginText,
   auditBadLinkText,
@@ -347,6 +350,8 @@ export interface McToolsDeps {
   onPlanned?: (seatId: string, runId: string) => void | Promise<void>;
   /** Called after the AUDIT seat's `report_audit` saves its report (the supervisor ends that run). */
   onAudited?: (seatId: string, runId: string) => void;
+  /** A report was saved: the hub files tickets for its repeated findings (failures are its own to log). */
+  onAuditSaved?: (report: AuditReport) => void;
   /**
    * The run's repo's configured checks (`mc.checks`), read for each push; empty: the push is not
    * gated on them. Throws when the rules cannot be read (the push then fails and is retried).
@@ -501,6 +506,7 @@ const PlanStepArgs = z.strictObject({
 const AuditFindingArgs = z.strictObject({
   rank: z.number().int().min(1).max(100),
   area: z.enum(AUDIT_REPORT_AREAS),
+  key: z.string().max(AUDIT_FINDING_KEY_MAX).regex(AUDIT_FINDING_KEY),
   problem: text(300),
   evidence: text(1_200),
   cause: text(600),
@@ -3323,6 +3329,8 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
     });
     if (!saved) return { text: MC_AUDIT_ALREADY, isError: true };
     bus.emit("agents");
+    const stored = store.auditReportOfRun(run.id);
+    if (stored !== null) deps.onAuditSaved?.(stored);
     deps.onAudited?.(ctx.seatId, ctx.runId);
     return { text: MC_AUDIT_SAVED };
   }

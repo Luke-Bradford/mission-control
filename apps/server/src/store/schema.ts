@@ -61,6 +61,13 @@ CREATE TABLE IF NOT EXISTS audit_reports (
   at INTEGER NOT NULL, verdict TEXT NOT NULL, findings TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS audit_reports_repo ON audit_reports(repo_id, at);
+-- The ticket the hub filed for a repeated Audit finding: one open row per repo and key.
+CREATE TABLE IF NOT EXISTS audit_tickets (
+  repo_id TEXT NOT NULL, key TEXT NOT NULL, issue INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('open','resolved')),
+  opened_at INTEGER NOT NULL, last_report_id INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+  PRIMARY KEY (repo_id, key)
+);
 CREATE TABLE IF NOT EXISTS prompt_versions (
   hash TEXT PRIMARY KEY, path TEXT NOT NULL, first_seen INTEGER NOT NULL
 );
