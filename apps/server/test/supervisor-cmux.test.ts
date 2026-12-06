@@ -927,7 +927,7 @@ describe("a Claude run in cmux", () => {
   );
 
   // an npm global install runs Claude as `node /prefix/bin/claude`, a link into the package
-  it("a listed pid running node on an npm bin link into the claude-code package is still a Claude", async () => {
+  it("a listed pid running node on an npm bin link into the claude-code package is a Claude: the start stops it", async () => {
     const orphan = spawn("sleep", ["60"], { stdio: "ignore" });
     const prefix = mkdtempSync(join(tmpdir(), "mc-npm-"));
     try {
@@ -953,13 +953,12 @@ describe("a Claude run in cmux", () => {
             workspace_id: seatWs(),
           },
         ];
-        s.sessionsFailUntil = Date.now() + 60_000;
+        s.screen = "$ ";
       });
-      await expect(sup.startRun("guido-1", 42)).rejects.toMatchObject({
-        status: 409,
-        message: SEAT_WORKSPACE_BUSY,
-      });
-      expect(launches()).toHaveLength(1);
+      // only a pid known to be a Claude is stopped: the orphan must be gone before the next launch
+      await sup.startRun("guido-1", 42);
+      await untilStarted(() => expect(launches()).toHaveLength(2));
+      expect(gone(orphan.pid as number)).toBe(true);
     } finally {
       orphan.kill("SIGKILL");
       rmSync(prefix, { recursive: true, force: true });
