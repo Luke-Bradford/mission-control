@@ -3954,7 +3954,8 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     if (worktree === null || run.loop == null)
       return fail(`${call}'s run has no worktree to come back to.`);
     const fresh = store.run(run.id);
-    if (!fresh || fresh.endedAt !== null || fresh.loop == null) return fail("Run is no longer waiting.");
+    if (!fresh || fresh.endedAt !== null || fresh.loop == null)
+      return fail("Run is no longer waiting.");
     const before = fresh.loop.hold;
     const wrote = leaveSeat(before, worktree, true);
     store.setRunLoop(run.id, { ...fresh.loop, hold: wrote });
