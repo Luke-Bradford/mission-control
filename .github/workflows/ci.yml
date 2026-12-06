@@ -7,9 +7,8 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+# No concurrency group: a cancelled run emails the operator, and every crew push acts as them.
+# A superseded run finishes instead; only the latest commit's result decides a merge.
 
 jobs:
   validate:
