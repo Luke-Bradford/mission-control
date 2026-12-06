@@ -881,10 +881,21 @@ describe("a Claude run in cmux", () => {
   }, 20_000);
 
   // #2508: macOS gave a dead Claude's pid to a system service; cmux still listed it
-  it("a listed pid that is alive but not a Claude is gone: the start goes ahead and nothing is signalled", async () => {
+  it.each([
+    ["its own command", undefined],
+    ["claude only in an argument", "/usr/bin/grep claude large.log"],
+    ["claude-code only in an argument", "npm view @anthropic-ai/claude-code version"],
+  ])("a listed pid that is alive but not a Claude (%s) is gone: the start goes ahead and nothing is signalled", async (_name, command) => {
     const reused = spawn("sleep", ["60"], { stdio: "ignore" });
     try {
-      const { sup, runId } = await started();
+      const { sup, runId } = await started(
+        command === undefined
+          ? {}
+          : {
+              processStart: (pid) =>
+                pid === reused.pid ? { startedAt: Date.now(), command } : null,
+            },
+      );
       await sup.endRun("guido-1");
       expect(store.run(runId)?.endedAt).not.toBeNull();
       patch((s) => {

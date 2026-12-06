@@ -399,8 +399,12 @@ const RESUME_FAILED = "could not resume the session";
 /** A seat's Claude that outlived its run's folder: its run, pid and start time. */
 const keeperStreakKey = (seatId: string) => `cmux.keeperStreak:${seatId}`;
 const seatClaudeKey = (seatId: string) => `cmux.seatClaude:${seatId}`;
-/** A process command that runs Claude: the `claude` binary, or its package's script. */
-const CLAUDE_PROCESS = /(^|[/\s])claude(\s|$)|claude-code/;
+/**
+ * A process command that runs Claude: the executable is `claude`, or `node` runs the package's
+ * script. A `claude` only in an argument (grep, npm view) is another program.
+ */
+const CLAUDE_PROCESS =
+  /^(?:\S*\/)?claude(?:\s|$)|^(?:\S*\/)?node\s+(?:--?\S+\s+)*\S*\/@anthropic-ai\/claude-code\/\S+(?:\s|$)/;
 export const SEAT_WORKSPACE_BUSY = "a Claude still runs in the seat's workspace and would not stop";
 /** How long `stopAll` waits for a Stop's `close` line to reach its keeper's socket. */
 const CLOSE_SENT_WAIT_MS = 1000;
