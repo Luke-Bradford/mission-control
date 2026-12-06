@@ -2102,7 +2102,15 @@ export function createEngine(deps: EngineDeps): Engine {
           )?.url;
           const changes: ReviewFinding[] =
             detail.length > 0
-              ? detail.map((finding) => ({ ...finding, severity: "Important", category: "spec" }))
+              ? detail.map((finding) => ({
+                  ...finding,
+                  // the check's log stays as a fallback to the bot's own text
+                  scenario: checkUrl
+                    ? `${finding.scenario}\nBot check: ${checkUrl}`
+                    : finding.scenario,
+                  severity: "Important",
+                  category: "spec",
+                }))
               : [
                   {
                     severity: "Important",

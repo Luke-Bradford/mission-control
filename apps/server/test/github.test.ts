@@ -2116,6 +2116,56 @@ describe("collectGithub pull requests", () => {
     });
   });
 
+  it("carries the bot's PR comment for a check-verdict repo, so the author can read what to change", async () => {
+    const head = "a".repeat(40);
+    const botRepo = {
+      ...repo,
+      review: { kind: "repo-bot" as const, check: "Claude Code Review", verdict: "check" as const },
+    };
+    const { gql } = stub({
+      prPages: [
+        prPage([
+          pull(10, {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    oid: head,
+                    statusCheckRollup: {
+                      state: "FAILURE",
+                      contexts: { nodes: [checkRun("Claude Code Review", "FAILURE")] },
+                    },
+                  },
+                },
+              ],
+            },
+            comments: {
+              nodes: [
+                { author: { login: "person" }, body: `${head} please look` },
+                {
+                  author: { login: "github-actions" },
+                  body: `Review of ${head}\n1. Guard the empty list in app/a.py`,
+                },
+              ],
+            },
+          }),
+        ]),
+      ],
+    });
+    await collectGithub(botRepo, store, gql, NOW);
+    expect(prs()[0]?.repoBotReview).toMatchObject({
+      sha: head,
+      verdict: "changes",
+      findings: [
+        {
+          summary: "The repository bot requested changes.",
+          scenario: `Review of ${head}\n1. Guard the empty list in app/a.py`,
+          fix: `Review of ${head}\n1. Guard the empty list in app/a.py`,
+        },
+      ],
+    });
+  });
+
   it("classifies current-head bot comment verdict markers", async () => {
     const head = "a".repeat(40);
     const botRepo = {

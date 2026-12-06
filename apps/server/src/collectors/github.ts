@@ -11,6 +11,8 @@ import {
   controllerCheckOf,
   type DefectRefs,
   type Escalation,
+  FINDING_FIX_MAX,
+  FINDING_SCENARIO_MAX,
   type GithubRateLimit,
   githubCollector,
   inferTicket,
@@ -1251,6 +1253,56 @@ function namesOnlyCommit(body: string, headSha: string): boolean {
   return refs.every((ref) => head.startsWith(ref));
 }
 
+/** A bot's login: GitHub Apps end in "[bot]", and Actions comments as "github-actions". */
+const isBotLogin = (login: string): boolean =>
+  login === "github-actions" || login.endsWith("[bot]");
+
+/**
+ * For a repo whose bot is judged by its check (not by a review or comment from a named actor), the
+ * bot's newest PR comment on this head: the check only links an Actions log the author cannot open,
+ * and the findings are in the comment. A comment counts for the head when it names it, or was
+ * posted after the head commit and names no other commit.
+ */
+function checkBotComment(
+  repo: CcConfig["repos"][number],
+  n: Record<string, unknown>,
+  headSha: string | null,
+  headCommittedAt: number | null,
+): PullRequestView["repoBotReview"] {
+  const policy = repo.review;
+  if (policy === undefined || policy.verdict === "comment" || headSha === null) return null;
+  const comments = path(n, "comments", "nodes");
+  if (!Array.isArray(comments)) return null;
+  const comment = comments.findLast((candidate) => {
+    if (!isObj(candidate) || !isBotLogin(str(path(candidate, "author", "login"), ""))) return false;
+    const body = str(candidate.body, "").trim();
+    if (body === "") return false;
+    return (
+      body.includes(headSha) ||
+      (headCommittedAt !== null &&
+        namesOnlyCommit(body, headSha) &&
+        Date.parse(str(candidate.createdAt, "")) >= headCommittedAt)
+    );
+  });
+  if (!isObj(comment)) return null;
+  const body = str(comment.body, "").trim();
+  return {
+    actor: str(path(comment, "author", "login"), ""),
+    sha: headSha,
+    verdict: "changes",
+    findings: [
+      {
+        file: ".github/pull-request",
+        line: 0,
+        summary: "The repository bot requested changes.",
+        scenario: body.slice(0, FINDING_SCENARIO_MAX),
+        // the comment runs past the scenario's cap: the fix field holds more of it
+        fix: body.slice(0, FINDING_FIX_MAX),
+      },
+    ],
+  };
+}
+
 function repoBotComment(
   repo: CcConfig["repos"][number],
   n: Record<string, unknown>,
@@ -1466,7 +1518,9 @@ function mapPr(
     mergeCommitSha: str(path(n, "mergeCommit", "oid"), "") || null,
     headSha,
     repoBotReview:
-      repoBotReview(repo, n, headSha) ?? repoBotComment(repo, n, headSha, headCommittedAt),
+      repoBotReview(repo, n, headSha) ??
+      repoBotComment(repo, n, headSha, headCommittedAt) ??
+      checkBotComment(repo, n, headSha, headCommittedAt),
     mergeable: lookup(MERGEABLE, n.mergeable),
     isCrossRepository: typeof n.isCrossRepository === "boolean" ? n.isCrossRepository : null,
     author: str(path(n, "author", "login"), "") || null,
