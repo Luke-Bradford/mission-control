@@ -843,7 +843,7 @@ export interface Supervisor {
    * "carry on" line. A 409 while the seat is busy (or the run is not aside); a run that cannot be
    * resumed is ended `failed` and a 500 thrown.
    */
-  wakeRun(runId: string, options?: { reviewResume?: boolean; carryOn?: boolean }): Promise<void>;
+  wakeRun(runId: string, options?: { reviewResume?: boolean }): Promise<void>;
   /**
    * The operator ends a run that is set aside, without waking a CLI: the run ends ok (endedBy
    * operator), its worktree is removed and the seat is left as it is. A 409 when the run is not
@@ -6751,10 +6751,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     await endAside(run, info, aside.worktree, "operator");
   }
 
-  async function wakeRun(
-    runId: string,
-    options: { reviewResume?: boolean; carryOn?: boolean } = {},
-  ): Promise<void> {
+  async function wakeRun(runId: string, options: { reviewResume?: boolean } = {}): Promise<void> {
     const run = store.run(runId);
     const aside = offSeatHold(run);
     if (run === null || !aside) throw new SupervisorError(409, NOT_ASIDE);
@@ -6878,9 +6875,8 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         if (e instanceof SupervisorError && e.status === 409 && pausedSeat(store, seatId)) throw e;
         return fail(CANNOT_START, e);
       }
-      // no "carry on" line goes ahead of the fix the engine is about to send, unless the caller
-      // has no fix to send (a run whose process ended mid-build) and wants the line
-      if (!options.carryOn) l.resumedAt = null;
+      // no "carry on" line goes ahead of the fix the engine is about to send
+      l.resumedAt = null;
       // the seat's last word (a crash, a stop) is overwritten below: keep it as an Activity row
       const prev = store.seatSession(seatId);
       if (prev?.state === "error" || prev?.state === "stopped") {

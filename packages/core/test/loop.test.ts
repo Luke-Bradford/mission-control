@@ -44,6 +44,8 @@ import {
   RESUME_TEXT,
   reconcile,
   rejoinSeat,
+  strandedWakeLineKey,
+  strandedWakeLineText,
   TOOL_READY_TEXT,
   ticketControllerCheck,
   withControllerCheckItem,
@@ -2998,6 +3000,19 @@ describe("set aside", () => {
         expect(kinds, name).toContain("send");
         expect(kinds, name).not.toContain("set-aside");
       }
+    });
+
+    it("sends a stranded run's wake line even when this hub start's resume line is claimed", () => {
+      const key = strandedWakeLineKey("r1", NOW);
+      const s = base({}, { pendingLine: { key, text: strandedWakeLineText } });
+      const resumed = {
+        ...s,
+        hubStartedAt: NOW - 10_000,
+        seat: { ...s.seat, resumedAt: NOW - 5000 },
+        claimed: { [`resume:r1:${NOW - 10_000}`]: NOW - 4000 },
+      };
+      const sends = reconcile(resumed).actions.filter((a) => a.kind === "send");
+      expect(sends).toEqual([{ kind: "send", key, text: strandedWakeLineText }]);
     });
 
     it("stays off the seat while the operator has not answered, and comes back after", () => {

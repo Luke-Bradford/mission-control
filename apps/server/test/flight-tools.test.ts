@@ -147,6 +147,7 @@ import {
   seatStartNotCrewText,
   smallNoPlanText,
   startMissingNeedsText,
+  strandedWakeLineText,
   type TestLockState,
   type TicketView,
   ticketHasRunText,
@@ -350,7 +351,6 @@ let operatorImpl: () => Promise<{ status: number; body: string }>;
 let tidyImpl: CrewTidy;
 let resumeImpl: (runId: string) => Promise<void>;
 let wakeCalls: string[];
-let wakeOptions: unknown[];
 let strandedHook: (() => void) | null;
 let wakeImpl: (runId: string) => Promise<void>;
 let strandedPath: string | null;
@@ -492,7 +492,6 @@ beforeEach(() => {
   aliveNow = [];
   resumeCalls = [];
   wakeCalls = [];
-  wakeOptions = [];
   wakeImpl = async () => {};
   strandedHook = null;
   strandedPath = null;
@@ -629,9 +628,8 @@ beforeEach(() => {
         resumeCalls.push(runId);
         await resumeImpl(runId);
       },
-      wakeRun: async (runId, options) => {
+      wakeRun: async (runId) => {
         wakeCalls.push(runId);
-        wakeOptions.push(options);
         await wakeImpl(runId);
       },
       strandedWorktree: async () => {
@@ -1165,8 +1163,12 @@ describe("resume_seat", () => {
 
     expect(result.isError).toBeUndefined();
     expect(wakeCalls).toEqual(["r-gone"]);
-    // nothing else queues a line for a working run: the woken session is told to carry on
-    expect(wakeOptions).toEqual([{ carryOn: true }]);
+    // nothing else queues a line for a working run: the woken session is told to carry on, under
+    // a key of its own (the resume key may already be claimed this hub start)
+    expect(store.run("r-gone")?.loop?.pendingLine).toMatchObject({
+      key: expect.stringMatching(/^woke:r-gone:\d+$/),
+      text: strandedWakeLineText,
+    });
     expect(store.run("r-gone")?.loop?.hold).toMatchObject({
       worktree: "/wt/guido-1-7",
       wake: true,
@@ -1192,20 +1194,40 @@ describe("resume_seat", () => {
     expect(store.run("r-gone")?.loop?.hold).toBeNull();
   });
 
-  it("reports success when the engine woke the run between the hold write and the wake", async () => {
+  it("reports already starting, writing nothing, when the engine is waking the seat during the lookup", async () => {
     need(cfg.repos[0]).flightPowers = "superuser";
     store.upsertRun(run("r-gone", "guido-1", { branch: "feature/x", loop: { ...NEW_LOOP } }));
     store.setSeatSession({ ...row("guido-1", "r-gone"), runId: null, worktree: null });
     strandedPath = "/wt/guido-1-7";
-    wakeImpl = async () => {
-      store.setSeatSession({ ...row("guido-1", "r-gone"), state: "idle" });
-      throw new SupervisorError(409, "GUIDO-1 already has a run");
-    };
+    strandedHook = () =>
+      store.setSeatSession({ ...row("guido-1", "r-gone"), runId: null, state: "starting" });
 
     const result = await call("resume_seat", { seat: "guido-1", basis: "its process died" });
 
     expect(result.isError).toBeUndefined();
-    expect(store.run("r-gone")?.loop?.hold).toMatchObject({ wake: true });
+    expect(result.text).toContain("already starting");
+    expect(wakeCalls).toEqual([]);
+    expect(store.run("r-gone")?.loop?.hold).toBeNull();
+  });
+
+  it("does not wake when the operator stops the seat during the lookup", async () => {
+    need(cfg.repos[0]).flightPowers = "superuser";
+    store.upsertRun(run("r-gone", "guido-1", { branch: "feature/x", loop: { ...NEW_LOOP } }));
+    store.setSeatSession({ ...row("guido-1", "r-gone"), runId: null, worktree: null });
+    strandedPath = "/wt/guido-1-7";
+    strandedHook = () =>
+      store.setSeatSession({
+        ...row("guido-1", "r-gone"),
+        runId: null,
+        state: "stopped",
+        reason: "operator",
+      });
+
+    const result = await call("resume_seat", { seat: "guido-1", basis: "its process died" });
+
+    expect(result.isError).toBe(true);
+    expect(wakeCalls).toEqual([]);
+    expect(store.run("r-gone")?.loop?.hold).toBeNull();
   });
 
   it("does not wake a stranded run that is in another lane", async () => {

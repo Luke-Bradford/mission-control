@@ -303,6 +303,8 @@ import {
   startedText,
   startFailedText,
   startMissingNeedsText,
+  strandedWakeLineKey,
+  strandedWakeLineText,
   syncConflictDecision,
   syncConflictText,
   syncCurrentText,
@@ -3927,19 +3929,28 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     seatAccountId: string,
     row: ReturnType<Store["seatSession"]>,
   ): Promise<McToolResult> {
-    if (!inRunLane(run)) return fail("Run is in another lane.");
-    if (held(run) || run.loop?.hold?.kind) return fail("Run is held.");
-    // the operator's Stop outranks a wake: the seat leaves rotation until they start it again
-    if (row?.state === "stopped") return fail(`${call} is stopped; the operator has to start it.`);
-    if (pausedSeat(store, seatId, null) !== null) return fail(`${call} is paused.`);
-    const accountId = runAccountId(store, run.id, seatAccountId);
-    if (accountAtStop(config, store, accountId, at))
-      return fail(accountStoppedText(call, accountId));
-    if (
-      awayQuotaUnknown(config, store, accountId, at) ||
-      awayQuotaReserve(config, store, accountId, at)
-    )
-      return fail(AWAY_QUOTA_REFUSED);
+    // the checks run again after the worktree lookup, which awaits
+    const refusal = (
+      r: Run,
+      seat: ReturnType<Store["seatSession"]>,
+      when: number,
+    ): string | null => {
+      if (!inRunLane(r)) return "Run is in another lane.";
+      if (held(r) || r.loop?.hold?.kind) return "Run is held.";
+      // the operator's Stop outranks a wake: the seat leaves rotation until they start it again
+      if (seat?.state === "stopped") return `${call} is stopped; the operator has to start it.`;
+      if (pausedSeat(store, seatId, null) !== null) return `${call} is paused.`;
+      const accountId = runAccountId(store, r.id, seatAccountId);
+      if (accountAtStop(config, store, accountId, when)) return accountStoppedText(call, accountId);
+      if (
+        awayQuotaUnknown(config, store, accountId, when) ||
+        awayQuotaReserve(config, store, accountId, when)
+      )
+        return AWAY_QUOTA_REFUSED;
+      return null;
+    };
+    const first = refusal(run, row, at);
+    if (first !== null) return fail(first);
     if (
       deps.supervisor.busy().some((busy) => busy.seatId === seatId) ||
       deps.supervisor.sessionAlive?.(seatId) === true ||
@@ -3956,6 +3967,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     if (worktree === null || run.loop == null)
       return fail(`${call}'s run has no worktree to come back to.`);
     const fresh = store.run(run.id);
+    const seatAfter = store.seatSession(seatId);
     // the lookup awaited: the run may have been parked, held, moved or put back on a seat meanwhile
     if (
       !fresh ||
@@ -3963,40 +3975,43 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
       fresh.loop == null ||
       fresh.agentId !== seatId ||
       fresh.reviewId != null ||
-      fresh.loop.phase !== "working" ||
-      fresh.loop.hold?.kind ||
-      held(fresh) ||
-      !inRunLane(fresh) ||
-      store.seatSession(seatId)?.runId === fresh.id
+      fresh.loop.phase !== "working"
     )
       return fail("Run is no longer waiting.");
+    // the engine is already waking the seat: nothing to write, and nothing to undo
+    if (seatAfter?.state === "starting" || seatAfter?.runId === fresh.id)
+      return { text: `${call} is already starting; its run is coming back.` };
+    const again = refusal(fresh, seatAfter, now());
+    if (again !== null) return fail(again);
     const before = fresh.loop.hold;
     const wrote = leaveSeat(before, worktree, true);
     store.setRunLoop(run.id, { ...fresh.loop, hold: wrote });
     try {
-      await deps.supervisor.wakeRun(run.id, { carryOn: true });
+      await deps.supervisor.wakeRun(run.id);
     } catch (e) {
-      // the engine may have woken the run between the hold write and here: that is the same outcome
-      const seatNow = store.seatSession(seatId);
-      const woken =
-        e instanceof SupervisorError &&
-        e.status === 409 &&
-        seatNow?.runId === run.id &&
-        store.run(run.id)?.endedAt === null;
-      if (!woken) {
-        // roll back only the hold, and only if it is still the one this call wrote
-        const now2 = store.run(run.id);
-        if (
-          now2?.endedAt === null &&
-          now2.loop != null &&
-          JSON.stringify(now2.loop.hold) === JSON.stringify(wrote)
-        )
-          store.setRunLoop(run.id, { ...now2.loop, hold: before });
-        return fail(
-          `${call}'s run could not be woken: ${e instanceof Error ? e.message : String(e)}`,
-        );
-      }
+      // roll back only the hold, and only if it is still the one this call wrote
+      const now2 = store.run(run.id);
+      if (
+        now2?.endedAt === null &&
+        now2.loop != null &&
+        JSON.stringify(now2.loop.hold) === JSON.stringify(wrote)
+      )
+        store.setRunLoop(run.id, { ...now2.loop, hold: before });
+      return fail(
+        `${call}'s run could not be woken: ${e instanceof Error ? e.message : String(e)}`,
+      );
     }
+    // nothing else queues a line for a working run: the woken session is told to carry on. The key
+    // is per wake, as the resume key may already be claimed this hub start.
+    const woken = store.run(run.id);
+    if (woken?.endedAt === null && woken.loop != null)
+      store.setRunLoop(run.id, {
+        ...woken.loop,
+        pendingLine: {
+          key: strandedWakeLineKey(run.id, now()),
+          text: strandedWakeLineText,
+        },
+      });
     const text = `${call}'s run was off its seat with no process; it is waking in its worktree.`;
     record(now(), {
       kind: "pause",
