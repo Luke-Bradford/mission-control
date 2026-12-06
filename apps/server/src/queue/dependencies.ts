@@ -4,6 +4,7 @@
  */
 import {
   type BoardItem,
+  dependsOn,
   type DependencyWait,
   type FlightBlocked,
   hudColumnOf,
@@ -12,6 +13,7 @@ import {
   ticketWaits,
   waitChains,
 } from "@mc/core";
+import type { CcConfig } from "../config.ts";
 import { parseJson, rethrowJson } from "../json.ts";
 import type { Store } from "../store.ts";
 
@@ -25,6 +27,50 @@ export function waitReader(
 ): (card: WaitCard) => DependencyWait[] {
   const board = store.board(repoId);
   return (card) => ticketWaits({ repoId, card, board, prs });
+}
+
+/** How long a dependency's state read from GitHub is trusted. */
+export const DEPENDENCY_STATE_TTL_MS = 60_000;
+const dependencyStates = new Map<string, { closed: boolean; at: number }>();
+
+export function clearDependencyStateCache(): void {
+  dependencyStates.clear();
+}
+
+/**
+ * The `closed` reader for a start check (`boardClosed` is the stored board's answer): a body's "Depends on" issue with no board card is read
+ * from GitHub once (kept for DEPENDENCY_STATE_TTL_MS) instead of counting as open. An issue GitHub
+ * cannot give stays unknown, which still blocks the start.
+ */
+export async function closedReader(
+  boardClosed: (n: number) => boolean | undefined,
+  repo: CcConfig["repos"][number],
+  fetchTicket: (repo: CcConfig["repos"][number], n: number) => Promise<{ state: string } | null>,
+  body: string | null,
+  now: number = Date.now(),
+): Promise<(n: number) => boolean | undefined> {
+  const read = new Map<number, boolean>();
+  if (body !== null) {
+    for (const n of dependsOn(body)) {
+      if (boardClosed(n) !== undefined) continue;
+      const key = `${repo.github}#${n}`;
+      const hit = dependencyStates.get(key);
+      if (hit !== undefined && now - hit.at < DEPENDENCY_STATE_TTL_MS) {
+        read.set(n, hit.closed);
+        continue;
+      }
+      try {
+        const ticket = await fetchTicket(repo, n);
+        if (ticket === null) continue;
+        const closed = ticket.state === "closed";
+        dependencyStates.set(key, { closed, at: now });
+        read.set(n, closed);
+      } catch {
+        // unreadable: stays unknown, so the start still waits
+      }
+    }
+  }
+  return (n) => boardClosed(n) ?? read.get(n);
 }
 
 export interface WaitRecord {
