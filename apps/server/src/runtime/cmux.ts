@@ -179,8 +179,8 @@ export interface Cmux {
   readPane(surface: string, lines: number): Promise<string>;
   /** The Claude records cmux holds (`cmux sessions`), from the one shared reading (`CmuxSessionsCache`). */
   agents(): Promise<CmuxAgent[]>;
-  /** "busy": a dialog is open or a draft is typed; nothing was sent. */
-  send(ws: string, text: string): Promise<"sent" | "busy">;
+  /** "busy": a dialog is open or a draft is typed; nothing was sent. `force` sends over a draft or dialog. */
+  send(ws: string, text: string, force?: boolean): Promise<"sent" | "busy">;
   sendKey(ws: string, key: string, force?: boolean): Promise<void>;
   /** The screen's text; with `lines`, at most that many of its last lines. */
   readScreen(ws: string, lines?: number): Promise<string>;
@@ -940,8 +940,16 @@ export function createCmux(
         return parseAgents(r.stdout);
       });
     },
-    async send(ws, text) {
-      const pasted = await cmux(["send", "--paste", "--workspace", ws, "--", text]);
+    async send(ws, text, force = false) {
+      const pasted = await cmux([
+        "send",
+        "--paste",
+        "--workspace",
+        ws,
+        ...(force ? ["--force"] : []),
+        "--",
+        text,
+      ]);
       if (pasted.code !== 0) {
         const said = `${pasted.stderr}\n${pasted.stdout}`;
         if (/dialog|draft|typing|question|permission|prompt|busy/i.test(said)) return "busy";
