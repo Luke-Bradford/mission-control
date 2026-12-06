@@ -2,19 +2,19 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  AWAY_SETTING,
   type BoardItem,
   DEFAULT_REPO_RULES,
   FLIGHT_PICK_EMPTY_PROMOTE_MS,
   FLIGHT_PICK_EMPTY_WAKE_MS,
   FLIGHT_SIGNALS_SETTING,
-  AWAY_SETTING,
   FLIGHT_STUCK_IN_PROGRESS_MS,
   type RepoRules,
   WAITING_OPERATOR_LABEL,
 } from "@mc/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { CcConfig, CrewSeatConfig } from "../src/config.ts";
 import { CLOSED_AWAY } from "../src/away.ts";
+import type { CcConfig, CrewSeatConfig } from "../src/config.ts";
 import { createPickRefill } from "../src/flight/pick-refill.ts";
 import { Store } from "../src/store.ts";
 

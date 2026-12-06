@@ -225,7 +225,13 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
       delete state.repos[repoId];
       return;
     }
-    const record = state.repos[repoId] ?? { emptySince: at, woke: false, promoted: false, refused: {}, refusedTold: false };
+    const record = state.repos[repoId] ?? {
+      emptySince: at,
+      woke: false,
+      promoted: false,
+      refused: {},
+      refusedTold: false,
+    };
     state.repos[repoId] = record;
     const empty = at - record.emptySince;
     if (empty >= FLIGHT_PICK_EMPTY_PROMOTE_MS) {
