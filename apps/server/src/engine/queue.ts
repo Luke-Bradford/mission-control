@@ -57,7 +57,7 @@ import {
 } from "../config.ts";
 import { readFlightMode } from "../flight/mode.ts";
 import { matchesConfiguredFocus } from "../instructions/focus.ts";
-import { waitReader } from "../queue/dependencies.ts";
+import { closedReader, waitReader } from "../queue/dependencies.ts";
 import { CheckoutError, CREW_GIT_SLOW_MS, cloneGitDir } from "../runtime/checkouts.ts";
 import { crewGit } from "../runtime/git.ts";
 import { CREW_ACTION_FAILED, type Supervisor, SupervisorError } from "../runtime/supervisor.ts";
@@ -352,7 +352,11 @@ export async function refillQueues(deps: QueueDeps): Promise<void> {
       );
       if ("refusal" in chosen) continue;
       // the one start check every start applies
-      const startable = (body: string | null): boolean => {
+      const boardClosed = (n: number) => store.boardItem(repoId, n)?.closed;
+      const startable = (
+        body: string | null,
+        closed: (n: number) => boolean | undefined = boardClosed,
+      ): boolean => {
         const away = activeAway(store, now(), config.operator.timezone);
         const pace = paceStartCheck(store, config, now());
         return group.some(
@@ -370,7 +374,7 @@ export async function refillQueues(deps: QueueDeps): Promise<void> {
               lane: config.crew?.lane,
               laneDefault: config.crew?.laneDefault ?? false,
               body,
-              closed: (n) => store.boardItem(repoId, n)?.closed,
+              closed,
               waits: waitsOf(card),
             }) === null,
         );
@@ -392,7 +396,11 @@ export async function refillQueues(deps: QueueDeps): Promise<void> {
         }
         bodyCache.set(ref, { updatedAt: card.updatedAt, body });
       }
-      if (!startable(body)) continue;
+      const closed =
+        repo === undefined
+          ? undefined
+          : await closedReader(boardClosed, repo, deps.fetchTicket, body);
+      if (!startable(body, closed)) continue;
       const labels = areaLabelsOf(rules, card);
       const label = labels[0];
       if (labels.length === 1 && label !== undefined)

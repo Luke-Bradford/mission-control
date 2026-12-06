@@ -30,6 +30,7 @@ import {
   FLIGHT_NOTE_KEY,
   FLIGHT_OPERATOR_WAKE_GAP_MS,
   FLIGHT_QUESTION_REWAKE_MS,
+  FLIGHT_REVIEW_STALL_MS,
   FLIGHT_REWORK_UNSENT_MS,
   FLIGHT_ROTATIONS_MAX,
   FLIGHT_RUN_TOOLS_SETTING,
@@ -76,7 +77,7 @@ import { operatorOnlyFacts, readFlightMode } from "./mode.ts";
 import { markRetrospectiveShown, prepareRetrospective, retrospectiveDue } from "./retrospective.ts";
 import { autoLiftRunaway } from "./runaway.ts";
 import { crewRepoIds, crewSeats } from "./seat.ts";
-import { idleSeatsOwed, markFlightSignalsShown, reworkOwed } from "./signals.ts";
+import { idleSeatsOwed, markFlightSignalsShown, reworkOwed, stalledPrs } from "./signals.ts";
 import {
   crewAreas,
   deliveredFacts,
@@ -818,6 +819,14 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
     // a blocking review whose rework has not gone is looked at again when its 10 minutes are up
     for (const { at } of reworkOwed(store, crewRepoIds(config), t - FLIGHT_REWORK_UNSENT_MS, t))
       if (t - at < FLIGHT_REWORK_UNSENT_MS) later(at + FLIGHT_REWORK_UNSENT_MS - t);
+    // a run's PR that may be stalled is looked at again when its 30 or 60 minutes are up (#2503)
+    for (const { at, limit } of stalledPrs(
+      store,
+      crewRepoIds(config),
+      t - 2 * FLIGHT_REVIEW_STALL_MS,
+      t,
+    ))
+      if (t - at < limit) later(at + limit - t);
     // a held Update is looked at again when its 5 minutes are up
     const heldUpdate = store.notes().find((x) => x.key === HUB_UPDATE_HELD_KEY);
     const heldSince = heldUpdate === undefined ? null : heldUpdateSince(store, heldUpdate);

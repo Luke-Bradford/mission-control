@@ -5299,6 +5299,23 @@ describe("the engine runs reviews", () => {
     expect(h.sent[0]?.text).toContain("Reject the empty value.");
   });
 
+  it("marks a green draft ready on a repo-bot repo with superuser powers, before any verdict", async () => {
+    const repo = need(config.repos[0]);
+    repo.review = {
+      kind: "repo-bot",
+      check: "Claude Code Review",
+      verdict: "comment",
+      actor: "claude[bot]",
+    };
+    repo.flightPowers = "superuser";
+    report();
+    await h.engine.reconcileRun(RUN);
+    setPr({ ci: "passing", isDraft: true });
+    await h.engine.reconcileRun(RUN);
+    await vi.waitFor(() => expect(h.steps).toEqual(["ready"]));
+    expect(h.steps).not.toContain("merge");
+  });
+
   it("reviewerOf prefers the review seat with the profile's role, else the first", () => {
     seats().push({ ...retroSeat(), id: "other-1", role: "AUDIT", def: seatDef(retroSeat()) });
     expect(reviewerOf(config, "guido-1", "AUDIT")?.id).toBe("other-1");

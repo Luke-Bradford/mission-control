@@ -414,7 +414,7 @@ import {
   text,
 } from "../mcp/tools.ts";
 import type { PrEvidenceStore } from "../pr-evidence/store.ts";
-import { waitReader } from "../queue/dependencies.ts";
+import { closedReader, waitReader } from "../queue/dependencies.ts";
 import { QueueReorderError } from "../queue/queue-reorder.ts";
 import { cleanText } from "../repo/clean.ts";
 import { allowRunDependencies } from "../repo/dependency-allowance.ts";
@@ -1802,7 +1802,12 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
       lane: config.crew?.lane,
       laneDefault: config.crew?.laneDefault ?? false,
       body,
-      closed: (n) => store.boardItem(repo.id, n)?.closed,
+      closed: await closedReader(
+        (n) => store.boardItem(repo.id, n)?.closed,
+        repo,
+        deps.fetchTicket,
+        body,
+      ),
       waits: waitReader(store, repo.id)(card),
     });
     if (refusal !== null) return fail(refusal);

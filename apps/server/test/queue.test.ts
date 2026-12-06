@@ -52,6 +52,7 @@ import {
   takeNext,
 } from "../src/engine/queue.ts";
 import { RepoRulesError } from "../src/engine/rules.ts";
+import { clearDependencyStateCache } from "../src/queue/dependencies.ts";
 import { CheckoutError } from "../src/runtime/checkouts.ts";
 import { SupervisorError } from "../src/runtime/supervisor.ts";
 import { Store } from "../src/store.ts";
@@ -697,6 +698,42 @@ describe("refillQueues", () => {
     ]);
     await refill();
     expect(issues(SERVER)).toEqual([1]);
+  });
+
+  describe("a body dependency with no board card", () => {
+    const depends = (n: number) =>
+      n === 1 ? "Depends on #99\n## Done when\n- x\n" : "## Done when\n- x\n";
+    const fetchWith =
+      (state: "open" | "closed"): QueueDeps["fetchTicket"] =>
+      async (_repo, n) =>
+        n === 99 ? { ...ticketWith(99, ""), state } : ticketWith(n, bodyOf(n) ?? "");
+
+    it("deals the card when GitHub says the dependency is closed", async () => {
+      clearDependencyStateCache();
+      bodyOf = depends;
+      store.replaceBoard(REPO, [card(1)]);
+      await refill(async () => rules, fetchWith("closed"));
+      expect(issues(SERVER)).toEqual([1]);
+    });
+
+    it("keeps the card out while GitHub says the dependency is open", async () => {
+      clearDependencyStateCache();
+      bodyOf = depends;
+      store.replaceBoard(REPO, [card(1)]);
+      await refill(async () => rules, fetchWith("open"));
+      expect(issues(SERVER)).toEqual([]);
+    });
+
+    it("keeps the card out when the dependency cannot be read", async () => {
+      clearDependencyStateCache();
+      bodyOf = depends;
+      store.replaceBoard(REPO, [card(1)]);
+      await refill(
+        async () => rules,
+        async (_repo, n) => (n === 99 ? null : ticketWith(n, depends(n))),
+      );
+      expect(issues(SERVER)).toEqual([]);
+    });
   });
 
   it("does not deal a card whose dependency closed without merging", async () => {
