@@ -1110,6 +1110,9 @@ Setup's board action also creates the board's fields and the repo's type labels,
 - **`repos[].keep_branches`** (default `[]`) lists branches the hub never deletes, on top of the
   default branch and `archive/*`: an exact name, or a prefix ending in `*` (`release/*`). See
   "Branch tidying". A change needs a hub restart.
+- **`repos[].operator_only_labels`** (default `[]`) lists labels that mark a ticket only the operator
+  may decide (eBull: real money, order execution, data deletion). The hourly hub sweep does not call a
+  ticket with one of these labels parked. A change needs a hub restart.
 - **`repos[].full_suite`** (default `[]`) lists the commands that run a repo's whole suite, as
   prefixes, e.g. `["pnpm -s test"]`.
   - A seat's Bash call is a full suite when it starts with an entry's words, unless a later word

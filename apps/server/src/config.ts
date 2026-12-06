@@ -304,6 +304,8 @@ export interface CcConfig {
     protectedFiles?: string[];
     /** Branch names the hub never deletes, on top of the default branch and `archive/*`: exact names, or a prefix ending in `*`. Loaded: always set (default []). */
     keepBranches?: string[];
+    /** Labels that mark a ticket only the operator may decide (real money, orders, deleting data); the hourly sweep does not call it parked. Loaded: always set (default []). */
+    operatorOnlyLabels?: string[];
     /** `draft`: the board is only read. `merge`: the hub moves cards between Status columns; needs a crew session. */
     autonomy: RepoAutonomy;
     /** What FLIGHT may do here; only config.yaml sets it. Loaded: always set (default `standard`). */
@@ -705,6 +707,7 @@ const fileSchema = z
           .optional(),
         protected: z.array(protectedGlob).default([]),
         keep_branches: z.array(nonEmpty).default([]),
+        operator_only_labels: z.array(nonEmpty).default([]),
         rules: repoRulesSchema.optional(),
         autonomy: z.enum(REPO_AUTONOMIES).default("draft"),
         flight_powers: z.enum(FLIGHT_POWERS).default("standard"),
@@ -935,6 +938,7 @@ const fileSchema = z
         ...(r.commands === undefined ? {} : { commands: r.commands }),
         protectedFiles: r.protected,
         keepBranches: r.keep_branches,
+        operatorOnlyLabels: r.operator_only_labels,
         ...(r.rules === undefined ? {} : { rules: resolveRepoRules(r.rules) }),
         autonomy: r.autonomy,
         flightPowers: r.flight_powers,

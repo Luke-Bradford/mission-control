@@ -17,6 +17,18 @@ import { recordSeatCallForFlight } from "./signals.ts";
 export interface TidyResult {
   ok: boolean;
   text: string;
+  /** The worktree was kept because it holds uncommitted changes. */
+  dirty?: boolean;
+}
+
+/** The hourly sweep takes a worktree whose run ended this long ago. */
+export const STALE_WORKTREE_MS = 24 * 60 * 60_000;
+
+export interface StaleWorktrees {
+  /** Run ids whose worktree was removed. */
+  removed: string[];
+  /** Worktrees kept because they hold uncommitted changes, for FLIGHT. */
+  dirty: { runId: string; path: string; branch: string }[];
 }
 
 export interface CrewTidy {
@@ -36,6 +48,11 @@ export interface CrewTidyCycle extends CrewTidy {
    * (a set-aside run); the seat reinstalls when the run resumes. Returns the run ids of each.
    */
   tidyFinished(now: number): Promise<{ removed: string[]; trimmed: string[]; unowned: string[] }>;
+  /**
+   * The hourly sweep's worktrees: a run that ended over a day ago whose PR merged or closed, or
+   * whose seat is no longer in config, loses its worktree if it is clean. A dirty one is returned.
+   */
+  sweepStaleWorktrees(now: number): Promise<StaleWorktrees>;
 }
 
 /** An unregistered worktree gets one hourly pass to settle before cleanup. */
@@ -299,7 +316,10 @@ export function createCrewTidy(deps: CrewTidyDeps): CrewTidyCycle {
         };
       } catch (e) {
         if (e instanceof CheckoutError && e.code === "dirty")
-          return no("The worktree has uncommitted changes; nothing was removed.");
+          return {
+            ...no("The worktree has uncommitted changes; nothing was removed."),
+            dirty: true,
+          };
         return no("The worktree could not be removed.");
       }
     },
@@ -352,6 +372,45 @@ export function createCrewTidy(deps: CrewTidyDeps): CrewTidyCycle {
       }
       await removeOrphans(_now);
       out.unowned = await removeUnowned();
+      return out;
+    },
+
+    async sweepStaleWorktrees(now) {
+      const out: StaleWorktrees = { removed: [], dirty: [] };
+      const seats = new Set(
+        (deps.config.crew?.sessions ?? []).flatMap((s) => s.seats.map((x) => x.id)),
+      );
+      const seen = new Set<string>();
+      const runs = deps.store
+        .runsActiveSince(0)
+        .filter(
+          (r) =>
+            r.endedAt !== null &&
+            r.endedAt <= now - STALE_WORKTREE_MS &&
+            r.branch !== null &&
+            r.reviewId == null,
+        )
+        .sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0));
+      for (const run of runs) {
+        const branch = run.branch as string;
+        const key = `${run.repoId}:${branch}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const pr = deps.store.pullRequestOfBranch(run.repoId, branch);
+        const finished = pr !== null && pr.state !== "open";
+        if (!finished && seats.has(run.agentId)) continue;
+        const checkout = sessionOf(run)?.checkout;
+        if (checkout === undefined) continue;
+        await inClone(checkout, async () => {
+          const r = await this.removeWorktree(run.id);
+          if (r.ok) out.removed.push(run.id);
+          else if (r.dirty === true) {
+            const found = await locate(run).catch(() => null);
+            if (found !== null && typeof found !== "string")
+              out.dirty.push({ runId: run.id, path: found.path, branch });
+          }
+        });
+      }
       return out;
     },
 
