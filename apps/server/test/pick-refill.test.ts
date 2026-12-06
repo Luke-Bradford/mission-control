@@ -360,6 +360,32 @@ describe("an empty pick column with an idle seat and backlog waiting", () => {
     for (const n of [1, 2, 3]) expect(refused[0]).toContain(`mc#${n}`);
   });
 
+  it("repeats the promote call hourly while the seat stays idle and the hub can move nothing", async () => {
+    setup();
+    ticketOf = () => ({ body: "no sections here" });
+    current = { ...rules, needs: ["done_when"] };
+    const refill = make();
+    await refill.tick();
+    for (let m = 10; m <= 150; m++) {
+      nowMs = T0 + m * MIN;
+      await refill.tick();
+    }
+    // at 10, 70 and 130 minutes
+    expect(calls().filter((c) => c.includes("Promote now"))).toHaveLength(3);
+  });
+
+  it("counts a card with no Status as backlog", async () => {
+    store.replaceBoard("mc", [card(1, "")]);
+    const refill = make();
+    await refill.tick();
+    nowMs = T0 + FLIGHT_PICK_EMPTY_WAKE_MS;
+    await refill.tick();
+    expect(calls()[0]).toContain("mc#1");
+    nowMs = T0 + FLIGHT_PICK_EMPTY_PROMOTE_MS;
+    await refill.tick();
+    expect(moves).toEqual([{ issue: 1, column: "Ready" }]);
+  });
+
   it("restarts the clock when the column fills and empties again", async () => {
     setup();
     const refill = make();

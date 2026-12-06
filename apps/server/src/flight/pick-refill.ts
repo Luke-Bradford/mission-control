@@ -14,6 +14,7 @@ import {
   FLIGHT_PICK_EMPTY_WAKE_MS,
   FLIGHT_PICK_REFILL_SETTING,
   FLIGHT_PICK_REFILL_TICK_MS,
+  FLIGHT_PICK_WAKE_REPEAT_MS,
   FLIGHT_STUCK_IN_PROGRESS_MS,
   hudColumnOf,
   inLane,
@@ -42,7 +43,8 @@ const HUB_CALLER = "hub";
 interface RepoRecord {
   /** When the pick column was first seen empty with an idle seat and promotable cards. */
   emptySince: number;
-  woke: boolean;
+  /** When FLIGHT was last told to promote: repeated hourly while the seat stays idle. */
+  wokeAt: number | null;
   promoted: boolean;
   /** Cards the promote checks refused this spell, by ref, with why: not fetched or tried again. */
   refused: Record<string, string>;
@@ -227,13 +229,31 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
     }
     const record = state.repos[repoId] ?? {
       emptySince: at,
-      woke: false,
+      wokeAt: null,
       promoted: false,
       refused: {},
       refusedTold: false,
     };
     state.repos[repoId] = record;
     const empty = at - record.emptySince;
+    if (
+      empty >= FLIGHT_PICK_EMPTY_WAKE_MS &&
+      !record.promoted &&
+      (record.wokeAt === null || at - record.wokeAt >= FLIGHT_PICK_WAKE_REPEAT_MS)
+    ) {
+      // repeated hourly while the seat stays idle, so a promote nobody made is never forgotten
+      record.wokeAt = at;
+      const top = cards.slice(0, 5).map((c) => `${refOf(repoId, c.issueNumber)} ${c.title}`);
+      const later =
+        empty < FLIGHT_PICK_EMPTY_PROMOTE_MS
+          ? `The hub promotes the top cards itself in ${Math.round((FLIGHT_PICK_EMPTY_PROMOTE_MS - empty) / 60_000)} minutes if you do not.`
+          : "The hub could not promote them itself; move them to Ready.";
+      call(
+        repoId,
+        `Promote now: ${repoId}'s pick column has been empty for ${Math.round(empty / 60_000)} minutes, ${seats.length} developer seat${seats.length === 1 ? " is" : "s are"} idle and ${cards.length} promotable card${cards.length === 1 ? "" : "s"} wait in the backlog (${seats.map((s) => s.id).join(", ")}). Top: ${top.join("; ")}. ${later}`,
+        null,
+      );
+    }
     if (empty >= FLIGHT_PICK_EMPTY_PROMOTE_MS) {
       if (record.promoted || activeAway(store, at, config.operator.timezone)) return;
       record.refused ??= {};
@@ -262,15 +282,6 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
         `pick refill: ${repoId}: moved ${moved.map((c) => c.issueNumber).join(", ")} to Ready`,
       );
       return;
-    }
-    if (empty >= FLIGHT_PICK_EMPTY_WAKE_MS && !record.woke) {
-      record.woke = true;
-      const top = cards.slice(0, 5).map((c) => `${refOf(repoId, c.issueNumber)} ${c.title}`);
-      call(
-        repoId,
-        `Promote now: ${repoId}'s pick column is empty, ${seats.length} developer seat${seats.length === 1 ? " is" : "s are"} idle and ${cards.length} promotable card${cards.length === 1 ? "" : "s"} wait in the backlog (${seats.map((s) => s.id).join(", ")}). Top: ${top.join("; ")}. The hub promotes the top cards itself in ${Math.round((FLIGHT_PICK_EMPTY_PROMOTE_MS - empty) / 60_000)} minutes if you do not.`,
-        null,
-      );
     }
   }
 

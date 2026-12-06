@@ -1122,6 +1122,8 @@ export const idleAgainGap = (repeats: number): number =>
  * wakes FLIGHT with a promote order after this long (#2515).
  */
 export const FLIGHT_PICK_EMPTY_WAKE_MS = 10 * 60_000;
+/** The "Promote now" call repeats this often while the column stays empty and a seat idle (#2515). */
+export const FLIGHT_PICK_WAKE_REPEAT_MS = 60 * 60_000;
 /** The hub promotes the top cards itself once the column has stayed empty this long (#2515). */
 export const FLIGHT_PICK_EMPTY_PROMOTE_MS = 30 * 60_000;
 /** A card In progress with no live run or PR for this long is returned to the pick column by FLIGHT (#2515). */
