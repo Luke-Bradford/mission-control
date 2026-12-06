@@ -61,13 +61,14 @@ export function checkState(checks: readonly PrCheck[], name: string): PrCheck["s
 
 /**
  * The CI verdict of a head's checks. `mc/review` is left out. With `required` set only those names
- * decide, and one not reported is missing; else every name does.
+ * decide pending and missing (one not reported is missing), but a failing check of any name fails
+ * CI; else every name decides.
  */
 export function ciVerdict(checks: readonly PrCheck[], required: readonly string[]): CiVerdict {
   const worst = worstStates(checks.filter((c) => c.name !== REVIEW_STATUS_CONTEXT));
   if (worst.size === 0) return { ci: null, failing: [], pending: [], missing: [] };
   const judged = required.length > 0 ? [...new Set(required)] : [...worst.keys()];
-  const failing = judged.filter((n) => worst.get(n) === "failing");
+  const failing = [...worst.keys()].filter((n) => worst.get(n) === "failing");
   const pending = judged.filter((n) => worst.get(n) === "pending");
   const missing = judged.filter((n) => !worst.has(n));
   const ci =

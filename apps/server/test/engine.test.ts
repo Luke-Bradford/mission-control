@@ -3885,22 +3885,23 @@ describe("FLIGHT settles a ruling", () => {
     });
   };
 
-  it.each(["pending", "failing"] as const)(
-    "accepts a moved head whose only %s check is not required",
-    async (state) => {
-      await ruled();
-      optional(state, SHA_B);
-      expect(await accept()).toEqual({ kind: "accepted", sha: SHA_B });
-      expect(loopOf()).toMatchObject({ phase: "review", ciFailedSha: null, hold: null });
-    },
-  );
+  it("accepts a moved head whose only pending check is not required", async () => {
+    await ruled();
+    optional("pending", SHA_B);
+    expect(await accept()).toEqual({ kind: "accepted", sha: SHA_B });
+    expect(loopOf()).toMatchObject({ phase: "review", ciFailedSha: null, hold: null });
+  });
 
-  it("accepts the ruled head once its required checks pass, though an optional one still fails", async () => {
+  it("does not accept a moved head with a failing check that is not required", async () => {
+    await ruled();
+    optional("failing", SHA_B);
+    expect((await accept()).kind).not.toBe("accepted");
+  });
+
+  it("does not accept the ruled head while an optional check still fails", async () => {
     await ruled();
     optional("failing");
-    expect(await accept()).toEqual({ kind: "accepted", sha: SHA });
-    expect(loopOf()).toMatchObject({ phase: "review", ciFailedSha: null, hold: null });
-    expect(h.rulingReruns).toEqual([]);
+    expect((await accept()).kind).not.toBe("accepted");
   });
 
   it("accepts a ruling whose same head went green on its own, with no re-run asked for", async () => {
