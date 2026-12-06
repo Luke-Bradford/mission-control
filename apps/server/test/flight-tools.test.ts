@@ -165,7 +165,6 @@ import {
   wrongColumnText,
 } from "@mc/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearDependencyStateCache } from "../src/queue/dependencies.ts";
 import { buildApp } from "../src/api.ts";
 import { AttentionMaterialsError } from "../src/attention/attention-materials.ts";
 import { evaluateHolds, holds } from "../src/attention/holds.ts";
@@ -201,6 +200,7 @@ import { RunTokens } from "../src/mcp/tokens.ts";
 import { createMcTools } from "../src/mcp/tools.ts";
 import { stageReviewEvidence } from "../src/pr-evidence/review.ts";
 import { type PrEvidenceStore, prEvidenceStore } from "../src/pr-evidence/store.ts";
+import { clearDependencyStateCache } from "../src/queue/dependencies.ts";
 import { runDependencyAllowance } from "../src/repo/dependency-allowance.ts";
 import { externalReviewKey } from "../src/review/external.ts";
 import type { Cmux } from "../src/runtime/cmux.ts";

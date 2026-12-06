@@ -1,4 +1,3 @@
-import { clearDependencyStateCache } from "../src/queue/dependencies.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,6 +19,7 @@ import { ChangeBus } from "../src/bus.ts";
 import type { CcConfig } from "../src/config.ts";
 import { refillQueues } from "../src/engine/queue.ts";
 import { attentionItems } from "../src/hud/hud.ts";
+import { clearDependencyStateCache } from "../src/queue/dependencies.ts";
 import {
   prepareQueueReorderSnapshot,
   proposeQueueReorder,
