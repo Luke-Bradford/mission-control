@@ -389,7 +389,9 @@ describe("an empty pick column with an idle seat and backlog waiting", () => {
   it("keeps both calls when a promote call and a stuck call land in the same millisecond", async () => {
     store.replaceBoard("mc", [
       card(1, "Backlog"),
-      card(3, "In progress", { updatedAt: T0 - FLIGHT_STUCK_IN_PROGRESS_MS }),
+      card(3, "In progress", {
+        updatedAt: T0 + FLIGHT_PICK_EMPTY_WAKE_MS - FLIGHT_STUCK_IN_PROGRESS_MS,
+      }),
     ]);
     const refill = make();
     await refill.tick();
