@@ -145,7 +145,12 @@ const codeList = (cmds: readonly string[]): string => cmds.map((c) => `\`${c}\``
 const CALL_FLIGHT_WHEN =
   "Call FLIGHT with mc call_flight { reason, ref } when you are blocked on something outside your area, need a decision you cannot make, or dispute a finding; it wakes within 5 minutes.";
 const writerClose = (repoBot: boolean | undefined): string =>
-  `${WRITER_CLOSE}${repoBot ? ` ${REPO_BOT_SELF_REVIEW_TEXT}` : ""}`;
+  repoBot
+    ? WRITER_CLOSE.replace(
+        "When the ticket's work",
+        `${REPO_BOT_SELF_REVIEW_TEXT} When the ticket's work`,
+      )
+    : WRITER_CLOSE;
 const WRITER_CLOSE = `Commit with the mc commit tool, never git. When the ticket's work is done and committed, call mc report_evidence with a short note of what changed and how to deploy it and one doneWhen entry for each line of the ticket's ## Done when (met with its evidence, a test name, a file or a measurement; or not met with the reason). Mission Control refuses a report that leaves a line out. Mission Control pushes, opens the draft PR and runs CI; it messages you if CI fails. For a review comment, fix it, commit, and report again. ${FIX_CLASS_TEXT} Write package names without the @ (mc/core, not @mc/core); a bare @name reads as a mention and is refused. Ask FLIGHT with mc ask_flight only for a decision you cannot make. ${CALL_FLIGHT_WHEN}`;
 const READONLY_CLOSE = `You read and report; you cannot commit, push or open PRs. Ask FLIGHT with mc ask_flight if you need a decision. ${CALL_FLIGHT_WHEN} Reply with your findings, starting with DONE.`;
 

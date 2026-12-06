@@ -29,6 +29,7 @@ import {
   type BriefInput,
   CLAUDE_MD_HEADING,
   CLAUDE_MD_MAX,
+  freshBrief,
   MC_RESTART_TEXT,
   type ReviewBriefInput,
   readRepoAgentsMd,
@@ -111,9 +112,9 @@ const OLD_CLOSE =
 
 describe("ticketBrief path grant", () => {
   it("names the files FLIGHT approved beyond the area, and only when there are some", () => {
-    expect(ticketBrief(input)).not.toContain("repo review bot's own review prompt");
+    expect(ticketBrief(input)).not.toContain("BLOCKING or WARNING");
     expect(ticketBrief({ ...input, repoBot: true })).toContain(
-      "review the full diff against the repo review bot's own review prompt",
+      "Review the full diff against the repo review bot's own review prompt",
     );
     expect(ticketBrief(input)).not.toContain("FLIGHT also approved");
     expect(ticketBrief({ ...input, granted: [] })).not.toContain("FLIGHT also approved");
@@ -1253,5 +1254,30 @@ describe("the ticket brief's answered questions", () => {
   it("has no section without decisions", () => {
     expect(ticketBrief(input)).not.toContain("Already decided");
     expect(ticketBrief({ ...input, decisions: [] })).not.toContain("Already decided");
+  });
+});
+
+describe("freshBrief repo-bot self-review", () => {
+  const fresh = {
+    call: "GUIDO-1",
+    here: "backend developer",
+    repo: "o/mc",
+    issue: 42,
+    title: "t",
+    body: "b",
+    bodyNote: null,
+    branch: "feature/42",
+    why: "context" as never,
+    findings: [],
+    runNotes: null,
+    lessons: [],
+  };
+  it("asks for the self-review before report_evidence only on a repo-bot repo", () => {
+    expect(freshBrief(fresh)).not.toContain("BLOCKING or WARNING");
+    const brief = freshBrief({ ...fresh, repoBot: true });
+    expect(brief.indexOf("BLOCKING or WARNING")).toBeGreaterThan(-1);
+    expect(brief.indexOf("BLOCKING or WARNING")).toBeLessThan(
+      brief.indexOf("call mc report_evidence"),
+    );
   });
 });

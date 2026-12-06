@@ -1866,6 +1866,28 @@ describe("startRun", () => {
     );
   });
 
+  it("a writer's brief has no repo-bot self-review on a repo without a review bot", async () => {
+    const plain = make({});
+    plain.sup.start();
+    await plain.sup.startRun("guido-1", 42);
+    await until(() => expect(userLines()).toHaveLength(1));
+    expect(userLines()[0]).not.toContain("BLOCKING or WARNING");
+  });
+
+  it("a repo-bot repo's writer brief asks for the self-review before the report", async () => {
+    const { sup } = make({
+      repo: { review: { kind: "repo-bot", check: "claude-review", verdict: "check" } },
+    });
+    sup.start();
+    await sup.startRun("guido-1", 42);
+    await until(() => expect(userLines()).toHaveLength(1));
+    const brief = userLines()[0] as string;
+    expect(brief).toContain("BLOCKING or WARNING");
+    expect(brief.indexOf("BLOCKING or WARNING")).toBeLessThan(
+      brief.indexOf("call mc report_evidence"),
+    );
+  });
+
   it("a writer's brief names its repo's own commands and whole suite", async () => {
     const { sup } = make({
       repo: {

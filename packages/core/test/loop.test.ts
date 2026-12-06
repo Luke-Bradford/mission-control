@@ -2474,6 +2474,21 @@ describe("review decisions", () => {
     expect(r.loop.cardFor).toBeNull();
   });
 
+  it("the fix line carries the repo-bot self-review step only on a repo-bot repo", () => {
+    const rows = [fact({ id: 5, blocking: 1 })];
+    const text = (extra: object): string =>
+      (
+        kinds(
+          reconcile({ ...inReview(withReview(rows, [finding])), ...extra }).actions,
+          "send",
+        )[0] as { text: string }
+      ).text;
+    expect(text({})).toContain("whole class of each finding");
+    expect(text({})).not.toContain("BLOCKING or WARNING");
+    expect(text({ repoBotReview: true })).toContain("whole class of each finding");
+    expect(text({ repoBotReview: true })).toContain("BLOCKING or WARNING");
+  });
+
   it("the fix line for one blocking finding carries its file, line, summary and fix", () => {
     const rows = [fact({ id: 5, blocking: 1 })];
     const [send] = kinds(reconcile(inReview(withReview(rows, [finding]))).actions, "send");

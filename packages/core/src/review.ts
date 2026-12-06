@@ -227,7 +227,7 @@ export const FIX_CLASS_TEXT =
   "Fix the whole class of each finding across the full diff, not only the cited line: for a nullable column, check every nullable column; for an aggregate, every aggregate.";
 /** A repo-bot repo's bot blocks again on the next case of the same problem; push only after a self-review. */
 export const REPO_BOT_SELF_REVIEW_TEXT =
-  "Before you push, review the full diff against the repo review bot's own review prompt (the workflow file behind its check, under .github/workflows) and fix anything it would mark BLOCKING or WARNING.";
+  "Review the full diff against the repo review bot's own review prompt (the workflow file behind its check, under .github/workflows). Fix anything it would mark BLOCKING or WARNING. Finish this before you call mc report_evidence, because that call makes Mission Control push.";
 
 /** RETRO's blocking findings as a numbered, implementable list for the author seat. */
 export function fixText(i: {
