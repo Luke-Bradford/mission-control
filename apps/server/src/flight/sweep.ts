@@ -43,6 +43,7 @@ interface FailedRun {
   workflowName?: unknown;
   headBranch?: unknown;
   createdAt?: unknown;
+  updatedAt?: unknown;
 }
 
 export function createHubSweep(deps: HubSweepDeps): { run(): Promise<number> } {
@@ -72,7 +73,7 @@ export function createHubSweep(deps: HubSweepDeps): { run(): Promise<number> } {
         `--repo=${github}`,
         "--status=failure",
         "--limit=100",
-        "--json=workflowName,headBranch,createdAt",
+        "--json=workflowName,headBranch,createdAt,updatedAt",
       ],
       { cwd: deps.cwd },
     );
@@ -91,7 +92,8 @@ export function createHubSweep(deps: HubSweepDeps): { run(): Promise<number> } {
     }
     const groups = new Map<string, number>();
     for (const run of runs) {
-      const at = Date.parse(String(run.createdAt));
+      // when it failed, not when it started: a run that straddles two sweeps still counts once
+      const at = Date.parse(String(run.updatedAt ?? run.createdAt));
       if (Number.isNaN(at) || at < since) continue;
       const key = `${String(run.workflowName)}\u0000${String(run.headBranch)}`;
       groups.set(key, (groups.get(key) ?? 0) + 1);

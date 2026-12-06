@@ -61,6 +61,7 @@ const ghWith =
 const sweepOf = (
   gh: GhRunner,
   over: {
+    now?: number;
     branches?: string[];
     worktrees?: Awaited<ReturnType<ReturnType<typeof createCrewTidy>["sweepStaleWorktrees"]>>;
   } = {},
@@ -73,7 +74,7 @@ const sweepOf = (
     cwd: root,
     branches: { sweepStale: async () => over.branches ?? [] },
     worktrees: { sweepStaleWorktrees: async () => over.worktrees ?? { removed: [], dirty: [] } },
-    now: () => NOW,
+    now: () => over.now ?? NOW,
     attention: () => woke++,
   });
   return { sweep, woke: () => woke };
@@ -114,6 +115,24 @@ it("raises each group of failed runs, naming a repeat on one branch and a failur
     ghWith([{ workflowName: "CI", headBranch: "feature/1-x", createdAt: ranAt(10) }]),
   );
   expect(await again.sweep.run()).toBe(0);
+});
+
+it("reports a run that started before one sweep and failed before the next", async () => {
+  const first = sweepOf(ghWith([]), { now: NOW });
+  expect(await first.sweep.run()).toBe(0);
+  const later = sweepOf(
+    ghWith([
+      {
+        workflowName: "CI",
+        headBranch: "main",
+        createdAt: ranAt(5),
+        updatedAt: new Date(NOW + 5 * 60_000).toISOString(),
+      } as never,
+    ]),
+    { now: NOW + HOUR },
+  );
+  expect(await later.sweep.run()).toBe(1);
+  expect(calls().join("\n")).toContain("It failed on main.");
 });
 
 it("raises a ticket parked on the operator once a day, and skips the operator-only list", async () => {
