@@ -5,6 +5,7 @@ import {
   hudColumnOf,
   PR_MAX_PAGES,
   PR_PAGE_SIZE,
+  type PrCheck,
 } from "@mc/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -24,6 +25,7 @@ import {
   makeGql,
   missingScopeLine,
   parseChecks,
+  prCiVerdict,
   projectUrlOf,
   sweepPullRequests,
 } from "../src/collectors/github.ts";
@@ -2377,6 +2379,33 @@ describe("collectGithub pull requests", () => {
       expect(ciDecidedByText(ciDeciders(store, botRepo))).toBe(
         "branch protection requires only review checks",
       );
+    });
+
+    it("a protection that requires only the review bot still fails CI on another failing check", async () => {
+      const botRepo = {
+        ...repo,
+        review: { kind: "repo-bot" as const, check: "review", verdict: "check" as const },
+      };
+      const page = prPage([
+        pull(1, {
+          commits: heads("FAILURE", checkRun("review", "SUCCESS"), checkRun("frontend", "FAILURE")),
+        }),
+      ]);
+      const { gql } = stub({ prPages: [page], protection: rule("review") });
+      await collectGithub(botRepo, store, gql, NOW);
+      expect(prs()[0]?.ci).toBe("failing");
+      const failing: PrCheck = {
+        name: "frontend",
+        kind: "check",
+        state: "failing",
+        conclusion: "FAILURE",
+        attempt: null,
+        url: null,
+      };
+      expect(prCiVerdict(botRepo, ciDeciders(store, botRepo), [failing])).toMatchObject({
+        ci: "failing",
+        failing: ["frontend"],
+      });
     });
 
     it("with no protection, every check decides, as before", async () => {
