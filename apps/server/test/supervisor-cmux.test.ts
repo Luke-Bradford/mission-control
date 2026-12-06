@@ -135,6 +135,7 @@ async function started(
     messageTypedWaitMs?: number;
     testWorkers?: number;
     extraSeat?: typeof flight;
+    processStart?: (pid: number) => { startedAt: number; command: string } | null;
   } = {},
 ) {
   fakeCmux();
@@ -879,10 +880,41 @@ describe("a Claude run in cmux", () => {
     expect(readFileSync(crewTokenPath(dbPath, first.runId), "utf8")).toBe(token);
   }, 20_000);
 
+  // #2508: macOS gave a dead Claude's pid to a system service; cmux still listed it
+  it("a listed pid that is alive but not a Claude is gone: the start goes ahead and nothing is signalled", async () => {
+    const reused = spawn("sleep", ["60"], { stdio: "ignore" });
+    try {
+      const { sup, runId } = await started();
+      await sup.endRun("guido-1");
+      expect(store.run(runId)?.endedAt).not.toBeNull();
+      patch((s) => {
+        s.sessions = [
+          {
+            session_id: "dead-claude",
+            lifecycle: "idle",
+            pid: reused.pid as number,
+            workspace_id: seatWs(),
+          },
+        ];
+        s.screen = "$ ";
+      });
+      await sup.startRun("guido-1", 42);
+      await untilStarted(() => expect(launches()).toHaveLength(2));
+      expect(gone(reused.pid as number)).toBe(false);
+      expect(reused.signalCode).toBeNull();
+    } finally {
+      reused.kill("SIGKILL");
+    }
+  }, 30_000);
+
   it("a start refuses to launch while cmux cannot say what runs in the seat's workspace", async () => {
     const orphan = spawn("sleep", ["60"], { stdio: "ignore" });
     try {
-      const { sup, runId } = await started();
+      // `sleep` stands in for the Claude here: ps names it as one
+      const { sup, runId } = await started({
+        processStart: (pid) =>
+          pid === orphan.pid ? { startedAt: Date.now(), command: "claude --resume x" } : null,
+      });
       await sup.endRun("guido-1");
       expect(store.run(runId)?.endedAt).not.toBeNull();
       // a Claude no saved pid names still runs there, and cmux cannot list sessions for now
