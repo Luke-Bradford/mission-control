@@ -27,7 +27,7 @@ import type { MoveResult } from "../github/board.ts";
 import { matchesConfiguredFocus } from "../instructions/focus.ts";
 import { parseJson } from "../json.ts";
 import type { Store } from "../store.ts";
-import { waitReader } from "./dependencies.ts";
+import { closedReader, waitReader } from "./dependencies.ts";
 
 export interface QueueReorderDeps {
   config: CcConfig;
@@ -143,7 +143,12 @@ async function validate(
         lane: deps.config.crew?.lane,
         laneDefault: deps.config.crew?.laneDefault ?? false,
         body: ticket.body,
-        closed: (n) => board.find((c) => c.issueNumber === n)?.closed,
+        closed: await closedReader(
+          (n) => board.find((c) => c.issueNumber === n)?.closed,
+          repo,
+          deps.fetchTicket,
+          ticket.body,
+        ),
         waits: waitReader(deps.store, repo.id)(card),
       }) !== null
     )

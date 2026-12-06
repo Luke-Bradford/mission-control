@@ -206,7 +206,7 @@ import { stageReviewMockups } from "../plans/assets.ts";
 import type { ReviewEvidenceDeps } from "../pr-evidence/capture.ts";
 import { stageReviewEvidence } from "../pr-evidence/review.ts";
 import type { ReviewPreviews } from "../preview/review.ts";
-import { waitReader } from "../queue/dependencies.ts";
+import { closedReader, waitReader } from "../queue/dependencies.ts";
 import { cleanText } from "../repo/clean.ts";
 import {
   approvedPaths,
@@ -5288,7 +5288,12 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         lane: config.crew?.lane,
         laneDefault: config.crew?.laneDefault ?? false,
         body: ticket.body,
-        closed: (n) => store.boardItem(info.repo.id, n)?.closed,
+        closed: await closedReader(
+          (n) => store.boardItem(info.repo.id, n)?.closed,
+          info.repo,
+          deps.fetchTicket,
+          ticket.body,
+        ),
         waits: waitReader(store, info.repo.id)(card),
       });
       if (refusal !== null) throw new SupervisorError(422, refusal);
