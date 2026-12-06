@@ -350,6 +350,7 @@ let operatorImpl: () => Promise<{ status: number; body: string }>;
 let tidyImpl: CrewTidy;
 let resumeImpl: (runId: string) => Promise<void>;
 let wakeCalls: string[];
+let wakeOptions: unknown[];
 let strandedHook: (() => void) | null;
 let wakeImpl: (runId: string) => Promise<void>;
 let strandedPath: string | null;
@@ -491,6 +492,7 @@ beforeEach(() => {
   aliveNow = [];
   resumeCalls = [];
   wakeCalls = [];
+  wakeOptions = [];
   wakeImpl = async () => {};
   strandedHook = null;
   strandedPath = null;
@@ -627,8 +629,9 @@ beforeEach(() => {
         resumeCalls.push(runId);
         await resumeImpl(runId);
       },
-      wakeRun: async (runId) => {
+      wakeRun: async (runId, options) => {
         wakeCalls.push(runId);
+        wakeOptions.push(options);
         await wakeImpl(runId);
       },
       strandedWorktree: async () => {
@@ -1162,10 +1165,62 @@ describe("resume_seat", () => {
 
     expect(result.isError).toBeUndefined();
     expect(wakeCalls).toEqual(["r-gone"]);
+    // nothing else queues a line for a working run: the woken session is told to carry on
+    expect(wakeOptions).toEqual([{ carryOn: true }]);
     expect(store.run("r-gone")?.loop?.hold).toMatchObject({
       worktree: "/wt/guido-1-7",
       wake: true,
     });
+  });
+
+  it("does not lift an operator Stop on a stranded run's seat", async () => {
+    need(cfg.repos[0]).flightPowers = "superuser";
+    store.upsertRun(run("r-gone", "guido-1", { branch: "feature/x", loop: { ...NEW_LOOP } }));
+    store.setSeatSession({
+      ...row("guido-1", "r-other"),
+      runId: null,
+      worktree: null,
+      state: "stopped",
+      reason: "operator",
+    });
+    strandedPath = "/wt/guido-1-7";
+
+    const result = await call("resume_seat", { seat: "guido-1", basis: "its process died" });
+
+    expect(result.isError).toBe(true);
+    expect(wakeCalls).toEqual([]);
+    expect(store.run("r-gone")?.loop?.hold).toBeNull();
+  });
+
+  it("reports success when the engine woke the run between the hold write and the wake", async () => {
+    need(cfg.repos[0]).flightPowers = "superuser";
+    store.upsertRun(run("r-gone", "guido-1", { branch: "feature/x", loop: { ...NEW_LOOP } }));
+    store.setSeatSession({ ...row("guido-1", "r-gone"), runId: null, worktree: null });
+    strandedPath = "/wt/guido-1-7";
+    wakeImpl = async () => {
+      store.setSeatSession({ ...row("guido-1", "r-gone"), state: "idle" });
+      throw new SupervisorError(409, "GUIDO-1 already has a run");
+    };
+
+    const result = await call("resume_seat", { seat: "guido-1", basis: "its process died" });
+
+    expect(result.isError).toBeUndefined();
+    expect(store.run("r-gone")?.loop?.hold).toMatchObject({ wake: true });
+  });
+
+  it("does not wake a stranded run that is in another lane", async () => {
+    need(cfg.repos[0]).flightPowers = "superuser";
+    need(cfg.crew).lane = "home";
+    board(card(7, { labels: ["lane:work"] }));
+    store.upsertRun(
+      run("r-gone", "guido-1", { branch: "feature/x", ticket: "mc#7", loop: { ...NEW_LOOP } }),
+    );
+    store.setSeatSession({ ...row("guido-1", "r-gone"), runId: null, worktree: null });
+    strandedPath = "/wt/guido-1-7";
+    const r = await call("resume_seat", { seat: "guido-1", basis: "its process died" });
+
+    expect(r).toEqual({ text: "GUIDO-1 holds no unfinished run to resume.", isError: true });
+    expect(wakeCalls).toEqual([]);
   });
 
   it("wakes a working run the engine left off its seat flagged to wake (kind null, worktree set)", async () => {

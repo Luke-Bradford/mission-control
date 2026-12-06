@@ -3929,6 +3929,8 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
   ): Promise<McToolResult> {
     if (!inRunLane(run)) return fail("Run is in another lane.");
     if (held(run) || run.loop?.hold?.kind) return fail("Run is held.");
+    // the operator's Stop outranks a wake: the seat leaves rotation until they start it again
+    if (row?.state === "stopped") return fail(`${call} is stopped; the operator has to start it.`);
     if (pausedSeat(store, seatId, null) !== null) return fail(`${call} is paused.`);
     const accountId = runAccountId(store, run.id, seatAccountId);
     if (accountAtStop(config, store, accountId, at))
@@ -3972,19 +3974,28 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     const wrote = leaveSeat(before, worktree, true);
     store.setRunLoop(run.id, { ...fresh.loop, hold: wrote });
     try {
-      await deps.supervisor.wakeRun(run.id);
+      await deps.supervisor.wakeRun(run.id, { carryOn: true });
     } catch (e) {
-      // roll back only the hold, and only if it is still the one this call wrote
-      const now2 = store.run(run.id);
-      if (
-        now2?.endedAt === null &&
-        now2.loop != null &&
-        JSON.stringify(now2.loop.hold) === JSON.stringify(wrote)
-      )
-        store.setRunLoop(run.id, { ...now2.loop, hold: before });
-      return fail(
-        `${call}'s run could not be woken: ${e instanceof Error ? e.message : String(e)}`,
-      );
+      // the engine may have woken the run between the hold write and here: that is the same outcome
+      const seatNow = store.seatSession(seatId);
+      const woken =
+        e instanceof SupervisorError &&
+        e.status === 409 &&
+        seatNow?.runId === run.id &&
+        store.run(run.id)?.endedAt === null;
+      if (!woken) {
+        // roll back only the hold, and only if it is still the one this call wrote
+        const now2 = store.run(run.id);
+        if (
+          now2?.endedAt === null &&
+          now2.loop != null &&
+          JSON.stringify(now2.loop.hold) === JSON.stringify(wrote)
+        )
+          store.setRunLoop(run.id, { ...now2.loop, hold: before });
+        return fail(
+          `${call}'s run could not be woken: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      }
     }
     const text = `${call}'s run was off its seat with no process; it is waking in its worktree.`;
     record(now(), {
@@ -4214,6 +4225,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
               r.loop?.phase === "working" &&
               !r.loop.hold?.kind &&
               !held(r) &&
+              inRunLane(r) &&
               (offSeatHold(r) === null || r.loop.hold?.wake === true),
           );
           if (off === undefined) return fail(`${call} holds no unfinished run to resume.`);
