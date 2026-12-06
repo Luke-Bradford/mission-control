@@ -1528,7 +1528,7 @@ export function createEngine(deps: EngineDeps): Engine {
   ]);
 
   /** RETRO's latest reported findings as the author's fix list, else FLIGHT's own request. */
-  function reworkFindings(runId: string, reason: string): string {
+  function reworkFindings(runId: string, reason: string, repoBot: boolean): string {
     const review = store
       .reviewsOfRun(runId)
       .filter((r) => r.state === "reported")
@@ -1542,6 +1542,7 @@ export function createEngine(deps: EngineDeps): Engine {
           sha: review.sha,
           findings,
           reportPermalink: store.qaReportForReview(review.id)?.permalink,
+          ...(repoBot ? { repoBot: true } : {}),
         })
       : `FLIGHT requests rework: ${reason}`;
   }
@@ -3704,7 +3705,11 @@ export function createEngine(deps: EngineDeps): Engine {
                 ...loop.flightReworks,
                 [pushed.sha]: (loop.flightReworks?.[pushed.sha] ?? 0) + 1,
               };
-            const findings = reworkFindings(run.id, loop.hold?.reason ?? "");
+            const findings = reworkFindings(
+              run.id,
+              loop.hold?.reason ?? "",
+              config.repos.find((r) => r.id === run.repoId)?.review !== undefined,
+            );
             const message =
               opts.note === undefined ? findings : `${findings}\n\nFLIGHT fix list: ${opts.note}`;
             // a run set aside is woken first; its seat on another run (a 409) queues the rework

@@ -55,6 +55,29 @@ const fin = (over: Partial<ReviewFinding>): ReviewFinding => ({
   ...over,
 });
 
+describe("fixText class and self-review steps", () => {
+  const base = {
+    retro: "RETRO",
+    sha: "abcdef1234",
+    findings: [
+      {
+        severity: "Important" as const,
+        file: "a.ts",
+        line: 3,
+        summary: "s",
+        scenario: "w",
+        fix: "f",
+        category: "spec" as const,
+      },
+    ],
+  };
+  it("always asks for the whole class, and for a bot self-review only on a repo-bot repo", () => {
+    expect(fixText(base)).toContain("whole class of each finding across the full diff");
+    expect(fixText(base)).not.toContain("BLOCKING or WARNING");
+    expect(fixText({ ...base, repoBot: true })).toContain("BLOCKING or WARNING");
+  });
+});
+
 describe("fixText", () => {
   it("lists actionable findings for the author", () => {
     const t = fixText({

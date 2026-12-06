@@ -7952,6 +7952,28 @@ describe("the engine runs reviews", () => {
       expect(h.sent.at(-1)?.text).not.toContain("found 0");
     });
 
+    it("FLIGHT's rework carries the class step, and the bot self-review only on a repo-bot repo", async () => {
+      need(config.repos[0]).flightPowers = "superuser";
+      await toReview();
+      await h.engine.reconcileRun(RUN);
+      reported(first().id, [finding("Important")]);
+      await h.engine.reconcileRun(RUN);
+      const park = () =>
+        setLoop({
+          phase: "parked",
+          hold: { kind: "review", reason: "cap", ended: false, worktree: null, wake: false },
+        });
+      park();
+      expect(await operate(RUN, "FLIGHT", { kinds: ["review"], action: "rework" })).toBe(true);
+      expect(h.sent.at(-1)?.text).toContain("whole class of each finding");
+      expect(h.sent.at(-1)?.text).not.toContain("BLOCKING or WARNING");
+      need(config.repos[0]).review = { kind: "repo-bot", check: "claude-review", verdict: "check" };
+      park();
+      expect(await operate(RUN, "FLIGHT", { kinds: ["review"], action: "rework" })).toBe(true);
+      expect(h.sent.at(-1)?.text).toContain("whole class of each finding");
+      expect(h.sent.at(-1)?.text).toContain("BLOCKING or WARNING");
+    });
+
     it("grants reworks on one head without a limit, and appends FLIGHT's fix list", async () => {
       need(config.repos[0]).flightPowers = "superuser";
       await toReview();
