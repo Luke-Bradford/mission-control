@@ -184,6 +184,7 @@ import {
   LIST_TICKETS_DESCRIPTION,
   type LoopKind,
   labelCountText,
+  leaveSeat,
   ledgerClosedText,
   ledgerNextText,
   ledgerNoKeyText,
@@ -374,6 +375,7 @@ import {
   SEAT_ID,
   seatUnavailable,
 } from "../config.ts";
+import { offSeatHold } from "../engine/aside.ts";
 import { type Engine, operatorRefusalText } from "../engine/engine.ts";
 import { CI_LOG_MAX_BUFFER } from "../engine/publish.ts";
 import {
@@ -502,6 +504,8 @@ export interface FlightToolsDeps {
     | "answerDialog"
     | "resumeRun"
     | "sessionAlive"
+    | "wakeRun"
+    | "strandedWorktree"
   >;
   /** The hub's own `gh` login; null when it could not be read (then any assigned card is another's). */
   login: string | null;
@@ -3913,6 +3917,59 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     );
   }
 
+  /** Puts a run that is off its seat with no process (one that ended mid-build) back on it. */
+  async function wakeOffSeatRun(
+    run: Run,
+    call: string,
+    at: number,
+    basis: string,
+    seatId: string,
+    seatAccountId: string,
+    row: ReturnType<Store["seatSession"]>,
+  ): Promise<McToolResult> {
+    if (!inRunLane(run)) return fail("Run is in another lane.");
+    if (held(run) || run.loop?.hold?.kind) return fail("Run is held.");
+    const accountId = runAccountId(store, run.id, seatAccountId);
+    if (accountAtStop(config, store, accountId, at))
+      return fail(accountStoppedText(call, accountId));
+    if (
+      awayQuotaUnknown(config, store, accountId, at) ||
+      awayQuotaReserve(config, store, accountId, at)
+    )
+      return fail(AWAY_QUOTA_REFUSED);
+    if (
+      deps.supervisor.busy().some((busy) => busy.seatId === seatId) ||
+      deps.supervisor.sessionAlive?.(seatId) === true ||
+      (row?.runId != null && store.run(row.runId)?.endedAt === null)
+    )
+      return fail(`${call} is already running another run.`);
+    const worktree =
+      offSeatHold(run)?.worktree ?? (await deps.supervisor.strandedWorktree?.(run.id)) ?? null;
+    if (worktree === null || run.loop == null)
+      return fail(`${call}'s run has no worktree to come back to.`);
+    const before = run.loop;
+    store.setRunLoop(run.id, { ...before, hold: leaveSeat(before.hold, worktree, true) });
+    try {
+      await deps.supervisor.wakeRun(run.id);
+    } catch (e) {
+      if (store.run(run.id)?.endedAt === null) store.setRunLoop(run.id, before);
+      return fail(
+        `${call}'s run could not be woken: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+    const text = `${call}'s run was off its seat with no process; it is waking in its worktree.`;
+    record(now(), {
+      kind: "pause",
+      about: MC_TOOL_NAMES.resumeSeat,
+      decision: text,
+      basis,
+      seatId,
+      targetRunId: run.id,
+    });
+    bus.emit("agents");
+    return { text };
+  }
+
   const ResumeSeatArgs = z.strictObject({ seat: z.string().regex(SEAT_ID), basis: basisArg });
   const MoveReviewArgs = z.strictObject({
     reviewId: z.number().int().positive(),
@@ -4115,8 +4172,20 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
         const alive =
           deps.supervisor.busy().some((busy) => busy.seatId === a.seat) ||
           deps.supervisor.sessionAlive?.(a.seat) === true;
-        if (run === null || run.endedAt !== null || row === null)
-          return fail(`${call} holds no unfinished run to resume.`);
+        if (run === null || run.endedAt !== null || row === null) {
+          // A run whose process ended mid-build may be off its seat, unended: wake it back onto it.
+          const off = store
+            .loopRuns(at)
+            .find(
+              (r) =>
+                r.agentId === a.seat &&
+                r.endedAt === null &&
+                r.reviewId == null &&
+                r.id !== row?.runId,
+            );
+          if (off === undefined) return fail(`${call} holds no unfinished run to resume.`);
+          return await wakeOffSeatRun(off, call, at, a.basis, a.seat, cfg.accountId, row);
+        }
         if (alive) {
           const paused = pausedSeat(store, a.seat);
           if (paused === null || held(run))
