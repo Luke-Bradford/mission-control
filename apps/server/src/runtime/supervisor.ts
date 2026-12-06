@@ -399,6 +399,14 @@ const RESUME_FAILED = "could not resume the session";
 /** A seat's Claude that outlived its run's folder: its run, pid and start time. */
 const keeperStreakKey = (seatId: string) => `cmux.keeperStreak:${seatId}`;
 const seatClaudeKey = (seatId: string) => `cmux.seatClaude:${seatId}`;
+/**
+ * A process command that runs Claude: the executable is `claude`, or `node` runs the package's
+ * script. A `claude` only in an argument (grep, npm view) is another program.
+ */
+const CLAUDE_PROCESS =
+  /^(?:\S*\/)?claude(?:\s|$)|^(?:\S*\/)?node\s+(?:--?\S+\s+)*\S*\/@anthropic-ai\/claude-code\/\S+(?:\s|$)/;
+/** `node <script>` where the script is a `claude` bin link: its real path says whose it is. */
+const CLAUDE_NODE_BIN = /^(?:\S*\/)?node\s+(?:--?\S+\s+)*(\S*\/claude)(?:\s|$)/;
 export const SEAT_WORKSPACE_BUSY = "a Claude still runs in the seat's workspace and would not stop";
 /** How long `stopAll` waits for a Stop's `close` line to reach its keeper's socket. */
 const CLOSE_SENT_WAIT_MS = 1000;
@@ -1097,6 +1105,23 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
           log,
         });
   /**
+   * Whether `ps` names the pid's program a Claude. cmux may list a dead Claude's pid that the OS has
+   * since given to another program (#2508): that one counts as gone and is never signalled. A pid
+   * `ps` cannot read is not confirmed, so it is left alone too.
+   */
+  const isClaudePid = (pid: number): boolean => {
+    try {
+      const info = (deps.processStart ?? processInfo)(pid);
+      if (info === null) return false;
+      if (CLAUDE_PROCESS.test(info.command)) return true;
+      // an npm global install: `node /prefix/bin/claude`, a link into the package
+      const bin = CLAUDE_NODE_BIN.exec(info.command)?.[1];
+      return bin !== undefined && realpathSync(bin).includes("/@anthropic-ai/claude-code/");
+    } catch {
+      return false;
+    }
+  };
+  /**
    * Stops every live Claude cmux lists in a seat's own workspace; true once none runs there. False
    * when cmux cannot list them: the start waits rather than type into a Claude it cannot see. A
    * Claude whose saved pid is another open run's is never stopped (#2381): an earlier run's end
@@ -1110,7 +1135,10 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     let live: { pid: number; sessionId: string }[];
     try {
       live = ((await cmux?.agents()) ?? [])
-        .filter((a) => a.workspaceId === workspace && a.pid !== null && pidAlive(a.pid))
+        .filter(
+          (a) =>
+            a.workspaceId === workspace && a.pid !== null && pidAlive(a.pid) && isClaudePid(a.pid),
+        )
         .map((a) => ({ pid: a.pid as number, sessionId: a.sessionId }));
     } catch (e) {
       // nothing proves the shell free: a Claude no saved pid names may still run there

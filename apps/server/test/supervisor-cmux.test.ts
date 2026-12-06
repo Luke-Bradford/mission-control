@@ -7,10 +7,14 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   realpathSync,
+  rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CMUX_NEEDS_INPUT_TEXT, FLIGHT_SIGNALS_SETTING, NEW_LOOP, type Run } from "@mc/core";
 import { describe, expect, it, vi } from "vitest";
@@ -135,6 +139,7 @@ async function started(
     messageTypedWaitMs?: number;
     testWorkers?: number;
     extraSeat?: typeof flight;
+    processStart?: (pid: number) => { startedAt: number; command: string } | null;
   } = {},
 ) {
   fakeCmux();
@@ -879,10 +884,95 @@ describe("a Claude run in cmux", () => {
     expect(readFileSync(crewTokenPath(dbPath, first.runId), "utf8")).toBe(token);
   }, 20_000);
 
+  // #2508: macOS gave a dead Claude's pid to a system service; cmux still listed it
+  it.each([
+    ["its own command", undefined],
+    ["claude only in an argument", "/usr/bin/grep claude large.log"],
+    ["claude-code only in an argument", "npm view @anthropic-ai/claude-code version"],
+  ])(
+    "a listed pid that is alive but not a Claude (%s) is gone: the start goes ahead and nothing is signalled",
+    async (_name, command) => {
+      const reused = spawn("sleep", ["60"], { stdio: "ignore" });
+      try {
+        const { sup, runId } = await started(
+          command === undefined
+            ? {}
+            : {
+                processStart: (pid) =>
+                  pid === reused.pid ? { startedAt: Date.now(), command } : null,
+              },
+        );
+        await sup.endRun("guido-1");
+        expect(store.run(runId)?.endedAt).not.toBeNull();
+        patch((s) => {
+          s.sessions = [
+            {
+              session_id: "dead-claude",
+              lifecycle: "idle",
+              pid: reused.pid as number,
+              workspace_id: seatWs(),
+            },
+          ];
+          s.screen = "$ ";
+        });
+        await sup.startRun("guido-1", 42);
+        await untilStarted(() => expect(launches()).toHaveLength(2));
+        expect(gone(reused.pid as number)).toBe(false);
+        expect(reused.signalCode).toBeNull();
+      } finally {
+        reused.kill("SIGKILL");
+      }
+    },
+    30_000,
+  );
+
+  // an npm global install runs Claude as `node /prefix/bin/claude`, a link into the package
+  it("a listed pid running node on an npm bin link into the claude-code package is a Claude: the start stops it", async () => {
+    const orphan = spawn("sleep", ["60"], { stdio: "ignore" });
+    const prefix = mkdtempSync(join(tmpdir(), "mc-npm-"));
+    try {
+      const pkg = join(prefix, "lib/node_modules/@anthropic-ai/claude-code");
+      mkdirSync(pkg, { recursive: true });
+      writeFileSync(join(pkg, "cli.js"), "");
+      mkdirSync(join(prefix, "bin"));
+      symlinkSync(join(pkg, "cli.js"), join(prefix, "bin/claude"));
+      const { sup, runId } = await started({
+        processStart: (pid) =>
+          pid === orphan.pid
+            ? { startedAt: Date.now(), command: `node ${join(prefix, "bin/claude")} --resume x` }
+            : null,
+      });
+      await sup.endRun("guido-1");
+      expect(store.run(runId)?.endedAt).not.toBeNull();
+      patch((s) => {
+        s.sessions = [
+          {
+            session_id: "orphan",
+            lifecycle: "idle",
+            pid: orphan.pid as number,
+            workspace_id: seatWs(),
+          },
+        ];
+        s.screen = "$ ";
+      });
+      // only a pid known to be a Claude is stopped: the orphan must be gone before the next launch
+      await sup.startRun("guido-1", 42);
+      await untilStarted(() => expect(launches()).toHaveLength(2));
+      expect(gone(orphan.pid as number)).toBe(true);
+    } finally {
+      orphan.kill("SIGKILL");
+      rmSync(prefix, { recursive: true, force: true });
+    }
+  });
+
   it("a start refuses to launch while cmux cannot say what runs in the seat's workspace", async () => {
     const orphan = spawn("sleep", ["60"], { stdio: "ignore" });
     try {
-      const { sup, runId } = await started();
+      // `sleep` stands in for the Claude here: ps names it as one
+      const { sup, runId } = await started({
+        processStart: (pid) =>
+          pid === orphan.pid ? { startedAt: Date.now(), command: "claude --resume x" } : null,
+      });
       await sup.endRun("guido-1");
       expect(store.run(runId)?.endedAt).not.toBeNull();
       // a Claude no saved pid names still runs there, and cmux cannot list sessions for now
