@@ -2837,7 +2837,9 @@ export function createEngine(deps: EngineDeps): Engine {
             review.state === "reported",
         )
         .at(-1);
-      if (verdict !== "pending" && recorded !== undefined && recorded.blocking !== blocking)
+      // a long bot review is recorded as several findings, so blocking counts findings: compare
+      // whether each blocks, not the counts
+      if (verdict !== "pending" && recorded !== undefined && recorded.blocking > 0 !== blocking > 0)
         store.setReviewState(recorded.id, ["reported"], "superseded", { at });
     }
     const snap = snapshot(run, input, at, mergeAllowed);
