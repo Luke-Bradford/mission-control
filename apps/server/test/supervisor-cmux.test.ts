@@ -7,10 +7,14 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readFileSync,
   realpathSync,
+  rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CMUX_NEEDS_INPUT_TEXT, FLIGHT_SIGNALS_SETTING, NEW_LOOP, type Run } from "@mc/core";
 import { describe, expect, it, vi } from "vitest";
@@ -921,6 +925,46 @@ describe("a Claude run in cmux", () => {
     },
     30_000,
   );
+
+  // an npm global install runs Claude as `node /prefix/bin/claude`, a link into the package
+  it("a listed pid running node on an npm bin link into the claude-code package is still a Claude", async () => {
+    const orphan = spawn("sleep", ["60"], { stdio: "ignore" });
+    const prefix = mkdtempSync(join(tmpdir(), "mc-npm-"));
+    try {
+      const pkg = join(prefix, "lib/node_modules/@anthropic-ai/claude-code");
+      mkdirSync(pkg, { recursive: true });
+      writeFileSync(join(pkg, "cli.js"), "");
+      mkdirSync(join(prefix, "bin"));
+      symlinkSync(join(pkg, "cli.js"), join(prefix, "bin/claude"));
+      const { sup, runId } = await started({
+        processStart: (pid) =>
+          pid === orphan.pid
+            ? { startedAt: Date.now(), command: `node ${join(prefix, "bin/claude")} --resume x` }
+            : null,
+      });
+      await sup.endRun("guido-1");
+      expect(store.run(runId)?.endedAt).not.toBeNull();
+      patch((s) => {
+        s.sessions = [
+          {
+            session_id: "orphan",
+            lifecycle: "idle",
+            pid: orphan.pid as number,
+            workspace_id: seatWs(),
+          },
+        ];
+        s.sessionsFailUntil = Date.now() + 60_000;
+      });
+      await expect(sup.startRun("guido-1", 42)).rejects.toMatchObject({
+        status: 409,
+        message: SEAT_WORKSPACE_BUSY,
+      });
+      expect(launches()).toHaveLength(1);
+    } finally {
+      orphan.kill("SIGKILL");
+      rmSync(prefix, { recursive: true, force: true });
+    }
+  });
 
   it("a start refuses to launch while cmux cannot say what runs in the seat's workspace", async () => {
     const orphan = spawn("sleep", ["60"], { stdio: "ignore" });

@@ -405,6 +405,8 @@ const seatClaudeKey = (seatId: string) => `cmux.seatClaude:${seatId}`;
  */
 const CLAUDE_PROCESS =
   /^(?:\S*\/)?claude(?:\s|$)|^(?:\S*\/)?node\s+(?:--?\S+\s+)*\S*\/@anthropic-ai\/claude-code\/\S+(?:\s|$)/;
+/** `node <script>` where the script is a `claude` bin link: its real path says whose it is. */
+const CLAUDE_NODE_BIN = /^(?:\S*\/)?node\s+(?:--?\S+\s+)*(\S*\/claude)(?:\s|$)/;
 export const SEAT_WORKSPACE_BUSY = "a Claude still runs in the seat's workspace and would not stop";
 /** How long `stopAll` waits for a Stop's `close` line to reach its keeper's socket. */
 const CLOSE_SENT_WAIT_MS = 1000;
@@ -1110,7 +1112,11 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
   const isClaudePid = (pid: number): boolean => {
     try {
       const info = (deps.processStart ?? processInfo)(pid);
-      return info !== null && CLAUDE_PROCESS.test(info.command);
+      if (info === null) return false;
+      if (CLAUDE_PROCESS.test(info.command)) return true;
+      // an npm global install: `node /prefix/bin/claude`, a link into the package
+      const bin = CLAUDE_NODE_BIN.exec(info.command)?.[1];
+      return bin !== undefined && realpathSync(bin).includes("/@anthropic-ai/claude-code/");
     } catch {
       return false;
     }
