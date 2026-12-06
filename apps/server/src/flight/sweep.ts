@@ -117,14 +117,15 @@ export function createHubSweep(deps: HubSweepDeps): { run(): Promise<number> } {
     return groups.size;
   }
 
-  /** Open tickets assigned to the operator, or waiting on them, that the repo has not marked operator-only. */
+  /** Blocked tickets assigned to the operator, or waiting on them, that the repo has not marked operator-only. */
   function parked(repoId: string): number {
     const repo = deps.config.repos.find((x) => x.id === repoId);
     const logins = deps.config.operator.githubLogins ?? [];
     const onlyOperator = new Set(repo?.operatorOnlyLabels ?? []);
     let found = 0;
     for (const item of deps.store.board(repoId)) {
-      if (item.closed || item.state === "done") continue;
+      // crew tickets in progress carry the operator's login too: only Blocked ones are parked
+      if (item.closed || item.state !== "blocked") continue;
       if (item.labels.some((l) => onlyOperator.has(l))) continue;
       const assigned = (item.assignees ?? []).some((a) => logins.includes(a));
       if (!assigned && !item.labels.includes(WAITING_OPERATOR_LABEL)) continue;

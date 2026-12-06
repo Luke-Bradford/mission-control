@@ -128,6 +128,7 @@ it("raises a ticket parked on the operator once a day, and skips the operator-on
       labels: ["real-money"],
     }),
     boardItem({ repoId: "mc", issueNumber: 4, state: "done", closed: true, assignees: ["boss"] }),
+    boardItem({ repoId: "mc", issueNumber: 5, state: "in progress", assignees: ["boss"] }),
   ]);
   const { sweep } = sweepOf(ghWith([]));
   expect(await sweep.run()).toBe(2);
@@ -136,6 +137,7 @@ it("raises a ticket parked on the operator once a day, and skips the operator-on
   expect(found).toContain("mc#2");
   expect(found).not.toContain("mc#3");
   expect(found).not.toContain("mc#4");
+  expect(found).not.toContain("mc#5");
   expect(await sweep.run()).toBe(0);
 });
 
