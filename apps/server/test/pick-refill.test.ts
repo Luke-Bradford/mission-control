@@ -7,12 +7,14 @@ import {
   FLIGHT_PICK_EMPTY_PROMOTE_MS,
   FLIGHT_PICK_EMPTY_WAKE_MS,
   FLIGHT_SIGNALS_SETTING,
+  AWAY_SETTING,
   FLIGHT_STUCK_IN_PROGRESS_MS,
   type RepoRules,
   WAITING_OPERATOR_LABEL,
 } from "@mc/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CcConfig, CrewSeatConfig } from "../src/config.ts";
+import { CLOSED_AWAY } from "../src/away.ts";
 import { createPickRefill } from "../src/flight/pick-refill.ts";
 import { Store } from "../src/store.ts";
 
@@ -62,6 +64,8 @@ let moves: { issue: number; column: string }[];
 let attention: number;
 let current: RepoRules;
 let enabled: boolean;
+let fetched: number;
+let ticketOf: (issue: number) => { body: string; prototypeProblem?: string | null };
 
 const card = (n: number, status: string, over: Partial<BoardItem> = {}): BoardItem => ({
   repoId: "mc",
@@ -93,7 +97,10 @@ const make = () =>
     store,
     enabled: () => enabled,
     rules: async () => current,
-    fetchBody: async () => "## Done when\n- x",
+    fetchBody: async (_repo, issue) => {
+      fetched += 1;
+      return ticketOf(issue);
+    },
     board: {
       move: async (m) => {
         moves.push({ issue: m.issue, column: m.column });
@@ -131,6 +138,8 @@ beforeEach(() => {
   attention = 0;
   current = rules;
   enabled = true;
+  fetched = 0;
+  ticketOf = () => ({ body: "## Done when\n- x" });
 });
 afterEach(() => {
   store.close();
@@ -289,6 +298,66 @@ describe("an empty pick column with an idle seat and backlog waiting", () => {
     await refill.tick();
     expect(moves).toEqual([]);
     expect(calls()).toEqual([]);
+  });
+
+  it("holds while the operator is away, and moves the top card once Away ends", async () => {
+    setup();
+    store.setSetting(AWAY_SETTING, JSON.stringify(CLOSED_AWAY));
+    const refill = make();
+    await refill.tick();
+    nowMs = T0 + FLIGHT_PICK_EMPTY_PROMOTE_MS;
+    await refill.tick();
+    expect(moves).toEqual([]);
+    store.setSetting(AWAY_SETTING, JSON.stringify({ ...CLOSED_AWAY, on: false }));
+    await refill.tick();
+    expect(moves[0]).toEqual({ issue: 2, column: "Ready" });
+  });
+
+  it("skips a card whose prototype link the repo cannot show", async () => {
+    setup();
+    ticketOf = (n) =>
+      n === 2
+        ? { body: "## Done when\n- x", prototypeProblem: "links a missing prototype" }
+        : { body: "## Done when\n- x" };
+    const refill = make();
+    await refill.tick();
+    nowMs = T0 + FLIGHT_PICK_EMPTY_PROMOTE_MS;
+    await refill.tick();
+    expect(moves.map((m) => m.issue)).not.toContain(2);
+    expect(moves.map((m) => m.issue)).toContain(3);
+  });
+
+  it("never fetches cards that lack the size the repo needs", async () => {
+    current = { ...rules, needs: ["done_when", "size"] };
+    store.replaceBoard(
+      "mc",
+      Array.from({ length: 25 }, (_, i) => card(i + 1, "Backlog")),
+    );
+    const refill = make();
+    await refill.tick();
+    for (let m = 30; m <= 90; m++) {
+      nowMs = T0 + m * MIN;
+      await refill.tick();
+    }
+    expect(fetched).toBeLessThanOrEqual(25);
+    expect(moves).toEqual([]);
+  });
+
+  it("names the cards the body checks refused in one call, then stays quiet", async () => {
+    setup();
+    ticketOf = () => ({ body: "no sections here" });
+    current = { ...rules, needs: ["done_when"] };
+    const refill = make();
+    await refill.tick();
+    for (let m = 30; m <= 90; m++) {
+      nowMs = T0 + m * MIN;
+      await refill.tick();
+    }
+    expect(fetched).toBe(3);
+    expect(moves).toEqual([]);
+    const refused = calls().filter((c) => c.includes("could move no card"));
+    expect(refused).toHaveLength(1);
+    for (const n of [1, 2, 3]) expect(refused[0]).toContain(`mc#${n}`);
   });
 
   it("restarts the clock when the column fills and empties again", async () => {

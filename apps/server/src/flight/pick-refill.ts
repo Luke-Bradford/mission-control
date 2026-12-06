@@ -31,7 +31,7 @@ import { RepoRulesError } from "../engine/rules.ts";
 import type { Move, MoveResult } from "../github/board.ts";
 import { parseJson } from "../json.ts";
 import type { Store } from "../store.ts";
-import { readyBlock, readyEarlyBlock } from "./ready-checks.ts";
+import { prototypeBlock, readyBlock, readyEarlyBlock } from "./ready-checks.ts";
 import { crewSeats, flightSeat } from "./seat.ts";
 import { recordSeatCallForFlight } from "./signals.ts";
 import { seatFree } from "./tools.ts";
@@ -44,6 +44,10 @@ interface RepoRecord {
   emptySince: number;
   woke: boolean;
   promoted: boolean;
+  /** Cards the promote checks refused this spell, by ref, with why: not fetched or tried again. */
+  refused: Record<string, string>;
+  /** FLIGHT has been told about the refused cards. */
+  refusedTold: boolean;
 }
 interface RefillState {
   repos: Record<string, RepoRecord>;
@@ -57,8 +61,11 @@ export interface PickRefillDeps {
   /** Off in a preview, with MC_NO_LOOP_WRITES=1, or with no crew: the hub writes nothing. */
   enabled: () => boolean;
   rules: (repoId: string) => Promise<RepoRules | RepoRulesError>;
-  /** A ticket's body, or null when it cannot be read. */
-  fetchBody: (repoId: string, issue: number) => Promise<string | null>;
+  /** A ticket's body and prototype-link problem, or null when it cannot be read. */
+  fetchBody: (
+    repoId: string,
+    issue: number,
+  ) => Promise<{ body: string; prototypeProblem?: string | null } | null>;
   board: { move: (m: Move) => Promise<MoveResult> };
   hubLogin: string | null;
   now: () => number;
@@ -122,6 +129,7 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
     seats: readonly CrewSeatConfig[],
   ): BoardItem[] => {
     const lane = config.crew?.lane;
+    const needsSize = rules.needs.includes("size");
     const laneDefault = config.crew?.laneDefault ?? false;
     const active = store.activeTickets();
     return store
@@ -131,6 +139,8 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
         if (card.closed || (column !== "Backlog" && column !== "Refinement")) return false;
         if (!inLane(card.labels, lane, laneDefault)) return false;
         if (card.labels.includes(WAITING_OPERATOR_LABEL)) return false;
+        // what the promote checks would refuse anyway, known without fetching the body
+        if (needsSize && card.size === null) return false;
         if (card.blockedBy.some((b) => !b.closed)) return false;
         if (claimedByOther(card, deps.hubLogin)) return false;
         if (active.has(refOf(repoId, card.issueNumber))) return false;
@@ -149,22 +159,38 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
       );
   };
 
-  /** Moves up to `limit` of `cards` to Ready, skipping any the promote checks refuse. */
+  /**
+   * Moves up to `limit` of `cards` to Ready. A card the promote checks or the board refuse is put in
+   * `refused` with why, and never fetched again this spell.
+   */
   const promote = async (
     repoId: string,
     rules: RepoRules,
     cards: readonly BoardItem[],
     limit: number,
+    refused: Record<string, string>,
   ): Promise<BoardItem[]> => {
     const moved: BoardItem[] = [];
+    const repo = config.repos.find((r) => r.id === repoId);
     for (const card of cards) {
       if (moved.length >= limit) break;
       const ref = refOf(repoId, card.issueNumber);
+      if (ref in refused) continue;
       try {
-        if (readyEarlyBlock(store, ref, card) !== null) continue;
-        const body = await deps.fetchBody(repoId, card.issueNumber);
-        if (body === null) continue;
-        if (readyBlock({ store, repoId, ref, card, body, rules }) !== null) continue;
+        const early = readyEarlyBlock(store, ref, card);
+        if (early !== null) {
+          refused[ref] = early;
+          continue;
+        }
+        const ticket = await deps.fetchBody(repoId, card.issueNumber);
+        if (ticket === null) continue;
+        const block =
+          prototypeBlock(ref, ticket, repo?.github) ??
+          readyBlock({ store, repoId, ref, card, body: ticket.body, rules });
+        if (block !== null) {
+          refused[ref] = block;
+          continue;
+        }
         const result = await deps.board.move({
           runId: `refill:${repoId}`,
           repoId,
@@ -173,6 +199,7 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
         });
         if (!result.ok) {
           deps.log(`pick refill: ${ref} not moved: ${result.reason}`);
+          refused[ref] = result.reason;
           continue;
         }
         moved.push(card);
@@ -198,18 +225,31 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
       delete state.repos[repoId];
       return;
     }
-    const record = state.repos[repoId] ?? { emptySince: at, woke: false, promoted: false };
+    const record = state.repos[repoId] ?? { emptySince: at, woke: false, promoted: false, refused: {}, refusedTold: false };
     state.repos[repoId] = record;
     const empty = at - record.emptySince;
     if (empty >= FLIGHT_PICK_EMPTY_PROMOTE_MS) {
       if (record.promoted || activeAway(store, at, config.operator.timezone)) return;
-      const moved = await promote(repoId, rules, cards, seats.length * 2);
-      // a spell that moved nothing tries again on the next tick
-      if (moved.length === 0) return;
+      record.refused ??= {};
+      const moved = await promote(repoId, rules, cards, seats.length * 2, record.refused);
+      const refusedNow = Object.entries(record.refused);
+      const refusedText = `Refused by the promote checks and left in the backlog: ${refusedNow.map(([ref, why]) => `${ref} (${why})`).join("; ")}.`;
+      if (moved.length === 0) {
+        // told once per spell: later ticks skip the refused cards and say nothing
+        if (refusedNow.length === 0 || record.refusedTold) return;
+        record.refusedTold = true;
+        call(
+          repoId,
+          `${repoId}: its pick column stayed empty for ${Math.round(empty / 60_000)} minutes with ${seats.length} idle seat${seats.length === 1 ? "" : "s"}, but the hub could move no card to Ready. ${refusedText}`,
+          null,
+        );
+        return;
+      }
       record.promoted = true;
+      if (refusedNow.length > 0) record.refusedTold = true;
       call(
         repoId,
-        `${repoId}: its pick column stayed empty for ${Math.round(empty / 60_000)} minutes with ${seats.length} idle seat${seats.length === 1 ? "" : "s"}, so the hub moved ${moved.length} card${moved.length === 1 ? "" : "s"} to Ready: ${moved.map((c) => `${refOf(repoId, c.issueNumber)} ${c.title}`).join("; ")}.`,
+        `${repoId}: its pick column stayed empty for ${Math.round(empty / 60_000)} minutes with ${seats.length} idle seat${seats.length === 1 ? "" : "s"}, so the hub moved ${moved.length} card${moved.length === 1 ? "" : "s"} to Ready: ${moved.map((c) => `${refOf(repoId, c.issueNumber)} ${c.title}`).join("; ")}.${refusedNow.length > 0 ? ` ${refusedText}` : ""}`,
         refOf(repoId, moved[0]?.issueNumber ?? 0),
       );
       deps.log(

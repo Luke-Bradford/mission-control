@@ -1485,8 +1485,7 @@ export async function main(): Promise<void> {
     fetchBody: async (repoId, issue) => {
       const repo = config.repos.find((r) => r.id === repoId);
       if (repo === undefined) return null;
-      const ticket = await fetchTicket(repo, issue, makeGql(await githubToken()));
-      return ticket?.body ?? null;
+      return fetchTicket(repo, issue, makeGql(await githubToken()));
     },
     board: engineBoard,
     hubLogin,
