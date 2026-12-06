@@ -77,6 +77,7 @@ import {
   fixSentText,
   fixText,
   gateView,
+  repoBotReadySha,
   type HubToolActivity,
   hardRulesBySettingKey,
   hardRulesUnsetNoteKey,
@@ -1808,7 +1809,10 @@ export function createEngine(deps: EngineDeps): Engine {
       const current = store.run(run.id);
       if (current === null || flightHeld(current, "merge")) return;
       const snap = snapshot(current, cur, now(), hardRulesSet.get(run.repoId) === true);
-      if (snap === null || !gateView(snap, cur).passes) return;
+      // A repo bot cannot review a draft, so its green-CI ready step comes before any verdict
+      const botReady =
+        a.kind === "mark-ready" && snap !== null && repoBotReadySha(snap, cur) !== null;
+      if (!botReady && (snap === null || !gateView(snap, cur).passes)) return;
     }
     switch (a.kind) {
       case "push": {
