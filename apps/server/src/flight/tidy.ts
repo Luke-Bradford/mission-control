@@ -12,7 +12,7 @@ import type { CcConfig } from "../config.ts";
 import { CheckoutError, removeCheckout } from "../runtime/checkouts.ts";
 import { crewGit } from "../runtime/git.ts";
 import type { Store } from "../store.ts";
-import { recordSeatCallForFlight } from "./signals.ts";
+import { hubCallAt, recordSeatCallForFlight } from "./signals.ts";
 
 export interface TidyResult {
   ok: boolean;
@@ -81,7 +81,6 @@ const no = (text: string): TidyResult => ({ ok: false, text });
 
 export function createCrewTidy(deps: CrewTidyDeps): CrewTidyCycle {
   const git = deps.git ?? crewGit;
-  let lastCallAt = 0;
   const remove = deps.remove ?? removeCheckout;
 
   const inClone: NonNullable<CrewTidyDeps["inClone"]> = deps.inClone ?? ((_c, fn) => fn());
@@ -268,9 +267,7 @@ export function createCrewTidy(deps: CrewTidyDeps): CrewTidyCycle {
             const key = `unowned-worktree:${path}`;
             if (deps.store.getSetting(key) !== null) continue;
             // a durable FLIGHT call (read at its next wake); the once-only mark follows delivery
-            // a call's signal key is seat:at, so each call gets its own millisecond
-            const at = Math.max(Date.now(), lastCallAt + 1);
-            lastCallAt = at;
+            const at = hubCallAt(Date.now());
             recordSeatCallForFlight(deps.config, deps.store, session.repoId, {
               seat: "hub",
               reason: `Worktree ${path} has no owner: no seat or run holds it and its ticket is ${ticket === null ? "unknown" : "not closed"}. Decide whether to remove it.`,

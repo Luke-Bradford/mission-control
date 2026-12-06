@@ -104,6 +104,7 @@ import { hudShotStore } from "./flight/hud-store.ts";
 import { MergeConflicts } from "./flight/merge-conflicts.ts";
 import { deliversToFlight, readFlightMode } from "./flight/mode.ts";
 import { operatorCall } from "./flight/operator-call.ts";
+import { createPickRefill } from "./flight/pick-refill.ts";
 import { flightSeat } from "./flight/seat.ts";
 import { idleSeatWake, recordSeatCallForFlight } from "./flight/signals.ts";
 import { createHubSweep, SWEEP_EVERY_MS as HUB_SWEEP_EVERY_MS } from "./flight/sweep.ts";
@@ -1477,6 +1478,23 @@ export async function main(): Promise<void> {
     clearStartupNotice: () => store.setSetting(HUB_WATCHDOG_RESTART_SETTING, ""),
   });
 
+  const pickRefill = createPickRefill({
+    config,
+    store,
+    enabled: () => engineOn,
+    rules: engineRules,
+    fetchBody: async (repoId, issue) => {
+      const repo = config.repos.find((r) => r.id === repoId);
+      if (repo === undefined) return null;
+      return fetchTicket(repo, issue, makeGql(await githubToken()));
+    },
+    board: engineBoard,
+    hubLogin,
+    now: Date.now,
+    log: (line) => log(line),
+    attention: () => bus.emit("attention"),
+  });
+
   // Update runs in this process's own checkout, and never on a preview server.
   const updater =
     hubRoot === null
@@ -1724,6 +1742,7 @@ export async function main(): Promise<void> {
       stopFocusRetry();
       offInstructionNotices();
       flightWatch.stop();
+      pickRefill.stop();
       sessionWatch.stop();
       engine.stop();
       await scheduler.stop();
@@ -1974,6 +1993,7 @@ export async function main(): Promise<void> {
   trackTimer(setTimeout(() => void leftovers(), 5_000)).unref();
   crewReloader.start();
   flightWatch.start();
+  pickRefill.start();
   stopDiscovery = startCodexDiscovery({
     config,
     bus,

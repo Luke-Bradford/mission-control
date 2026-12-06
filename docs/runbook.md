@@ -1933,7 +1933,13 @@ Set `repos[].rules` on the matching repo in
 needs no Mission Control file, heading or block. `config.example.yaml` shows the shape. Keys:
 
 - `pick_from`: statuses seats take tickets from; default `[Ready]`.
-- `promote_backlog`: default `false`.
+- `promote_backlog`: default `false`. When `true`, FLIGHT may move cards to the pick column, and the hub keeps
+  that column from staying empty: if it is empty while a developer seat is idle and promotable Backlog or
+  Refinement cards wait, FLIGHT gets a "Promote now" call after 10 minutes, repeated hourly while the seat stays idle (a card with no Status counts as Backlog); after 30 the hub moves the top
+  cards itself (idle seats × 2, highest priority then oldest, only cards an idle seat's area fits, never
+  Blocked, `waiting:operator`, claimed or in-flight cards) and tells FLIGHT. It also tells FLIGHT of cards
+  In progress for over 2 hours with no live run or open PR. The hub writes nothing while the engine is off
+  or during Away.
 - `plan_signoff`: `every`, `larger` or `never` (default `never`): whether a ticket waits for the
   operator's sign-off of its plan before it goes to Ready. See "Plan sign-off".
 - `needs`: promotion/start requirements; default `[done_when, size]`.
