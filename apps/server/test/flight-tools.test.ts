@@ -350,6 +350,7 @@ let operatorImpl: () => Promise<{ status: number; body: string }>;
 let tidyImpl: CrewTidy;
 let resumeImpl: (runId: string) => Promise<void>;
 let wakeCalls: string[];
+let wakeImpl: (runId: string) => Promise<void>;
 let strandedPath: string | null;
 let shotsKnown: string[];
 let reviewEvidence: PrEvidenceStore;
@@ -489,6 +490,7 @@ beforeEach(() => {
   aliveNow = [];
   resumeCalls = [];
   wakeCalls = [];
+  wakeImpl = async () => {};
   strandedPath = null;
   resumeImpl = async () => {};
   operatorCalls = [];
@@ -625,6 +627,7 @@ beforeEach(() => {
       },
       wakeRun: async (runId) => {
         wakeCalls.push(runId);
+        await wakeImpl(runId);
       },
       strandedWorktree: async () => strandedPath,
       sessionAlive: (seatId) => aliveNow.includes(seatId),
@@ -1180,6 +1183,45 @@ describe("resume_seat", () => {
       worktree: "/wt/guido-1-7",
       wake: true,
     });
+  });
+
+  it("a failed wake rolls back only its own hold, leaving a phase the engine wrote meanwhile", async () => {
+    need(cfg.repos[0]).flightPowers = "superuser";
+    store.upsertRun(run("r-gone", "guido-1", { branch: "feature/x", loop: { ...NEW_LOOP } }));
+    store.setSeatSession({ ...row("guido-1", "r-gone"), runId: null, worktree: null });
+    strandedPath = "/wt/guido-1-7";
+    wakeImpl = async (runId) => {
+      const cur = need(store.run(runId)?.loop);
+      store.setRunLoop(runId, { ...cur, phase: "ci", prNumber: 9 });
+      throw new Error("start failed");
+    };
+
+    const result = await call("resume_seat", { seat: "guido-1", basis: "its process died" });
+
+    expect(result.isError).toBe(true);
+    expect(store.run("r-gone")?.loop).toMatchObject({ phase: "ci", prNumber: 9 });
+    expect(store.run("r-gone")?.loop?.hold?.wake).not.toBe(true);
+  });
+
+  it("skips an older held or non-working run to wake the stranded working one", async () => {
+    need(cfg.repos[0]).flightPowers = "superuser";
+    store.upsertRun(
+      run("r-ci", "guido-1", {
+        seq: 1,
+        startedAt: NOW - 1000,
+        loop: { ...NEW_LOOP, phase: "ci", hold: leaveSeat(null, "/wt/ci", true) },
+      }),
+    );
+    store.upsertRun(
+      run("r-gone", "guido-1", { seq: 2, branch: "feature/x", loop: { ...NEW_LOOP } }),
+    );
+    store.setSeatSession({ ...row("guido-1", "r-gone"), runId: null, worktree: null });
+    strandedPath = "/wt/guido-1-7";
+
+    const result = await call("resume_seat", { seat: "guido-1", basis: "its process died" });
+
+    expect(result.isError).toBeUndefined();
+    expect(wakeCalls).toEqual(["r-gone"]);
   });
 
   it("wakes the stranded run, not an older run the engine set aside", async () => {

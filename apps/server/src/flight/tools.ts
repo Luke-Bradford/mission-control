@@ -3929,6 +3929,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
   ): Promise<McToolResult> {
     if (!inRunLane(run)) return fail("Run is in another lane.");
     if (held(run) || run.loop?.hold?.kind) return fail("Run is held.");
+    if (pausedSeat(store, seatId, null) !== null) return fail(`${call} is paused.`);
     const accountId = runAccountId(store, run.id, seatAccountId);
     if (accountAtStop(config, store, accountId, at))
       return fail(accountStoppedText(call, accountId));
@@ -3952,12 +3953,22 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     const worktree = (await deps.supervisor.strandedWorktree?.(run.id)) ?? null;
     if (worktree === null || run.loop == null)
       return fail(`${call}'s run has no worktree to come back to.`);
-    const before = run.loop;
-    store.setRunLoop(run.id, { ...before, hold: leaveSeat(before.hold, worktree, true) });
+    const fresh = store.run(run.id);
+    if (!fresh || fresh.endedAt !== null || fresh.loop == null) return fail("Run is no longer waiting.");
+    const before = fresh.loop.hold;
+    const wrote = leaveSeat(before, worktree, true);
+    store.setRunLoop(run.id, { ...fresh.loop, hold: wrote });
     try {
       await deps.supervisor.wakeRun(run.id);
     } catch (e) {
-      if (store.run(run.id)?.endedAt === null) store.setRunLoop(run.id, before);
+      // roll back only the hold, and only if it is still the one this call wrote
+      const now2 = store.run(run.id);
+      if (
+        now2?.endedAt === null &&
+        now2.loop != null &&
+        JSON.stringify(now2.loop.hold) === JSON.stringify(wrote)
+      )
+        store.setRunLoop(run.id, { ...now2.loop, hold: before });
       return fail(
         `${call}'s run could not be woken: ${e instanceof Error ? e.message : String(e)}`,
       );
@@ -4148,7 +4159,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     ),
     superTool(
       MC_TOOL_NAMES.resumeSeat,
-      "Resume a seat's unfinished run when no live session holds it (after a stop, a crew pause, an error or a restart). A stop can be lifted; a crew-pause exception applies only to this unfinished run, including a live session that is paused. The original pause keeps covering other work. A failed resume removes its own exception and restores the stop unless the operator changed it. Refuses budget, account, Away-quota, machine-capacity and held runs.",
+      "Resume a seat's unfinished run when no live session holds it (after a stop, a crew pause, an error or a restart). Also wakes an unended working run that is off its seat with no process (its Claude ended mid-build), in its worktree; a crew pause refuses that path. A stop can be lifted; a crew-pause exception applies only to this unfinished run, including a live session that is paused. The original pause keeps covering other work. A failed resume removes its own exception and restores the stop unless the operator changed it. Refuses budget, account, Away-quota, machine-capacity and held runs.",
       ResumeSeatArgs,
       "pause",
       async (a) => {
@@ -4187,8 +4198,10 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
               r.id !== row?.runId &&
               // a run set aside in CI or review waits for its own fix; a working run left off
               // its seat (no hold, or one due to wake) is the one this recovers
-              (offSeatHold(r) === null ||
-                (r.loop?.phase === "working" && r.loop.hold?.wake === true)),
+              r.loop?.phase === "working" &&
+              !r.loop.hold?.kind &&
+              !held(r) &&
+              (offSeatHold(r) === null || r.loop.hold?.wake === true),
           );
           if (off === undefined) return fail(`${call} holds no unfinished run to resume.`);
           return await wakeOffSeatRun(off, call, at, a.basis, a.seat, cfg.accountId, row);
