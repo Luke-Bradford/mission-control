@@ -1160,6 +1160,56 @@ describe("resume_seat", () => {
     });
   });
 
+  it("wakes the stranded run, not an older run the engine set aside", async () => {
+    need(cfg.repos[0]).flightPowers = "superuser";
+    store.upsertRun(
+      run("r-aside", "guido-1", {
+        seq: 1,
+        startedAt: NOW - 1000,
+        loop: {
+          ...NEW_LOOP,
+          hold: { kind: null, reason: null, ended: false, worktree: "/wt/aside", wake: false },
+        },
+      }),
+    );
+    store.upsertRun(
+      run("r-gone", "guido-1", { seq: 2, branch: "feature/x", loop: { ...NEW_LOOP } }),
+    );
+    store.setSeatSession({ ...row("guido-1", "r-gone"), runId: null, worktree: null });
+    strandedPath = "/wt/guido-1-7";
+
+    const result = await call("resume_seat", { seat: "guido-1", basis: "its process died" });
+
+    expect(result.isError).toBeUndefined();
+    expect(wakeCalls).toEqual(["r-gone"]);
+  });
+
+  it("refuses a stranded run when the machine has no headroom", async () => {
+    need(cfg.repos[0]).flightPowers = "superuser";
+    store.upsertRun(run("r-gone", "guido-1", { branch: "feature/x", loop: { ...NEW_LOOP } }));
+    store.setSeatSession({ ...row("guido-1", "r-gone"), runId: null, worktree: null });
+    strandedPath = "/wt/guido-1-7";
+    store.addMachineSample({
+      at: NOW,
+      cpuPct: null,
+      cores: 8,
+      memUsedBytes: 1,
+      memTotalBytes: 2,
+      diskFreeBytes: 20 * 1024 ** 3,
+      diskTotalBytes: 100 * 1024 ** 3,
+      swapUsedBytes: 1,
+      swapTotalBytes: 100,
+      memoryPressureFreePct: 9,
+      agents: null,
+    });
+
+    const result = await call("resume_seat", { seat: "guido-1", basis: "its process died" });
+
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("insufficient headroom");
+    expect(wakeCalls).toEqual([]);
+  });
+
   it("refuses a seat that is not a build or plan seat in FLIGHT's session", async () => {
     need(cfg.repos[0]).flightPowers = "superuser";
     live("retro-1", "r-retro");

@@ -2127,6 +2127,25 @@ describe("a run set aside in review", () => {
     expect(sup.seatFacts("guido-1")).not.toBeNull();
   });
 
+  it("a working run its process left unended and off the seat is found by branch and woken back onto it", async () => {
+    const { sup, runId } = await idleRun();
+    store.setRunLoop(runId, NEW_LOOP);
+    expect(await sup.setAside(runId)).toEqual({ worktree: wt() });
+    expect(store.run(runId)).toMatchObject({ endedAt: null, loop: { phase: "working" } });
+    expect(store.seatSession("guido-1")?.runId).toBeNull();
+
+    // what resume_seat does for it: find the worktree by branch, mark it to wake, wake it
+    expect(await sup.strandedWorktree?.(runId)).toBe(wt());
+    store.setRunLoop(runId, {
+      ...NEW_LOOP,
+      hold: { kind: null, reason: null, ended: false, worktree: wt(), wake: true },
+    });
+    await sup.wakeRun(runId);
+
+    expect(store.seatSession("guido-1")).toMatchObject({ runId, worktree: wt() });
+    expect(store.run(runId)).toMatchObject({ endedAt: null });
+  });
+
   it("wakeRun keeps the crash that the seat was in as an Activity row", async () => {
     const { sup, runId } = await aside(false);
     const other = await sup.startRun("guido-1", 43, { loop: NEW_LOOP });

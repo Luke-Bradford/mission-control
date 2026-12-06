@@ -3943,8 +3943,13 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
       (row?.runId != null && store.run(row.runId)?.endedAt === null)
     )
       return fail(`${call} is already running another run.`);
-    const worktree =
-      offSeatHold(run)?.worktree ?? (await deps.supervisor.strandedWorktree?.(run.id)) ?? null;
+    const capacity = storedMachineCapacity(
+      store,
+      at,
+      config.crew?.machineCapacity ?? MACHINE_CAPACITY_DEFAULTS,
+    );
+    if (capacity.blocked) return fail(`the machine has insufficient headroom: ${capacity.reason}`);
+    const worktree = (await deps.supervisor.strandedWorktree?.(run.id)) ?? null;
     if (worktree === null || run.loop == null)
       return fail(`${call}'s run has no worktree to come back to.`);
     const before = run.loop;
@@ -4174,15 +4179,15 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
           deps.supervisor.sessionAlive?.(a.seat) === true;
         if (run === null || run.endedAt !== null || row === null) {
           // A run whose process ended mid-build may be off its seat, unended: wake it back onto it.
-          const off = store
-            .loopRuns(at)
-            .find(
-              (r) =>
-                r.agentId === a.seat &&
-                r.endedAt === null &&
-                r.reviewId == null &&
-                r.id !== row?.runId,
-            );
+          const off = store.loopRuns(at).find(
+            (r) =>
+              r.agentId === a.seat &&
+              r.endedAt === null &&
+              r.reviewId == null &&
+              r.id !== row?.runId &&
+              // a run set aside by the engine has its own wake; only a stranded one is ours
+              offSeatHold(r) === null,
+          );
           if (off === undefined) return fail(`${call} holds no unfinished run to resume.`);
           return await wakeOffSeatRun(off, call, at, a.basis, a.seat, cfg.accountId, row);
         }
