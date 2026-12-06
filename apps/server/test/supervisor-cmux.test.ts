@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CMUX_NEEDS_INPUT_TEXT, FLIGHT_SIGNALS_SETTING, NEW_LOOP, type Run } from "@mc/core";
 import { describe, expect, it, vi } from "vitest";
+import { createFlightTools, type FlightToolsDeps } from "../src/flight/tools.ts";
 import { agentViews } from "../src/hud/hud.ts";
 import type { Cmux } from "../src/runtime/cmux.ts";
 import { cmuxSeatWorkspaceKey } from "../src/runtime/cmux-seat-workspaces.ts";
@@ -36,6 +37,7 @@ import { patchCmuxState } from "./fake-cmux-lock.ts";
 import { blockedHere, skipTestsIf } from "./sandbox-gaps.ts";
 import {
   BRANCH,
+  bus,
   clone,
   dbPath,
   dir,
@@ -1411,6 +1413,83 @@ describe("a Claude run in cmux", () => {
     // the engine's set-aside frees the seat with no Claude to close
     expect(await sup.setAside(runId)).toEqual({ worktree });
     expect(store.seatSession("guido-1")?.runId).toBeNull();
+    expect(store.run(runId)?.endedAt).toBeNull();
+  });
+
+  it("resume_seat puts a working run whose Claude exited, and was set aside, back on its seat in its worktree (#2521)", async () => {
+    const claude = spawn("sleep", ["60"], { stdio: "ignore" });
+    fakeCmux({ claudePid: claude.pid });
+    const { sup, cfg } = make({ cmuxState: stateFile() });
+    cfg.crew?.sessions[0]?.seats.push({
+      id: "flight-1",
+      role: "FLIGHT",
+      accountId: "claude-main",
+      model: "haiku",
+      area: [],
+    });
+    const repo = cfg.repos[0];
+    if (repo) repo.flightPowers = "superuser";
+    sup.start();
+    const { runId } = await sup.startRun("guido-1", 42, { loop: NEW_LOOP });
+    await untilStarted(() => expect(briefs()).toHaveLength(1));
+    store.addEvidence(runId, "done", Date.now(), { tests: [], testsAdded: [], doneWhen: [] });
+    store.setRunPush({ runId, sha: "a".repeat(40), at: Date.now() });
+    const worktree = store.seatSession("guido-1")?.worktree;
+
+    // the process ends while the run is still working, then the engine sets the run aside
+    claude.kill("SIGKILL");
+    await until(() => expect(sup.sessionAlive?.("guido-1")).toBe(false));
+    expect(await sup.setAside(runId)).toEqual({ worktree });
+    expect(store.seatSession("guido-1")?.runId).toBeNull();
+    expect(store.run(runId)).toMatchObject({ endedAt: null, loop: { phase: "working" } });
+
+    store.upsertRun({
+      id: "flight-1:r",
+      agentId: "flight-1",
+      repoId: "mc",
+      seq: 1,
+      startedAt: Date.now(),
+      endedAt: null,
+      status: "running",
+      sessionId: "cli",
+      model: "haiku",
+      branch: null,
+      ticket: null,
+      costUsd: null,
+      tokens: null,
+      transcriptPath: "/x",
+      prs: [],
+      summary: null,
+    });
+    store.setSeatSession({
+      seatId: "flight-1",
+      runId: "flight-1:r",
+      cliSessionId: "cli",
+      state: "idle",
+      reason: null,
+      worktree: null,
+      updatedAt: Date.now(),
+    });
+    const tools = createFlightTools({
+      config: cfg,
+      store,
+      bus,
+      supervisor: sup,
+      engine: { status: () => ({ on: true, note: null }) },
+      now: () => Date.now(),
+      log: () => {},
+    } as unknown as FlightToolsDeps);
+
+    const result = await tools
+      .find((t) => t.name === "resume_seat")
+      ?.call(
+        { seatId: "flight-1", runId: "flight-1:r" },
+        { seat: "guido-1", basis: "its process ended mid-build" },
+      );
+
+    expect(result?.isError).toBeFalsy();
+    expect(result).toMatchObject({ text: expect.stringContaining("waking") });
+    expect(store.seatSession("guido-1")).toMatchObject({ runId, worktree });
     expect(store.run(runId)?.endedAt).toBeNull();
   });
 

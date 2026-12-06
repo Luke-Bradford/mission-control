@@ -1160,6 +1160,28 @@ describe("resume_seat", () => {
     });
   });
 
+  it("wakes a working run the engine left off its seat flagged to wake (kind null, worktree set)", async () => {
+    need(cfg.repos[0]).flightPowers = "superuser";
+    store.upsertRun(
+      run("r-gone", "guido-1", {
+        branch: "feature/x",
+        ticket: "mc#7",
+        loop: { ...NEW_LOOP, hold: leaveSeat(null, "/wt/guido-1-7", true) },
+      }),
+    );
+    store.setSeatSession({ ...row("guido-1", "r-gone"), runId: null, worktree: null });
+    strandedPath = "/wt/guido-1-7";
+
+    const result = await call("resume_seat", { seat: "guido-1", basis: "its process died" });
+
+    expect(result.isError).toBeUndefined();
+    expect(wakeCalls).toEqual(["r-gone"]);
+    expect(store.run("r-gone")?.loop?.hold).toMatchObject({
+      worktree: "/wt/guido-1-7",
+      wake: true,
+    });
+  });
+
   it("wakes the stranded run, not an older run the engine set aside", async () => {
     need(cfg.repos[0]).flightPowers = "superuser";
     store.upsertRun(
