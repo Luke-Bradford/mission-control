@@ -27,7 +27,7 @@
 // one after `--window`. `list-windows` names every window a workspace is in, the current one first.
 // `workspaces` rows may carry `cwd`, and `sessions` rows `cwd`: both are printed as given.
 // Switches a test sets: `down` (no socket until `open` is run), `denied` (access denied), `busy`
-// (`send` refuses: a dialog is open), `noForce` (close-workspace refuses --force), `noClose` (close-workspace
+// (`send` refuses: a dialog is open), `draft` (`send` refuses without --force: a draft is typed), `noForce` (close-workspace refuses --force), `noClose` (close-workspace
 // refuses, the workspace stays), `linger` (ms a closed workspace is still listed, as real cmux's can be
 // for a few seconds), `listWorkspacesFails` (workspace listing refuses), `sessionsFailUntil` (`sessions`
 // refuses until this epoch ms), `hideWorkspaces`
@@ -283,6 +283,7 @@ switch (cmd) {
   }
   case "send": {
     if (state.busy) fail("a question dialog is open; nothing sent");
+    if (state.draft && !rest.includes("--force")) fail("the prompt holds a draft; nothing sent");
     const text = rest.at(-1);
     state.sent ??= [];
     const workspace = flag("--workspace");

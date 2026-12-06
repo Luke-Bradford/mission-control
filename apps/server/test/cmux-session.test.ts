@@ -2474,6 +2474,21 @@ describe("with no cmux record of the session", () => {
     });
   });
 
+  it("in the seat's workspace, a draft left in the pane does not block the launch line (#2526)", async () => {
+    const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    patch((s) => {
+      s.autoClaude = false;
+      s.draft = true;
+      s.screen = PROMPT_SCREEN;
+      s.workspaces = [{ id: seat, ref: "workspace:1", name: "writer-1 · o/repo", cwd: root }];
+    });
+    const h = start({ claudeConfigDir: join(root, "config"), seatWorkspace: seat });
+    await wait(() => (state().sent ?? []).length > 0);
+    expect(state().sent[0].ws).toBe(seat);
+    expect(h.events.find((e) => e.kind === "exit")).toBeUndefined();
+    await h.session.close();
+  });
+
   it("a close does not report the Claude it stops as ended", async () => {
     const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
     patch((s) => {
