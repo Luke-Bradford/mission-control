@@ -2450,6 +2450,45 @@ describe("with no cmux record of the session", () => {
     expect(h.saved.at(-1)).toBeNull();
   });
 
+  it("in the seat's workspace, the launch line is forced, and a busy answer fails the start at once (#2526)", async () => {
+    const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    patch((s) => {
+      s.autoClaude = false;
+      s.screen = PROMPT_SCREEN;
+      s.workspaces = [{ id: seat, ref: "workspace:1", name: "writer-1 · o/repo", cwd: root }];
+    });
+    const cmux = fake();
+    const forced: Array<boolean | undefined> = [];
+    cmux.send = async (_ws, _text, force) => {
+      forced.push(force);
+      return "busy";
+    };
+    const h = start({ cmux, seatWorkspace: seat });
+    const began = Date.now();
+    await wait(() => h.events.some((e) => e.kind === "exit"));
+    expect(Date.now() - began).toBeLessThan(5000);
+    expect(forced).toEqual([true]);
+    expect(h.events.find((e) => e.kind === "exit")).toMatchObject({
+      startFailed: true,
+      reason: expect.stringContaining("refused the launch line"),
+    });
+  });
+
+  it("in the seat's workspace, a draft left in the pane does not block the launch line (#2526)", async () => {
+    const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    patch((s) => {
+      s.autoClaude = false;
+      s.draft = true;
+      s.screen = PROMPT_SCREEN;
+      s.workspaces = [{ id: seat, ref: "workspace:1", name: "writer-1 · o/repo", cwd: root }];
+    });
+    const h = start({ claudeConfigDir: join(root, "config"), seatWorkspace: seat });
+    await wait(() => (state().sent ?? []).length > 0);
+    expect(state().sent[0].ws).toBe(seat);
+    expect(h.events.find((e) => e.kind === "exit")).toBeUndefined();
+    await h.session.close();
+  });
+
   it("a close does not report the Claude it stops as ended", async () => {
     const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
     patch((s) => {

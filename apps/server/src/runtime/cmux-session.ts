@@ -1952,8 +1952,14 @@ export function startCmuxSession(i: CmuxSessionInput): CrewSession {
           command: quote(script),
         }));
       i.save?.({ workspace, pid: null, sessionId: i.cliSessionId });
-      if (i.seatWorkspace !== undefined)
-        await i.cmux.send(workspace, `cd ${quote(i.cwd)} && ${quote(script)}`);
+      if (i.seatWorkspace !== undefined) {
+        // forced: no Claude of the hub's runs here, so text the last one left in its box is not someone typing
+        const sent = await i.cmux.send(workspace, `cd ${quote(i.cwd)} && ${quote(script)}`, true);
+        if (sent === "busy")
+          throw new Error(
+            "cmux refused the launch line: the seat's workspace has a dialog open or a draft typed",
+          );
+      }
       core.begin(workspace);
     } catch (e) {
       i.log?.(`${i.name}: could not open a cmux workspace: ${e instanceof Error ? e.message : e}`);

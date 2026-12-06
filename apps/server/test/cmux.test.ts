@@ -457,6 +457,26 @@ describe("closing a workspace", () => {
   });
 });
 
+describe("send", () => {
+  let dir = "";
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "mc-cmux-send-"));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("passes --force before the text only when asked, and answers busy over a draft without it (#2526)", async () => {
+    const f = fakeCmux(dir, { draft: true });
+    await expect(f.cmux.send("ws-1", "hello")).resolves.toBe("busy");
+    await expect(f.cmux.send("ws-1", "hello", true)).resolves.toBe("sent");
+    const sends = f.log().filter((argv) => commandOf(argv) === "send");
+    const tails = sends.map((argv) => argv.slice(argv.indexOf("send")));
+    expect(tails).toEqual([
+      ["send", "--paste", "--workspace", "ws-1", "--", "hello"],
+      ["send", "--paste", "--workspace", "ws-1", "--force", "--", "hello"],
+    ]);
+  });
+});
+
 describe("terminal panes", () => {
   let dir = "";
   beforeEach(() => {
