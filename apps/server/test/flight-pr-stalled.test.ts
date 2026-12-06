@@ -219,6 +219,22 @@ describe("a green draft the engine has not marked ready", () => {
     expect(stalled(NOW + 25 * MIN)).toEqual([expect.objectContaining({ since: NOW - 10 * MIN })]);
   });
 
+  it("counts an accepted re-run's pass from its own event, not from the old head sighting", () => {
+    store.setRunLoop(
+      RUN,
+      { ...NEW_LOOP, phase: "review", prNumber: 12, headSeenSha: SHA, headSeenAt: NOW - 200 * MIN },
+      NOW - 50 * MIN,
+    );
+    store.addLoopEvent(
+      `${RUN}:0:ruling-rerun:${SHA}`,
+      RUN,
+      `${CI_PASSED_EVENT_PREFIX}the re-run of ${SHA.slice(0, 7)}; FLIGHT accepted the ruling`,
+      NOW - 10 * MIN,
+    );
+    expect(stalled()).toEqual([]);
+    expect(stalled(NOW + 20 * MIN)).toEqual([expect.objectContaining({ since: NOW - 10 * MIN })]);
+  });
+
   it("raises nothing for an ended run", () => {
     inReview(50 * MIN);
     ciPassed(45 * MIN);

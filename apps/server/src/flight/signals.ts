@@ -404,12 +404,15 @@ export function stalledPrs(
     const events = store.loopEventsOfRun(run.id);
     if (pr.isDraft && pr.ci === "passing") {
       const short = pushed.sha.slice(0, 7);
+      // every form that names the head: "CI passed on <sha>", "... the re-run of <sha>; ..."
       const passed = events
-        .filter(
-          (e) =>
-            e.text.startsWith(CI_PASSED_EVENT_PREFIX) &&
-            e.text.slice(CI_PASSED_EVENT_PREFIX.length).startsWith(short),
-        )
+        .filter((e) => {
+          if (!e.text.startsWith(CI_PASSED_EVENT_PREFIX)) return false;
+          return e.text
+            .slice(CI_PASSED_EVENT_PREFIX.length)
+            .replace(/^the re-run of /, "")
+            .startsWith(short);
+        })
         .at(-1)?.at;
       const green = passed ?? (loop.headSeenSha === pushed.sha ? loop.headSeenAt : undefined);
       // a review still to come or running, or one the author must answer, is not the engine's to finish
