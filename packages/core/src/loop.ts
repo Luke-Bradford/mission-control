@@ -1123,7 +1123,7 @@ function reviewView(s: LoopSnapshot, loop: RunLoop) {
 }
 
 /** A repository bot cannot review a draft, so green CI releases it before the bot's verdict. */
-function repoBotReadySha(s: LoopSnapshot, loop: RunLoop): string | null {
+export function repoBotReadySha(s: LoopSnapshot, loop: RunLoop): string | null {
   const P = s.pushed?.sha ?? null;
   return s.repoBotReview &&
     s.autoMerge === true &&
