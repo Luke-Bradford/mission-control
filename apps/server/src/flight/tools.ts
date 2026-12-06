@@ -4185,8 +4185,10 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
               r.endedAt === null &&
               r.reviewId == null &&
               r.id !== row?.runId &&
-              // a run set aside by the engine has its own wake; only a stranded one is ours
-              offSeatHold(r) === null,
+              // a run set aside in CI or review waits for its own fix; a working run left off
+              // its seat (no hold, or one due to wake) is the one this recovers
+              (offSeatHold(r) === null ||
+                (r.loop?.phase === "working" && r.loop.hold?.wake === true)),
           );
           if (off === undefined) return fail(`${call} holds no unfinished run to resume.`);
           return await wakeOffSeatRun(off, call, at, a.basis, a.seat, cfg.accountId, row);
