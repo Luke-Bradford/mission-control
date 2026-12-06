@@ -885,38 +885,42 @@ describe("a Claude run in cmux", () => {
     ["its own command", undefined],
     ["claude only in an argument", "/usr/bin/grep claude large.log"],
     ["claude-code only in an argument", "npm view @anthropic-ai/claude-code version"],
-  ])("a listed pid that is alive but not a Claude (%s) is gone: the start goes ahead and nothing is signalled", async (_name, command) => {
-    const reused = spawn("sleep", ["60"], { stdio: "ignore" });
-    try {
-      const { sup, runId } = await started(
-        command === undefined
-          ? {}
-          : {
-              processStart: (pid) =>
-                pid === reused.pid ? { startedAt: Date.now(), command } : null,
+  ])(
+    "a listed pid that is alive but not a Claude (%s) is gone: the start goes ahead and nothing is signalled",
+    async (_name, command) => {
+      const reused = spawn("sleep", ["60"], { stdio: "ignore" });
+      try {
+        const { sup, runId } = await started(
+          command === undefined
+            ? {}
+            : {
+                processStart: (pid) =>
+                  pid === reused.pid ? { startedAt: Date.now(), command } : null,
+              },
+        );
+        await sup.endRun("guido-1");
+        expect(store.run(runId)?.endedAt).not.toBeNull();
+        patch((s) => {
+          s.sessions = [
+            {
+              session_id: "dead-claude",
+              lifecycle: "idle",
+              pid: reused.pid as number,
+              workspace_id: seatWs(),
             },
-      );
-      await sup.endRun("guido-1");
-      expect(store.run(runId)?.endedAt).not.toBeNull();
-      patch((s) => {
-        s.sessions = [
-          {
-            session_id: "dead-claude",
-            lifecycle: "idle",
-            pid: reused.pid as number,
-            workspace_id: seatWs(),
-          },
-        ];
-        s.screen = "$ ";
-      });
-      await sup.startRun("guido-1", 42);
-      await untilStarted(() => expect(launches()).toHaveLength(2));
-      expect(gone(reused.pid as number)).toBe(false);
-      expect(reused.signalCode).toBeNull();
-    } finally {
-      reused.kill("SIGKILL");
-    }
-  }, 30_000);
+          ];
+          s.screen = "$ ";
+        });
+        await sup.startRun("guido-1", 42);
+        await untilStarted(() => expect(launches()).toHaveLength(2));
+        expect(gone(reused.pid as number)).toBe(false);
+        expect(reused.signalCode).toBeNull();
+      } finally {
+        reused.kill("SIGKILL");
+      }
+    },
+    30_000,
+  );
 
   it("a start refuses to launch while cmux cannot say what runs in the seat's workspace", async () => {
     const orphan = spawn("sleep", ["60"], { stdio: "ignore" });
