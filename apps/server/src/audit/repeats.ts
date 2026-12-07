@@ -3,6 +3,7 @@ import {
   AUDIT_REPEAT_PRIORITY,
   type AuditReport,
   auditRepeatBody,
+  auditRepeatHeldText,
   auditRepeatOf,
   auditRepeatResolved,
   auditRepeatTitle,
@@ -27,6 +28,8 @@ export interface AuditRepeatDeps {
   canWrite: () => boolean;
   /** The problem with `text` as GitHub text (secret, mention, cross-repo reference), else null. */
   textAllowed: (text: string, repo: string, issue: number | null) => Promise<string | null>;
+  /** Tells FLIGHT what the text check held back, so a skipped repeat is seen, not only logged. */
+  tellFlight?: (text: string) => Promise<void>;
   now: () => number;
   log?: (line: string) => void;
 }
@@ -52,14 +55,20 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
       .filter((t) => t.state === "open")
       .map((t) => [t.key, t]),
   );
-  /** True when `text` may go to GitHub; otherwise logs why and the write is skipped. */
-  const allowed = async (text: string, issue: number | null): Promise<boolean> => {
+  /** True when `text` may go to GitHub; otherwise logs why, tells FLIGHT, and the write is skipped. */
+  const allowed = async (text: string, issue: number | null, key: string): Promise<boolean> => {
     const problem = await i.textAllowed(text, repo.github, issue);
-    if (problem !== null) i.log?.(`audit: not written to GitHub, ${problem}`);
-    return problem === null;
+    if (problem === null) return true;
+    i.log?.(`audit: not written to GitHub, ${problem}`);
+    await i
+      .tellFlight?.(auditRepeatHeldText(repo.id, key, issue, report.id, problem))
+      .catch((e: unknown) => {
+        i.log?.(`audit: telling FLIGHT failed: ${e instanceof Error ? e.message : String(e)}`);
+      });
+    return false;
   };
-  const comment = async (issue: number, body: string): Promise<boolean> => {
-    if (!(await allowed(body, issue))) return false;
+  const comment = async (issue: number, body: string, key: string): Promise<boolean> => {
+    if (!(await allowed(body, issue, key))) return false;
     const r = await gh(
       ["issue", "comment", String(issue), `--repo=${repo.github}`, `--body=${body}`],
       {
@@ -111,7 +120,7 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
         const text = auditRepeatUpdate(report, f);
         // a ticket closed without the measure moving has no owner: it goes back to Ready
         if (await isClosed(ticket.issue)) {
-          if (!(await allowed(text, ticket.issue))) continue;
+          if (!(await allowed(text, ticket.issue, f.key))) continue;
           const r = await gh(
             ["issue", "reopen", String(ticket.issue), `--repo=${repo.github}`, `--comment=${text}`],
             { cwd },
@@ -126,7 +135,7 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
           await toReady(ticket.issue, report.id);
           continue;
         }
-        if (await comment(ticket.issue, text))
+        if (await comment(ticket.issue, text, f.key))
           store.updateAuditTicket(report.repoId, f.key, { reportId: report.id, at: i.now() });
         continue;
       }
@@ -138,7 +147,7 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
         { report, finding: f },
         { report: previous, finding: before },
       );
-      if (!(await allowed(`${title}\n\n${body}`, null))) continue;
+      if (!(await allowed(`${title}\n\n${body}`, null, f.key))) continue;
       const created = await gh(
         ["issue", "create", `--repo=${repo.github}`, `--title=${title}`, `--body=${body}`],
         { cwd },
@@ -181,7 +190,7 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
   for (const [key, ticket] of open) {
     if (named.has(key)) continue;
     try {
-      if (await comment(ticket.issue, auditRepeatResolved(report, key)))
+      if (await comment(ticket.issue, auditRepeatResolved(report, key), key))
         store.updateAuditTicket(report.repoId, key, {
           reportId: report.id,
           at: i.now(),

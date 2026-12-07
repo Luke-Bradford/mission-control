@@ -1,10 +1,11 @@
 import type { AuditReport, AuditReportFinding } from "@mc/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildAuditPack } from "../src/audit/pack.ts";
-import { fileAuditRepeats } from "../src/audit/repeats.ts";
+import { type AuditRepeatDeps, fileAuditRepeats } from "../src/audit/repeats.ts";
 import type { CcConfig } from "../src/config.ts";
 import type { Move } from "../src/github/board.ts";
 import type { GhRunner } from "../src/mcp/gh.ts";
+import { prTextProblem } from "../src/mcp/tools.ts";
 import type { Store } from "../src/store.ts";
 import { auditConfig, finding, HOUR, NOW, newStore } from "./audit-fixtures.ts";
 
@@ -42,7 +43,7 @@ const merge = (): CcConfig => {
   return { ...c, repos: c.repos.map((r) => ({ ...r, autonomy: "merge" as const })) };
 };
 
-const deps = (config: CcConfig = merge(), canWrite = true) => ({
+const deps = (config: CcConfig = merge(), canWrite = true): AuditRepeatDeps => ({
   config,
   store,
   gh,
@@ -68,7 +69,7 @@ const deps = (config: CcConfig = merge(), canWrite = true) => ({
 let n = 0;
 const report = async (
   findings: AuditReportFinding[],
-  d: ReturnType<typeof deps> = deps(),
+  d: AuditRepeatDeps = deps(),
 ): Promise<AuditReport> => {
   n += 1;
   store.recordAuditReport({
@@ -157,20 +158,69 @@ describe("Audit findings that repeat", () => {
     expect(edits).toHaveLength(0);
   });
 
-  it("writes nothing to GitHub when the text would notify someone", async () => {
-    await report([keyed({ evidence: "see @octocat" })]);
-    await report([keyed({ evidence: "see @octocat" })]);
-    expect(created()).toHaveLength(0);
-    expect(logs.join("\n")).toContain("not written to GitHub");
-    expect(store.auditTickets("mc")).toHaveLength(0);
+  it("files a repeat whose evidence quotes issue numbers and a mention, as plain text", async () => {
+    // report 62's evidence, through the hub's real GitHub text check
+    const d = {
+      ...deps(),
+      textAllowed: async (text: string, repo: string, issue: number | null) =>
+        prTextProblem(text, { repo, issue, known: [], label: "Audit ticket" })?.problem ?? null,
+    };
+    const evidence =
+      "3 of 9 runs passed CI first time; #1406 and #1768 failed lint, see o/ae#1406, GH-12 and https://github.com/o/ae/pull/1768; @octocat asked";
+    const cause = "ticket #2509 left the board empty";
+    await report([keyed({ evidence, cause })], d);
+    await report([keyed({ evidence, cause })], d);
+    expect(logs.join("\n")).not.toContain("not written to GitHub");
+    expect(created()).toHaveLength(1);
+    const body = (created()[0] ?? []).find((a) => a.startsWith("--body=")) ?? "";
+    expect(body).toContain("issue 1406 and issue 1768 failed lint");
+    expect(body).toContain("o/ae issue 1406");
+    expect(body).toContain("o/ae PR 1768");
+    expect(body).toContain("ticket issue 2509");
+    expect(body).toContain("octocat asked");
+    expect(body).not.toMatch(/#\d|@octocat|GH-12/);
+    await report([keyed({ evidence })], d);
+    expect(comments()).toHaveLength(1);
+    expect((comments()[0] ?? []).join(" ")).toContain("issue 1406");
   });
 
-  it("holds back a comment that would notify someone", async () => {
-    await report([keyed()]);
-    await report([keyed()]);
-    await report([keyed({ evidence: "see @octocat" })]);
+  it("tells FLIGHT when a repeat still cannot be written, and files it once it can", async () => {
+    const told: string[] = [];
+    let refuse = true;
+    const d = {
+      ...deps(),
+      textAllowed: async () => (refuse ? "secret" : null),
+      tellFlight: async (text: string) => {
+        told.push(text);
+      },
+    };
+    await report([keyed()], d);
+    await report([keyed()], d);
+    expect(created()).toHaveLength(0);
+    expect(store.auditTickets("mc")).toHaveLength(0);
+    expect(told).toHaveLength(1);
+    expect(told[0]).toContain(KEY);
+    expect(told[0]).toContain("secret");
+    refuse = false;
+    await report([keyed()], d);
+    expect(created()).toHaveLength(1);
+  });
+
+  it("tells FLIGHT when a comment on the ticket cannot be written", async () => {
+    const told: string[] = [];
+    const d = {
+      ...deps(),
+      textAllowed: async (text: string) => (text.includes("SECRET") ? "secret" : null),
+      tellFlight: async (text: string) => {
+        told.push(text);
+      },
+    };
+    await report([keyed()], d);
+    await report([keyed()], d);
+    await report([keyed({ evidence: "SECRET" })], d);
     expect(comments()).toHaveLength(0);
-    expect(logs.join("\n")).toContain("not written to GitHub");
+    expect(told).toHaveLength(1);
+    expect(told[0]).toContain("100");
   });
 
   it("reopens a ticket that was closed while Audit still names it, and puts it back in Ready", async () => {

@@ -129,6 +129,7 @@ import { McpCalls } from "./mcp/server.ts";
 import { RunTokens } from "./mcp/tokens.ts";
 import {
   createMcTools,
+  evidenceProblemText,
   KNOWN_SECRETS_TIMEOUT_MS,
   type McToolsDeps,
   prTextProblem,
@@ -985,7 +986,23 @@ export async function main(): Promise<void> {
               known: await readKnown(mcDeps, "external_review"),
               label: "Audit ticket",
             });
-            return problem?.problem ?? null;
+            return problem === null ? null : evidenceProblemText(problem);
+          },
+          tellFlight: async (text) => {
+            const flight = flightSeat(config);
+            if (flight === null) return;
+            await sendComms(
+              {
+                store,
+                crew: () => agentIds(config),
+                knownSecrets: () => readKnown(mcDeps, "audit_repeat"),
+                now: Date.now,
+                notify: deliverComms,
+                senderKind: "hub",
+              },
+              COMMS_MC,
+              { to: flight.seat.id, label: "none", text },
+            );
           },
           now: Date.now,
           log,

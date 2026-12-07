@@ -587,12 +587,30 @@ export const auditRepeatOf = (
     ? null
     : (previous?.findings.find((p) => p.key === f.key && p.area === f.area) ?? null);
 
+const URL_KIND: Record<string, string> = { issues: "issue", pull: "PR", discussions: "discussion" };
+
+/**
+ * Audit's own words as plain text GitHub links to nothing: `#12` reads `issue 12`, `o/r#12`
+ * `o/r issue 12`, `GH-12` `issue 12`, an issue or PR link `o/r PR 12`, and `@name` `name`. The
+ * GitHub text check refuses a reference to any other item, and a repeat must still be filed.
+ */
+export const auditPlainText = (text: string): string =>
+  text
+    .replace(
+      /(?:https?:\/\/)?(?:www\.)?github\.com\/([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)\/(issues|pull|discussions)\/(\d+)\S*/gi,
+      (_m, o: string, r: string, kind: string, n: string) =>
+        `${o}/${r} ${URL_KIND[kind.toLowerCase()] ?? "issue"} ${n}`,
+    )
+    .replace(/(?<![A-Za-z0-9-])([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)#(\d+)/g, "$1 issue $2")
+    .replace(/(?<!\w)(?:#|GH-)(\d+)(?!\w)/gi, "issue $1")
+    .replace(/(?<!\w)@(?=[A-Za-z0-9])/g, "");
+
 /** The title of the ticket a repeated finding becomes. */
 export const auditRepeatTitle = (f: AuditReportFinding): string =>
-  `Audit finding repeats: ${f.problem}`.slice(0, 120);
+  `Audit finding repeats: ${auditPlainText(f.problem)}`.slice(0, 120);
 
 const evidenceLine = (label: string, report: AuditReport, f: AuditReportFinding): string =>
-  `- ${label} (report ${report.id}, ${new Date(report.at).toISOString()}): ${f.evidence}`;
+  `- ${label} (report ${report.id}, ${new Date(report.at).toISOString()}): ${auditPlainText(f.evidence)}`;
 
 /** The body of a new ticket: outcome, evidence from both reports, and when it is done. */
 export function auditRepeatBody(
@@ -602,10 +620,10 @@ export function auditRepeatBody(
 ): string {
   return [
     "## Outcome",
-    `The measure \`${f.key}\` (${f.area}) is fixed: ${f.problem} Audit's next report no longer names it.`,
+    `The measure \`${f.key}\` (${f.area}) is fixed: ${auditPlainText(f.problem)} Audit's next report no longer names it.`,
     "",
     "## Why",
-    `Audit named this finding in two reports in a row. Likely cause, as Audit saw it: ${f.cause}`,
+    `Audit named this finding in two reports in a row. Likely cause, as Audit saw it: ${auditPlainText(f.cause)}`,
     "",
     "## Evidence",
     evidenceLine("Earlier", before.report, before.finding),
@@ -622,6 +640,16 @@ export function auditRepeatBody(
 /** The comment a later report adds to the ticket that is still open. */
 export const auditRepeatUpdate = (report: AuditReport, f: AuditReportFinding): string =>
   `Audit report ${report.id} names \`${f.key}\` again.\n\n${evidenceLine("Latest", report, f)}`;
+
+/** FLIGHT's message when the GitHub text check holds back a repeat's ticket or comment. */
+export const auditRepeatHeldText = (
+  repoId: string,
+  key: string,
+  issue: number | null,
+  reportId: number,
+  problem: string,
+): string =>
+  `Audit report ${reportId} on ${repoId}: the ${issue === null ? "ticket" : `comment on issue ${issue}`} for the repeated finding \`${key}\` was not written to GitHub, because the text check found: ${problem}. Write it by hand from the report; the hub tries again at the next report.`;
 
 /** The comment when a report no longer names the finding. */
 export const auditRepeatResolved = (report: AuditReport, key: string): string =>
