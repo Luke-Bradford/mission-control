@@ -1102,31 +1102,52 @@ describe("state step", () => {
       ).toEqual(["nudge:r1:0:0:1"]);
     });
 
-    it("once the call ends, a seat that stays silent is nudged and parked as before", () => {
-      const claimed = {
-        ...Object.fromEntries(keys.map((key, n) => [key, 5000 + n])),
-        "toolready:r1:7000": 7000,
-      };
-      const after = (turnEnded: number, more: Record<string, number>) => ({
+    it("once the call ends, a seat that stops again after its ready line is parked, with no fourth carry-on", () => {
+      const s = {
         ...snap({
           seat: {
             ...snap().seat,
             state: "idle",
-            lastTurnEndedAt: turnEnded,
+            lastTurnEndedAt: 8000,
             lastTool: { startedAt: 5500, endedAt: 7000 },
           },
           lastEngineLineAt: 7000,
         }),
-        claimed: { ...claimed, ...more },
-      });
-      expect(sends(reconcile(after(8000, {})).actions)).toEqual(["nudge:r1:0:0:4"]);
-      const two = { "nudge:r1:0:0:4": 8100, "nudge:r1:0:0:5": 8200 };
-      expect(reconcile(after(8300, two)).loop.phase).toBe("working");
-      const three = { ...two, "nudge:r1:0:0:6": 8400 };
-      expect(reconcile(after(8500, three)).loop.hold).toMatchObject({
+        claimed: {
+          ...Object.fromEntries(keys.map((key, n) => [key, 5000 + n])),
+          "toolready:r1:7000": 7000,
+        },
+      };
+      const r = reconcile(s);
+      expect(r.loop.hold).toMatchObject({
         kind: "silent",
         reason: "stopped after 3 carry-on resumes without reporting",
       });
+      expect(sends(r.actions)).toEqual([]);
+      // still in the turn the ready line started: not parked
+      expect(reconcile({ ...s, seat: seat(s, { lastTurnEndedAt: 6000 }) }).loop.phase).toBe(
+        "working",
+      );
+    });
+
+    it("a long call in the same evidence cycle never brings a fourth carry-on line", () => {
+      // three carry-ons sent; the third turn ended while a long hub call ran
+      const s = {
+        ...idle({ lastTool: { startedAt: 5500, endedAt: 7000 } }),
+        claimed: Object.fromEntries(keys.map((key, n) => [key, 5000 + n])),
+      };
+      // the call is still running: no line, no park
+      const running = reconcile({ ...s, seat: seat(s, { toolBusy: true }) });
+      expect(running.loop.phase).toBe("working");
+      expect(sends(running.actions)).toEqual([]);
+      // the call ended: the ready line goes, not a carry-on, and the seat is not parked
+      const ended = reconcile(s);
+      expect(ended.loop.phase).toBe("working");
+      expect(sends(ended.actions)).toEqual(["toolready:r1:7000"]);
+      // the ready line was sent and the seat has not stopped since: still no carry-on, no park
+      const sent = reconcile({ ...s, claimed: { ...s.claimed, "toolready:r1:7000": 7100 } });
+      expect(sent.loop.phase).toBe("working");
+      expect(sends(sent.actions)).toEqual([]);
     });
 
     it("a short hub tool call inside each nudged turn does not stop the silent park", () => {
@@ -1154,8 +1175,8 @@ describe("state step", () => {
       expect(sends(r.actions)).toEqual([]);
     });
 
-    it("a short call after a long one keeps the long call's reset", () => {
-      // the long call outlived a turn and was answered by its ready line; later short calls do not undo that
+    it("a long call early in the cycle leaves the remaining carry-ons and the park in place", () => {
+      // one carry-on, then a long call answered by its ready line, then a short call and a stop
       const s = {
         ...snap({
           seat: {
@@ -1166,14 +1187,17 @@ describe("state step", () => {
           },
           lastEngineLineAt: 7000,
         }),
-        claimed: {
-          ...Object.fromEntries(keys.map((key, n) => [key, 5000 + n])),
-          "toolready:r1:7000": 7000,
-          "nudge:r1:0:0:4": 8100,
-          "nudge:r1:0:0:5": 8200,
-        },
+        claimed: { "nudge:r1:0:0:1": 5000, "toolready:r1:7000": 7000 },
       };
-      expect(reconcile(s).loop.phase).toBe("working");
+      expect(sends(reconcile(s).actions)).toEqual(["nudge:r1:0:0:2"]);
+      const three = {
+        ...s,
+        claimed: { ...s.claimed, "nudge:r1:0:0:2": 8400, "nudge:r1:0:0:3": 8600 },
+        seat: seat(s, { lastTurnEndedAt: 8700 }),
+      };
+      const r = reconcile(three);
+      expect(r.loop.hold?.kind).toBe("silent");
+      expect(sends(r.actions)).toEqual([]);
     });
   });
 
