@@ -600,6 +600,55 @@ describe("startCmuxSession", () => {
       await h.session.close();
     });
 
+    it("keeps watching a line drawn after the first look, under a recap line (#2532)", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const { cmux, shown } = promptCmux(() => false);
+      let reads = 0;
+      cmux.readScreen = async () => {
+        reads++;
+        // the first look finds the prompt empty; the hub's line is drawn after it
+        const line = reads === 1 ? "" : shown.prompt;
+        return `⏺ ready\n※ recap: the seat was idle\n${"─".repeat(40)}\n❯ ${line}\n${"─".repeat(40)}\n  ? for shortcuts\n`;
+      };
+      const logs: string[] = [];
+      const unsent: string[] = [];
+      const h = start({ cmux, log: (m) => logs.push(m), unsent: (t) => unsent.push(t) });
+      await h.session.ready;
+      h.session.send("Mission Control sent you a message. Read /tmp/m/4.md and act on it.");
+      await wait(() => unsent.length === 1);
+      // the paste's own Enter and two more: the first look saw nothing, where the base stopped
+      expect(shown.enters).toBe(3);
+      expect(logs.some((m) => m.includes("still unsent on the prompt line"))).toBe(true);
+      await h.session.close();
+    });
+
+    it("looks once more when the last look finds the prompt empty, and tells FLIGHT if the line is back (#2532)", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const { cmux, shown } = promptCmux(() => false);
+      let reads = 0;
+      cmux.readScreen = async () => {
+        reads++;
+        // looks 1-3 see the line; the last look (4th) sees an empty prompt; the line is drawn again after
+        const line = reads === 4 ? "" : shown.prompt;
+        return `⏺ ready\n※ recap: the seat was idle\n${"─".repeat(40)}\n❯ ${line}\n${"─".repeat(40)}\n  ? for shortcuts\n`;
+      };
+      const logs: string[] = [];
+      const unsent: string[] = [];
+      const h = start({ cmux, log: (m) => logs.push(m), unsent: (t) => unsent.push(t) });
+      await h.session.ready;
+      h.session.send("Mission Control sent you a message. Read /tmp/m/4.md and act on it.");
+      await wait(() => unsent.length === 1);
+      // the Enter limit holds: the paste's own Enter and three more, none for the extra look
+      expect(shown.enters).toBe(4);
+      expect(reads).toBe(5);
+      expect(logs.some((m) => m.includes("still unsent on the prompt line"))).toBe(true);
+      await h.session.close();
+    });
+
     it("logs the seat and run and tells FLIGHT when the line never goes", async () => {
       patch((s) => {
         s.claudePid = ALIVE;

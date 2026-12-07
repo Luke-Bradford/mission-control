@@ -1719,11 +1719,12 @@ function createCmuxDriver(
    * screen that cannot be read, or a collapsed paste, is looked at again but gets no Enter. Not seen gone by the last look, it is logged and FLIGHT is
    * told. Every other early end is logged too, so a stuck seat is never silent.
    */
-  async function submitted(text: string): Promise<void> {
+  async function submitted(text: string, from = 0, goneOnce = false): Promise<void> {
     const gap = i.submitCheckMs ?? SUBMIT_CHECK_MS;
     const who = `${i.name}: run ${i.runId ?? "unknown"}`;
     let last: "ours" | "unknown" = "unknown";
-    for (let tries = 0; tries <= SUBMIT_RETRIES; tries++) {
+    let gone = goneOnce;
+    for (let tries = from; tries <= SUBMIT_RETRIES; tries++) {
       await sleep(gap);
       if (!alive || closing) {
         log(`${who}: the watch on the hub's message ended: the session is closing or ended`);
@@ -1755,10 +1756,19 @@ function createCmuxDriver(
         );
         seen = "unknown";
       }
+      // one look at an empty prompt is not proof: Claude can draw the line after the check (a recap
+      // line above it, a redraw), so the line must be gone on two looks in a row
       if (seen === "other") {
-        log(`${who}: the watch on the hub's message ended: the prompt no longer shows it`);
+        if (gone) {
+          log(`${who}: the watch on the hub's message ended: the prompt no longer shows it`);
+          return;
+        }
+        // the second look goes on apart, so the next queued message is not held a gap longer
+        // (on the last try it looks again at the same try, which presses no Enter, so the Enter limit holds)
+        void submitted(text, Math.min(tries + 1, SUBMIT_RETRIES), true);
         return;
       }
+      gone = false;
       last = seen;
       if (seen === "unknown" || tries === SUBMIT_RETRIES) continue;
       log(`${i.name}: the message is still on the prompt line; pressing Enter again`);
