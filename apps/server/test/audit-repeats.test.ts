@@ -33,8 +33,10 @@ const gh: GhRunner = async (args) => {
   calls.push(args);
   if (args[0] === "issue" && args[1] === "view")
     return { code: 0, stdout: JSON.stringify({ state: closed ? "CLOSED" : "OPEN" }), stderr: "" };
-  if (args[0] === "issue" && args[1] === "create")
-    return { code: 0, stdout: `https://github.com/o/mc/issues/${nextIssue++}\n`, stderr: "" };
+  if (args[0] === "issue" && args[1] === "create") {
+    const repo = args.find((a) => a.startsWith("--repo="))?.slice("--repo=".length) ?? "o/mc";
+    return { code: 0, stdout: `https://github.com/${repo}/issues/${nextIssue++}\n`, stderr: "" };
+  }
   return { code: 0, stdout: "", stderr: "" };
 };
 
@@ -70,16 +72,17 @@ let n = 0;
 const report = async (
   findings: AuditReportFinding[],
   d: AuditRepeatDeps = deps(),
+  repoId = "mc",
 ): Promise<AuditReport> => {
   n += 1;
   store.recordAuditReport({
-    repoId: "mc",
+    repoId,
     runId: `audit-1:${n}-${Math.random()}`,
     at: NOW + n * 4 * HOUR,
     verdict: "v",
     findings,
   });
-  const saved = store.latestAuditReport("mc") as AuditReport;
+  const saved = store.latestAuditReport(repoId) as AuditReport;
   await fileAuditRepeats(d, saved);
   return saved;
 };
@@ -248,5 +251,33 @@ describe("Audit findings that repeat", () => {
     };
     expect(pack.tickets).toMatchObject([{ key: KEY, issue: 100 }]);
     expect(pack.previous.findings[0]?.key).toBe(KEY);
+  });
+
+  it("files a finding about another configured repo on that repo's board, one ticket per key", async () => {
+    const c = merge();
+    const ae = { id: "ae", github: "o/ae", project: 7, statusMap: {}, autonomy: "merge" as const };
+    const d = deps({ ...c, repos: [...c.repos, ae] });
+    const AE_KEY = "ci-first-pass:ae";
+    await report([keyed({ key: AE_KEY })], d, "mc");
+    await report([keyed({ key: AE_KEY })], d, "mc");
+    expect(created()).toHaveLength(1);
+    expect(created()[0]).toContain("--repo=o/ae");
+    expect(calls.find((x) => x[0] === "project")?.slice(0, 4)).toEqual([
+      "project",
+      "item-add",
+      "7",
+      "--owner=o",
+    ]);
+    expect(moves).toMatchObject([{ repoId: "ae", issue: 100, column: "Ready" }]);
+    expect(store.auditTickets("mc")).toHaveLength(0);
+    expect(store.auditTickets("ae")).toMatchObject([{ key: AE_KEY, issue: 100, state: "open" }]);
+    // the named repo's own reports repeat the key: they update that ticket, never open a second
+    await report([keyed({ key: AE_KEY })], d, "ae");
+    await report([keyed({ key: AE_KEY })], d, "ae");
+    // and the reporting repo naming it again comments on the same ticket
+    await report([keyed({ key: AE_KEY })], d, "mc");
+    expect(created()).toHaveLength(1);
+    expect(comments()).toHaveLength(3);
+    expect(comments().every((x) => x[2] === "100" && x.includes("--repo=o/ae"))).toBe(true);
   });
 });
