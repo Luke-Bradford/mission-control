@@ -61,6 +61,13 @@ export function buildAuditPack(i: {
 }): string {
   const { store, busy, now } = i;
   const session = i.config.crew?.sessions.find((s) => s.seats.some((seat) => seat.id === i.seatId));
+  // FLIGHT sits in one session only, yet watches every repo: a session without it borrows the real
+  // FLIGHT seat for the state read, so its own repo, seats, board and PRs are not read as empty.
+  const found = flightSeat(i.config);
+  const watched =
+    session === undefined || found === null || session.seats.some((s) => s.id === found.seat.id)
+      ? session
+      : { ...session, seats: [found.seat, ...session.seats] };
   // Only that session is visible to the state and spend reads below, so a second repo's auditor
   // never sees the first one's seats, board or PRs.
   const config: CcConfig = {
@@ -68,9 +75,8 @@ export function buildAuditPack(i: {
     crew:
       i.config.crew === undefined
         ? undefined
-        : { ...i.config.crew, sessions: session ? [session] : [] },
+        : { ...i.config.crew, sessions: watched ? [watched] : [] },
   } as CcConfig;
-  const found = flightSeat(config);
   const repoId = session?.repoId ?? "";
   const state = flightState({ config, store, busy, now });
   const byColumn: Record<string, number> = {};
