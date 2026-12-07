@@ -1091,9 +1091,30 @@ const nudges = (s: LoopSnapshot): number[] =>
   Object.entries(s.claimed).flatMap(([key, at]) =>
     key === nudgePrefix(s) || key.startsWith(`${nudgePrefix(s)}:`) ? [at] : [],
   );
-/** The nudges that count toward the silent park: those sent since the run's last hub tool call ended. */
+const toolReadyPrefix = (runId: string): string => `toolready:${runId}:`;
+const toolReadyKey = (runId: string, endedAt: number): string =>
+  `${toolReadyPrefix(runId)}${endedAt}`;
+/**
+ * When the run's last long hub tool call ended: one the seat's turn ended while it ran (Claude Code
+ * moved it to the background). A short call that ended inside the seat's own turn is not counted.
+ */
+const longToolEndedAt = (s: LoopSnapshot): number | null => {
+  const ends = Object.keys(s.claimed).flatMap((key) =>
+    key.startsWith(toolReadyPrefix(s.runId))
+      ? [Number(key.slice(toolReadyPrefix(s.runId).length))]
+      : [],
+  );
+  const tool = s.seat.lastTool ?? null;
+  const turnEnded = s.seat.lastTurnEndedAt;
+  if (tool !== null && turnEnded !== null && turnEnded >= tool.startedAt && turnEnded < tool.endedAt) {
+    ends.push(tool.endedAt);
+  }
+  const known = ends.filter(Number.isFinite);
+  return known.length === 0 ? null : Math.max(...known);
+};
+/** The nudges that count toward the silent park: those sent since the run's last long hub tool call ended. */
 const countedNudges = (s: LoopSnapshot): number[] => {
-  const from = s.seat.lastTool?.endedAt ?? null;
+  const from = longToolEndedAt(s);
   return from === null ? nudges(s) : nudges(s).filter((at) => at > from);
 };
 const nudgeKey = (s: LoopSnapshot): string => `${nudgePrefix(s)}:${nudges(s).length + 1}`;
@@ -2056,7 +2077,7 @@ function dueLine(s: LoopSnapshot, loop: RunLoop): LoopAction | null {
     seat.lastTurnEndedAt >= tool.startedAt &&
     seat.lastTurnEndedAt < tool.endedAt
   ) {
-    const key = `toolready:${runId}:${tool.endedAt}`;
+    const key = toolReadyKey(runId, tool.endedAt);
     if (free(key)) {
       return { kind: "send", key, text: fillLoopText(TOOL_READY_TEXT, { ref: ticket.ref }) };
     }

@@ -1128,6 +1128,53 @@ describe("state step", () => {
         reason: "stopped after 3 carry-on resumes without reporting",
       });
     });
+
+    it("a short hub tool call inside each nudged turn does not stop the silent park", () => {
+      // each carry-on is answered with a quick call that ends before the turn does
+      const at = (n: number) => 5000 + n * 100;
+      const turn = (n: number, nudged: number) => ({
+        ...snap({
+          seat: {
+            ...snap().seat,
+            state: "idle",
+            lastTurnEndedAt: at(n) + 50,
+            lastTool: { startedAt: at(n) + 10, endedAt: at(n) + 20 },
+          },
+        }),
+        claimed: Object.fromEntries(keys.slice(0, nudged).map((key, i) => [key, at(i + 1)])),
+      });
+      expect(sends(reconcile(turn(1, 1)).actions)).toEqual(["nudge:r1:0:0:2"]);
+      expect(sends(reconcile(turn(2, 2)).actions)).toEqual(["nudge:r1:0:0:3"]);
+      const r = reconcile(turn(3, 3));
+      expect(r.loop.hold).toMatchObject({
+        kind: "silent",
+        reason: "stopped after 3 carry-on resumes without reporting",
+      });
+      // no fourth carry-on line
+      expect(sends(r.actions)).toEqual([]);
+    });
+
+    it("a short call after a long one keeps the long call's reset", () => {
+      // the long call outlived a turn and was answered by its ready line; later short calls do not undo that
+      const s = {
+        ...snap({
+          seat: {
+            ...snap().seat,
+            state: "idle",
+            lastTurnEndedAt: 8300,
+            lastTool: { startedAt: 8210, endedAt: 8220 },
+          },
+          lastEngineLineAt: 7000,
+        }),
+        claimed: {
+          ...Object.fromEntries(keys.map((key, n) => [key, 5000 + n])),
+          "toolready:r1:7000": 7000,
+          "nudge:r1:0:0:4": 8100,
+          "nudge:r1:0:0:5": 8200,
+        },
+      };
+      expect(reconcile(s).loop.phase).toBe("working");
+    });
   });
 
   it("17: otherwise unchanged", () => {
