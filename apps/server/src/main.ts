@@ -820,6 +820,7 @@ export async function main(): Promise<void> {
     dbPath,
     rules: engineRules,
     login: () => hubLogin,
+    log: (line) => log(`crew: ${line}`),
     profiles,
     checks: checkRecorder,
     fetchTicket: async (repo, n) => fetchTicket(repo, n, makeGql(await githubToken())),

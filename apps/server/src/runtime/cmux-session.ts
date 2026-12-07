@@ -1723,6 +1723,7 @@ function createCmuxDriver(
     const gap = i.submitCheckMs ?? SUBMIT_CHECK_MS;
     const who = `${i.name}: run ${i.runId ?? "unknown"}`;
     let last: "ours" | "unknown" = "unknown";
+    let gone = false;
     for (let tries = 0; tries <= SUBMIT_RETRIES; tries++) {
       await sleep(gap);
       if (!alive || closing) {
@@ -1755,10 +1756,18 @@ function createCmuxDriver(
         );
         seen = "unknown";
       }
+      // one look at an empty prompt is not proof: Claude can draw the line after the check (a recap
+      // line above it, a redraw), so the line must be gone on two looks in a row
       if (seen === "other") {
-        log(`${who}: the watch on the hub's message ended: the prompt no longer shows it`);
-        return;
+        if (gone) {
+          log(`${who}: the watch on the hub's message ended: the prompt no longer shows it`);
+          return;
+        }
+        gone = true;
+        if (tries === SUBMIT_RETRIES) return;
+        continue;
       }
+      gone = false;
       last = seen;
       if (seen === "unknown" || tries === SUBMIT_RETRIES) continue;
       log(`${i.name}: the message is still on the prompt line; pressing Enter again`);
