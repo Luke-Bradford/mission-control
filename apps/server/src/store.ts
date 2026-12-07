@@ -2150,6 +2150,11 @@ export class Store {
     );
   }
 
+  /** The AUDIT report with this id, or null. */
+  auditReportById(id: number): AuditReport | null {
+    return this.auditReportRow("SELECT * FROM audit_reports WHERE id = ?", id);
+  }
+
   /** Records the ticket filed for a repeated Audit finding. */
   openAuditTicket(t: Parameters<typeof openAuditTicket>[1]): void {
     openAuditTicket(this.db, t);

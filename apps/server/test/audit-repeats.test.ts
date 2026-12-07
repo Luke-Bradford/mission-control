@@ -280,4 +280,26 @@ describe("Audit findings that repeat", () => {
     expect(comments()).toHaveLength(3);
     expect(comments().every((x) => x[2] === "100" && x.includes("--repo=o/ae"))).toBe(true);
   });
+
+  it("leaves a ticket filed on another repo open until the repo that names it stops", async () => {
+    const c = merge();
+    const ae = { id: "ae", github: "o/ae", project: 7, statusMap: {}, autonomy: "merge" as const };
+    const d = deps({ ...c, repos: [...c.repos, ae] });
+    const AE_KEY = "ci-first-pass:ae";
+    await report([keyed({ key: AE_KEY })], d, "mc");
+    await report([keyed({ key: AE_KEY })], d, "mc");
+    // ae's own Audit never named the key: its report does not resolve mc's ticket
+    await report([keyed({ key: "other:ae" })], d, "ae");
+    expect(store.auditTickets("ae").find((t) => t.key === AE_KEY)?.state).toBe("open");
+    expect(comments().some((x) => x.join(" ").includes("Resolved"))).toBe(false);
+    await report([keyed({ key: AE_KEY })], d, "mc");
+    expect(created()).toHaveLength(1);
+    // mc stops naming it: resolved, on ae's issue
+    await report([], d, "mc");
+    expect(store.auditTickets("ae").find((t) => t.key === AE_KEY)?.state).toBe("resolved");
+    const resolved = comments().filter((x) => x.join(" ").includes("Resolved"));
+    expect(resolved).toHaveLength(1);
+    expect(resolved[0]).toContain("--repo=o/ae");
+    expect(resolved[0]?.[2]).toBe("100");
+  });
 });

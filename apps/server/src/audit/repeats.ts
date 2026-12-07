@@ -212,19 +212,23 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
       i.log?.(`audit: filing ${f.key} failed: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
-  // the reporting repo resolves only its own tickets; one filed on another repo is that repo's reports' to resolve
-  for (const ticket of store.auditTickets(reporting.id)) {
-    if (ticket.state !== "open" || named.has(ticket.key)) continue;
-    const key = ticket.key;
-    try {
-      if (await comment(reporting, ticket.issue, auditRepeatResolved(report, key), key))
-        store.updateAuditTicket(reporting.id, key, {
-          reportId: report.id,
-          at: i.now(),
-          state: "resolved",
-        });
-    } catch (e) {
-      i.log?.(`audit: resolving ${key} failed: ${e instanceof Error ? e.message : String(e)}`);
+  // a ticket is resolved only by the repo whose report last named its key, so a repo that never
+  // named it (a ticket filed on its board from another repo's reports) cannot close it falsely
+  for (const repo of i.config.repos) {
+    for (const ticket of store.auditTickets(repo.id)) {
+      if (ticket.state !== "open" || named.has(ticket.key)) continue;
+      if (store.auditReportById(ticket.lastReportId)?.repoId !== reporting.id) continue;
+      const key = ticket.key;
+      try {
+        if (await comment(repo, ticket.issue, auditRepeatResolved(report, key), key))
+          store.updateAuditTicket(repo.id, key, {
+            reportId: report.id,
+            at: i.now(),
+            state: "resolved",
+          });
+      } catch (e) {
+        i.log?.(`audit: resolving ${key} failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
     }
   }
 }
