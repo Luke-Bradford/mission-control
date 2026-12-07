@@ -1764,7 +1764,8 @@ function createCmuxDriver(
           return;
         }
         // the second look goes on apart, so the next queued message is not held a gap longer
-        if (tries < SUBMIT_RETRIES) void submitted(text, tries + 1, true);
+        // (on the last try it looks again at the same try, which presses no Enter, so the Enter limit holds)
+        void submitted(text, Math.min(tries + 1, SUBMIT_RETRIES), true);
         return;
       }
       gone = false;

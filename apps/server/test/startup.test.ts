@@ -41,6 +41,8 @@ const boot = vi.hoisted(() => ({
   reconciled: vi.fn(async () => ({})),
   cmuxWrites: [] as string[],
   cmuxCalls: [] as string[],
+  keepLogger: false,
+  supervisorLog: null as ((line: string) => void) | null,
 }));
 const openedUrls = vi.hoisted(() => vi.fn());
 
@@ -101,7 +103,11 @@ vi.mock("../src/api.ts", async (original) => {
       boot.onStreamCount = deps.onStreamCount ?? null;
       // Fastify injection has no TCP peer for `peerIsSeat` to inspect. Model the operator's
       // browser here; the capability consumer remains the one wired by `main`.
-      const app = real.buildApp({ ...deps, logger: false, seatPeer: () => false });
+      const app = real.buildApp({
+        ...deps,
+        ...(boot.keepLogger ? {} : { logger: false as const }),
+        seatPeer: () => false,
+      });
       boot.app = app;
       // Exercise main's serve/start ordering and real HTTP routes in process; no listening socket.
       vi.spyOn(app, "listen").mockImplementation(async () => {
@@ -205,8 +211,10 @@ vi.mock("../src/runtime/supervisor.ts", async (original) => {
   const real = await original<typeof import("../src/runtime/supervisor.ts")>();
   return {
     ...real,
-    createSupervisor: (deps: Parameters<typeof real.createSupervisor>[0]) =>
-      real.createSupervisor({ ...deps, fetchTicket: boot.ticket }),
+    createSupervisor: (deps: Parameters<typeof real.createSupervisor>[0]) => {
+      boot.supervisorLog = deps.log ?? null;
+      return real.createSupervisor({ ...deps, fetchTicket: boot.ticket });
+    },
   };
 });
 vi.mock("../src/scheduler.ts", async (original) => {
@@ -265,6 +273,8 @@ beforeEach(async () => {
   boot.reconciled.mockClear();
   boot.cmuxWrites.length = 0;
   boot.cmuxCalls.length = 0;
+  boot.supervisorLog = null;
+  boot.keepLogger = false;
   openedUrls.mockClear();
   vi.stubEnv(OPEN_STUBBED_ENV, "1");
   dir = mkdtempSync(join(tmpdir(), "mc-startup-"));
@@ -603,6 +613,17 @@ describe("mixed hub startup", () => {
     await boot.deps?.sessions?.view?.();
     expect(boot.reconciled).not.toHaveBeenCalled();
     expect(boot.cmuxWrites).toEqual([]);
+  });
+
+  it("writes the supervisor's lines, such as a watch on a hub message, to server.log (#2532)", async () => {
+    boot.models = preparing.deps;
+    boot.keepLogger = true;
+    await (await import("../src/main.ts")).main();
+    expect(boot.supervisorLog).not.toBeNull();
+    boot.supervisorLog?.("writer-1: run 7: the hub's message is still unsent on the prompt line");
+    await boot.app?.close();
+    const written = readFileSync(join(dir, "data/logs/server.log"), "utf8");
+    expect(written).toContain("crew: writer-1: run 7: the hub's message is still unsent");
   });
 
   it("hands the config file it loaded to the routes that only read it, so the rules read answers", async () => {
