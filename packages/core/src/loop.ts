@@ -1106,7 +1106,12 @@ const longToolEndedAt = (s: LoopSnapshot): number | null => {
   );
   const tool = s.seat.lastTool ?? null;
   const turnEnded = s.seat.lastTurnEndedAt;
-  if (tool !== null && turnEnded !== null && turnEnded >= tool.startedAt && turnEnded < tool.endedAt) {
+  if (
+    tool !== null &&
+    turnEnded !== null &&
+    turnEnded >= tool.startedAt &&
+    turnEnded < tool.endedAt
+  ) {
     ends.push(tool.endedAt);
   }
   const known = ends.filter(Number.isFinite);
