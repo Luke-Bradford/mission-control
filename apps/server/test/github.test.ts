@@ -259,14 +259,16 @@ describe("fetchTicket repos", () => {
 
 describe("fetchNewestComment", () => {
   it("asks for the issue's last comment and returns its body", async () => {
-    let seen: { query: string; vars: Record<string, unknown> } | null = null;
+    let seenQuery = "";
+    let seenVars: Record<string, unknown> = {};
     const body = await fetchNewestComment(repo, 7, async (query, vars) => {
-      seen = { query, vars };
+      seenQuery = query;
+      seenVars = vars;
       return { repository: { issue: { comments: { nodes: [{ body: "Blocked: needs a key" }] } } } };
     });
     expect(body).toBe("Blocked: needs a key");
-    expect(seen?.vars).toEqual({ owner: "octo-org", name: "shop-app", number: 7 });
-    expect(seen?.query).toMatch(
+    expect(seenVars).toEqual({ owner: "octo-org", name: "shop-app", number: 7 });
+    expect(seenQuery).toMatch(
       /issue\(number: \$number\) \{ comments\(last: 1\) \{ nodes \{ body \} \} \}/,
     );
   });
