@@ -266,7 +266,7 @@ describe("repoBotVerdict", () => {
       actor: "github-actions",
       sha,
       verdict: "changes" as const,
-      ...(blocks ? { blocks: true } : {}),
+      ...(blocks ? { blocks: true as const } : {}),
       findings: [],
     });
     const viaCheck = { ...policy, verdict: "check" as const, check: "review" };
