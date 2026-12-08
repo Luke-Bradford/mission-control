@@ -2282,7 +2282,9 @@ describe("collectGithub pull requests", () => {
       );
       expect(await blocks("**[BLOCKING]** app/a.py: the loop never ends")).toBe(true);
       // any Markdown line start: a heading, a + item, a 1) item
-      expect(await blocks("Verdict: APPROVE\n### [BLOCKING] The retry loop never ends.")).toBe(true);
+      expect(await blocks("Verdict: APPROVE\n### [BLOCKING] The retry loop never ends.")).toBe(
+        true,
+      );
       expect(await blocks("Verdict: APPROVE\n+ [BLOCKING] The retry loop never ends.")).toBe(true);
       expect(await blocks("Verdict: APPROVE\n1) [BLOCKING] The retry loop never ends.")).toBe(true);
       expect(await blocks("Verdict: APPROVE\n### [BLOCKING]: none")).toBe(false);
