@@ -1939,9 +1939,11 @@ needs no Mission Control file, heading or block. `config.example.yaml` shows the
   cards itself (idle seats × 2, highest priority then oldest, only cards an idle seat's area fits, never
   Blocked, `waiting:operator`, claimed or in-flight cards) and tells FLIGHT. When the column is empty and a
   seat idle but no card is promotable, FLIGHT gets a "Triage" call instead after 10 minutes, repeated hourly,
-  counting open Backlog and Refinement cards with no area label, Blocked cards with no recorded blocker (no
-  open `blocked_by`, no `waiting:operator`, no parked run's reason) and cards In progress with no live run
-  or open PR; a board whose open cards all have recorded blockers raises nothing. It also tells FLIGHT of cards
+  while any Backlog, Refinement, Blocked or In progress card (with no live run or open PR) has no recorded
+  blocker (an open `blocked_by`, `waiting:operator`, or a parked run's reason). The call counts open cards
+  with no area label, Blocked cards with no recorded blocker and cards In progress with no live run, each
+  even when zero, and names other cards the promote checks refuse; a board whose open cards all have
+  recorded blockers raises nothing. It also tells FLIGHT of cards
   In progress for over 2 hours with no live run or open PR. The hub writes nothing while the engine is off
   or during Away.
 - `plan_signoff`: `every`, `larger` or `never` (default `never`): whether a ticket waits for the

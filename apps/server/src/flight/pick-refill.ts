@@ -326,55 +326,56 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
     const open = store
       .board(repoId)
       .filter((c) => !c.closed && inLane(c.labels, lane, laneDefault));
-    const waits = (c: BoardItem): boolean =>
-      c.blockedBy.some((b) => !b.closed) || c.labels.includes(WAITING_OPERATOR_LABEL);
-    const unlabelled = open.filter((c) => {
+    // a recorded blocker: an open blocked_by, waiting:operator, or the newest run's parked reason
+    const recorded = (c: BoardItem): boolean =>
+      c.blockedBy.some((b) => !b.closed) ||
+      c.labels.includes(WAITING_OPERATOR_LABEL) ||
+      parkedReason(store.runsOnTicket(repoId, refOf(repoId, c.issueNumber))) !== null;
+    // unfinished cards a seat could work on but none can start: in review or with a live run is moving
+    const waiting = open.filter((c) => {
+      if (recorded(c)) return false;
       const column = hudColumnOf(c);
-      return (
-        (column === "Backlog" || column === "Refinement") &&
-        !waits(c) &&
-        areaLabelsOf(rules, c).length === 0
-      );
+      if (column === "In progress") return !liveOrInReview(repoId, c);
+      return column === "Backlog" || column === "Refinement" || column === "Blocked";
     });
-    const unexplained = open.filter(
-      (c) =>
-        hudColumnOf(c) === "Blocked" &&
-        !waits(c) &&
-        !parkedReason(store.runsOnTicket(repoId, refOf(repoId, c.issueNumber))),
-    );
-    const runless = open.filter(
-      (c) => hudColumnOf(c) === "In progress" && !liveOrInReview(repoId, c),
-    );
-    if (unlabelled.length + unexplained.length + runless.length === 0) {
+    if (waiting.length === 0) {
       delete state.triage[repoId];
       return;
     }
+    const unlabelled = waiting.filter((c) => {
+      const column = hudColumnOf(c);
+      return (column === "Backlog" || column === "Refinement") && areaLabelsOf(rules, c).length === 0;
+    });
+    const unexplained = waiting.filter((c) => hudColumnOf(c) === "Blocked");
+    const runless = waiting.filter((c) => hudColumnOf(c) === "In progress");
+    const named = new Set([...unlabelled, ...unexplained, ...runless]);
+    const other = waiting.filter((c) => !named.has(c));
     const record = state.triage[repoId] ?? { since: at, wokeAt: null };
     state.triage[repoId] = record;
     const empty = at - record.since;
     if (empty < FLIGHT_PICK_EMPTY_WAKE_MS) return;
     if (record.wokeAt !== null && at - record.wokeAt < FLIGHT_PICK_WAKE_REPEAT_MS) return;
     record.wokeAt = at;
-    const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
     const list = (cs: readonly BoardItem[]): string =>
       `${cs
         .slice(0, 5)
         .map((c) => refOf(repoId, c.issueNumber))
         .join(", ")}${cs.length > 5 ? ` and ${cs.length - 5} more` : ""}`;
+    const counted = (cs: readonly BoardItem[]): string =>
+      cs.length > 0 ? `${cs.length} (${list(cs)})` : "0";
     const parts = [
-      unlabelled.length > 0
-        ? `${plural(unlabelled.length, "open card has", "open cards have")} no area label (${list(unlabelled)})`
-        : null,
-      unexplained.length > 0
-        ? `${plural(unexplained.length, "Blocked card has", "Blocked cards have")} no recorded blocker (${list(unexplained)})`
-        : null,
-      runless.length > 0
-        ? `${plural(runless.length, "card is", "cards are")} In progress with no live run (${list(runless)})`
-        : null,
-    ].filter((p) => p !== null);
+      `open cards with no area label: ${counted(unlabelled)}`,
+      `Blocked cards with no recorded blocker: ${counted(unexplained)}`,
+      `cards In progress with no live run: ${counted(runless)}`,
+      ...(other.length > 0
+        ? [
+            `unblocked backlog cards the promote checks refuse (size, plan, claim, area fit or more than one area label): ${counted(other)}`,
+          ]
+        : []),
+    ];
     call(
       repoId,
-      `Triage: ${repoId}'s pick column has been empty for ${Math.round(empty / 60_000)} minutes, ${seats.length} developer seat${seats.length === 1 ? " is" : "s are"} idle (${seats.map((s) => s.id).join(", ")}) and no card is promotable. ${parts.join("; ")}. Label, unblock or return them so a seat can start one.`,
+      `Triage: ${repoId}'s pick column has been empty for ${Math.round(empty / 60_000)} minutes, ${seats.length} developer seat${seats.length === 1 ? " is" : "s are"} idle (${seats.map((s) => s.id).join(", ")}) and no card is promotable. ${parts.join("; ")}. Label, size, unblock or return them so a seat can start one.`,
       null,
     );
   }

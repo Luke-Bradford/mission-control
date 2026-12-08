@@ -445,9 +445,9 @@ describe("an empty pick column with an idle seat and no promotable card", () => 
     const told = triageCalls();
     // at 10, 70 and 130 minutes
     expect(told).toHaveLength(3);
-    expect(told[0]).toContain("3 open cards have no area label");
-    expect(told[0]).toContain("2 Blocked cards have no recorded blocker");
-    expect(told[0]).toContain("1 card is In progress with no live run");
+    expect(told[0]).toContain("open cards with no area label: 3 (mc#1, mc#2, mc#3)");
+    expect(told[0]).toContain("Blocked cards with no recorded blocker: 2 (mc#4, mc#5)");
+    expect(told[0]).toContain("cards In progress with no live run: 1 (mc#7)");
     expect(told[0]).toContain("mc#4");
     expect(told[0]).not.toContain("mc#6");
     expect(moves).toEqual([]);
@@ -458,6 +458,8 @@ describe("an empty pick column with an idle seat and no promotable card", () => 
       card(1, "Blocked", { labels: [], blockedBy: [{ ref: "mc#9", closed: false }] }),
       card(2, "Backlog", { labels: [], blockedBy: [{ ref: "mc#9", closed: false }] }),
       card(3, "Blocked", { labels: [WAITING_OPERATOR_LABEL] }),
+      card(4, "In progress", { labels: [], blockedBy: [{ ref: "mc#9", closed: false }] }),
+      card(5, "In progress", { labels: [WAITING_OPERATOR_LABEL] }),
       card(9, "Done", { closed: true }),
     ]);
     const refill = make();
@@ -465,7 +467,31 @@ describe("an empty pick column with an idle seat and no promotable card", () => 
       nowMs = T0 + m * MIN;
       await refill.tick();
     }
-    expect(calls()).toEqual([]);
+    // the 2-hour stuck In progress call is a separate check (#2515)
+    expect(triageCalls()).toEqual([]);
+    expect(calls().filter((c) => !c.includes("In progress in mc"))).toEqual([]);
+  });
+
+  it("wakes FLIGHT for an unblocked card the promote checks refuse for another reason", async () => {
+    current = { ...rules, needs: ["size"] };
+    store.replaceBoard("mc", [
+      card(1, "Backlog", { labels: ["area:server", "area:web"], size: "S" }),
+      card(2, "Backlog"),
+    ]);
+    const refill = make();
+    for (let m = 0; m <= 90; m++) {
+      nowMs = T0 + m * MIN;
+      await refill.tick();
+    }
+    const told = triageCalls();
+    // at 10 and 70 minutes, with every count named even when zero
+    expect(told).toHaveLength(2);
+    expect(told[0]).toContain("open cards with no area label: 0");
+    expect(told[0]).toContain("Blocked cards with no recorded blocker: 0");
+    expect(told[0]).toContain("cards In progress with no live run: 0");
+    expect(told[0]).toContain("the promote checks refuse");
+    expect(told[0]).toContain("mc#1, mc#2");
+    expect(moves).toEqual([]);
   });
 
   it("raises nothing when every card is closed", async () => {
