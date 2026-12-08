@@ -364,7 +364,12 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
       if (hudColumnOf(c) === "Blocked" && (await blockerInComment(repoId, c))) commented.add(c);
     waiting = waiting.filter((c) => !commented.has(c));
     const refs = waiting.map((c) => refOf(repoId, c.issueNumber)).sort();
-    if (waiting.length === 0 || refs.join(" ") === (record.named ?? []).join(" ")) return;
+    if (waiting.length === 0) {
+      // nothing is named now, so a card whose comment blocker is later removed is a change
+      record.named = [];
+      return;
+    }
+    if (refs.join(" ") === (record.named ?? []).join(" ")) return;
     const unlabelled = waiting.filter((c) => {
       const column = hudColumnOf(c);
       return (

@@ -544,6 +544,35 @@ describe("an empty pick column with an idle seat and no promotable card", () => 
     expect(commentReads).toEqual([1]);
   });
 
+  it("wakes FLIGHT again when a card's Blocked: comment is removed", async () => {
+    store.replaceBoard("mc", [card(1, "Blocked", { labels: [] })]);
+    const refill = make();
+    for (let m = 0; m <= 15; m++) {
+      nowMs = T0 + m * MIN;
+      await refill.tick();
+    }
+    // at 10 minutes, naming mc#1
+    expect(triageCalls()).toHaveLength(1);
+    commentOf = () => "Blocked: waits on the operator's API key";
+    store.replaceBoard("mc", [card(1, "Blocked", { labels: [], updatedAt: T0 + 16 * MIN })]);
+    for (let m = 16; m <= 80; m++) {
+      nowMs = T0 + m * MIN;
+      await refill.tick();
+    }
+    // at 70 the comment records the blocker, so nothing is raised
+    expect(triageCalls()).toHaveLength(1);
+    commentOf = () => "Unblocked, the key arrived.";
+    store.replaceBoard("mc", [card(1, "Blocked", { labels: [], updatedAt: T0 + 81 * MIN })]);
+    for (let m = 81; m <= 90; m++) {
+      nowMs = T0 + m * MIN;
+      await refill.tick();
+    }
+    // at 81, mc#1 needs triage again
+    const told = triageCalls();
+    expect(told).toHaveLength(2);
+    expect(told[1]).toContain("Blocked cards with no recorded blocker: 1 (mc#1)");
+  });
+
   it("does not count a Blocked card whose newest comment says something else", async () => {
     store.replaceBoard("mc", [card(1, "Blocked", { labels: [] })]);
     commentOf = () => "Still looking at this. Blocked: maybe";
