@@ -557,6 +557,14 @@ describe("startCmuxSession", () => {
   });
 
   describe("a typed message whose Enter is lost (#2425)", () => {
+    /** Claude takes a line: it writes it to its transcript, as the real one does. */
+    function took(text: string) {
+      appendFileSync(
+        join(root, "11111111-1111-4111-8111-111111111111.jsonl"),
+        `${JSON.stringify({ type: "user", message: { content: text } })}\n`,
+      );
+    }
+
     /** Claude's prompt over the fake cmux: `enters` says which Enters it takes, the rest are dropped. */
     function promptCmux(enters: (n: number) => boolean) {
       const cmux = fake({ findWaitMs: 2000 });
@@ -572,6 +580,7 @@ describe("startCmuxSession", () => {
         shown.enters++;
         if (!enters(shown.enters) || shown.prompt === "") return;
         shown.submitted.push(shown.prompt);
+        took(shown.prompt);
         shown.prompt = "";
       };
       cmux.readScreen = async () =>
@@ -618,8 +627,8 @@ describe("startCmuxSession", () => {
       await h.session.ready;
       h.session.send("Mission Control sent you a message. Read /tmp/m/4.md and act on it.");
       await wait(() => unsent.length === 1);
-      // the paste's own Enter and two more: the first look saw nothing, where the base stopped
-      expect(shown.enters).toBe(3);
+      // the paste's own Enter and three more: the first look saw nothing, where the base stopped
+      expect(shown.enters).toBe(4);
       expect(logs.some((m) => m.includes("still unsent on the prompt line"))).toBe(true);
       await h.session.close();
     });
@@ -646,6 +655,99 @@ describe("startCmuxSession", () => {
       expect(shown.enters).toBe(4);
       expect(reads).toBe(5);
       expect(logs.some((m) => m.includes("still unsent on the prompt line"))).toBe(true);
+      await h.session.close();
+    });
+
+    it("presses Enter on a line drawn after two empty looks, under a recap line, and tells FLIGHT if it stays (#2532)", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const { cmux, shown } = promptCmux(() => false);
+      let reads = 0;
+      cmux.readScreen = async () => {
+        reads++;
+        // two looks find the prompt empty; Claude draws the hub's line only after, a recap above it
+        const line = reads <= 2 ? "" : shown.prompt;
+        return `⏺ ready\n※ recap: the seat was idle\n${"─".repeat(40)}\n❯ ${line}\n${"─".repeat(40)}\n  ? for shortcuts\n`;
+      };
+      const logs: string[] = [];
+      const unsent: string[] = [];
+      const h = start({ cmux, log: (m) => logs.push(m), unsent: (t) => unsent.push(t) });
+      await h.session.ready;
+      h.session.send("Mission Control sent you a message. Read /tmp/m/4.md and act on it.");
+      await wait(() => unsent.length === 1, 5000);
+      // the paste's own Enter and three more
+      expect(shown.enters).toBe(4);
+      expect(logs.some((m) => m.includes("still unsent on the prompt line"))).toBe(true);
+      await h.session.close();
+    });
+
+    it("keeps looking a while at an empty prompt without telling FLIGHT, and lets the next message go (#2532)", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const { cmux, shown } = promptCmux(() => true);
+      const logs: string[] = [];
+      const unsent: string[] = [];
+      const h = start({ cmux, log: (m) => logs.push(m), unsent: (t) => unsent.push(t) });
+      await h.session.ready;
+      h.session.send("hub line one");
+      await wait(() => shown.submitted.length === 1);
+      // the watch on the first line looks on apart: the second goes as soon as the prompt is empty
+      h.session.send("hub line two");
+      await wait(() => shown.submitted.length === 2);
+      await wait(() => logs.some((m) => m.includes("prompt no longer shows it")), 5000);
+      expect(shown.submitted).toEqual(["hub line one", "hub line two"]);
+      expect(shown.enters).toBe(2);
+      expect(unsent).toEqual([]);
+      await h.session.close();
+    });
+
+    it("presses Enter on a run's first message drawn on the prompt only after Claude's start-up screen (#2532)", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const { cmux, shown } = promptCmux((n) => n > 1);
+      let reads = 0;
+      const read = cmux.readScreen;
+      cmux.readScreen = async (ws, n) => {
+        reads++;
+        // the first looks find Claude still drawing its start-up warnings: no prompt line yet
+        if (reads <= 2) return "✻ Welcome to Claude Code\n\n  Warning: settings changed\n";
+        return read(ws, n);
+      };
+      const logs: string[] = [];
+      const unsent: string[] = [];
+      const h = start({ cmux, log: (m) => logs.push(m), unsent: (t) => unsent.push(t) });
+      await h.session.ready;
+      h.session.send("Mission Control sent you a message. Read /tmp/m/1.md and act on it.");
+      await wait(() => shown.submitted.length === 1, 5000);
+      expect(shown.enters).toBe(2);
+      await wait(() => logs.some((m) => m.includes("prompt no longer shows it")), 5000);
+      expect(unsent).toEqual([]);
+      await h.session.close();
+    });
+
+    it("tells FLIGHT when the prompt never shows the line and Claude's transcript has nothing since (#2532)", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const { cmux, shown } = promptCmux(() => false);
+      const send = cmux.send;
+      cmux.send = async (ws, t) => {
+        const r = await send(ws, t);
+        // the screen never shows the line, and Claude never takes it
+        shown.prompt = "";
+        return r;
+      };
+      const logs: string[] = [];
+      const unsent: string[] = [];
+      const h = start({ cmux, log: (m) => logs.push(m), unsent: (t) => unsent.push(t) });
+      await h.session.ready;
+      h.session.send("hello there, a hub message");
+      await wait(() => unsent.length === 1, 5000);
+      expect(shown.enters).toBe(1);
+      expect(logs.some((m) => m.includes("transcript has nothing since it was typed"))).toBe(true);
       await h.session.close();
     });
 
@@ -853,7 +955,9 @@ describe("startCmuxSession", () => {
       const bSend = b.cmux.send;
       b.cmux.send = async (ws, t) => {
         const r = await bSend(ws, t);
+        // Claude takes the line without the fake's Enter
         b.shown.prompt = "";
+        took(t);
         return r;
       };
       const bLogs: string[] = [];
