@@ -1199,7 +1199,51 @@ function botFindings(
   });
 }
 
+/** A line that starts with "Verdict", after Markdown prefixes; group 1 is the rest of the line. */
+const VERDICT_LINE = /^[\s>*_#-]*verdict\b(.*)$/i;
+/** Markdown and punctuation before a verdict value: "**Verdict:** REQUEST CHANGES", "Verdict — APPROVE". */
+const VERDICT_VALUE_PREFIX = /^[\s>*_#:—–-]+/;
+const BLOCKING_VERDICT_VALUE = /^(needs? discussion|request(?:ed)? changes|changes requested)\b/i;
+const APPROVING_VERDICT_VALUE = /^approved?\b/i;
+
+/**
+ * Each explicit verdict value: the rest of a "Verdict: ..." line, or for a "### Verdict" heading the
+ * next non-empty line ("**NEEDS DISCUSSION** — ..."). Lines further down do not count.
+ */
+function verdictValues(body: string): string[] {
+  const lines = body.split("\n");
+  const values: string[] = [];
+  lines.forEach((line, i) => {
+    const match = VERDICT_LINE.exec(line);
+    if (match === null) return;
+    let value = (match[1] ?? "").replace(VERDICT_VALUE_PREFIX, "");
+    if (value.trim() === "") {
+      const next = lines.slice(i + 1).find((l) => l.replace(/[\s>]/g, "") !== "");
+      value = (next ?? "").replace(VERDICT_VALUE_PREFIX, "");
+    }
+    values.push(value);
+  });
+  return values;
+}
+
+/** A finding line marked [BLOCKING], but not "[BLOCKING]: none" or "No [BLOCKING] items". */
+const BLOCKING_ITEM = /^[\s>*_#+\d.)-]*\[blocking\](?![\s*_:-]*(?:none|n\/a|0)\b)/im;
+
+/**
+ * The bot's own text asks for changes, whatever its check or the rest of the text says: a verdict
+ * value that starts with NEEDS DISCUSSION or REQUEST CHANGES, or a [BLOCKING] item.
+ */
+function asksForChanges(body: string): boolean {
+  return (
+    verdictValues(body).some((value) => BLOCKING_VERDICT_VALUE.test(value)) ||
+    BLOCKING_ITEM.test(body)
+  );
+}
+
 function commentVerdict(body: string): "approved" | "changes" | null {
+  if (asksForChanges(body)) return "changes";
+  // An explicit approving verdict wins over its own words ("APPROVED — No changes requested").
+  if (verdictValues(body).some((value) => APPROVING_VERDICT_VALUE.test(value))) return "approved";
   const text = body.toLowerCase();
   const rejectionText = text.replaceAll("no issues found", "").replaceAll("no findings", "");
   if (
@@ -1293,7 +1337,7 @@ function checkBotComment(
   const comments = path(n, "comments", "nodes");
   if (!Array.isArray(comments)) return null;
   const actor = policy.actor ?? DEFAULT_CHECK_BOT_ACTOR;
-  const comment = comments.findLast((candidate) => {
+  const headComments = comments.filter((candidate): candidate is Record<string, unknown> => {
     if (
       !isObj(candidate) ||
       botName(str(path(candidate, "author", "login"), "")) !== botName(actor)
@@ -1308,12 +1352,23 @@ function checkBotComment(
         Date.parse(str(candidate.createdAt, "")) >= headCommittedAt)
     );
   });
-  if (!isObj(comment)) return null;
+  // The newest comment that decides (asks for changes, or approves in its Verdict) wins; a newer
+  // comment that decides nothing, such as a coverage report, never clears a blocking review.
+  const decision = headComments.findLast((candidate) => {
+    const body = str(candidate.body, "");
+    return (
+      asksForChanges(body) ||
+      verdictValues(body).some((value) => APPROVING_VERDICT_VALUE.test(value))
+    );
+  });
+  const comment = decision ?? headComments.at(-1);
+  if (comment === undefined) return null;
   const body = str(comment.body, "").trim();
   return {
     actor,
     sha: headSha,
     verdict: "changes",
+    ...(asksForChanges(body) ? { blocks: true as const } : {}),
     findings: chunkComment(body).map((chunk, k, all) => ({
       file: ".github/pull-request",
       line: 0,

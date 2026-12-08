@@ -1895,6 +1895,52 @@ describe("collectGithub pull requests", () => {
     });
   });
 
+  it("reads a bot comment's explicit Verdict value before the words around it", async () => {
+    const head = "a".repeat(40);
+    const botRepo = {
+      ...repo,
+      review: {
+        kind: "repo-bot" as const,
+        check: "Claude Code Review",
+        verdict: "comment" as const,
+        actor: "claude[bot]",
+      },
+    };
+    const verdictOf = async (body: string) => {
+      const { gql } = stub({
+        prPages: [
+          prPage([
+            pull(10, {
+              commits: {
+                nodes: [
+                  {
+                    commit: {
+                      oid: head,
+                      statusCheckRollup: {
+                        state: "SUCCESS",
+                        contexts: { nodes: [checkRun("Claude Code Review", "SUCCESS")] },
+                      },
+                    },
+                  },
+                ],
+              },
+              comments: {
+                nodes: [{ author: { login: "claude[bot]" }, body: `${head}\n${body}` }],
+              },
+            }),
+          ]),
+        ],
+      });
+      await collectGithub(botRepo, store, gql, NOW);
+      return prs()[0]?.repoBotReview?.verdict;
+    };
+    expect(await verdictOf("### Verdict\n**APPROVED** — No changes requested.")).toBe("approved");
+    expect(await verdictOf("### Verdict\n**REQUEST CHANGES** — the loop never ends.")).toBe(
+      "changes",
+    );
+    expect(await verdictOf("Verdict: APPROVE\n- [BLOCKING] The loop never ends.")).toBe("changes");
+  });
+
   it("accepts a newest bot comment without the head SHA when it was posted after the head commit", async () => {
     const head = "a".repeat(40);
     const botRepo = {
@@ -2271,6 +2317,73 @@ describe("collectGithub pull requests", () => {
       });
     });
 
+    it("marks a comment that asks for changes in its own words, and only such a comment", async () => {
+      const blocks = async (body: string) =>
+        (await collectWith({}, [{ login: "github-actions", body: `${head}\n${body}` }]))?.blocks ===
+        true;
+      expect(await blocks("Verdict: NEEDS DISCUSSION\n1. Who owns the retry?")).toBe(true);
+      expect(await blocks("**Verdict:** REQUEST CHANGES")).toBe(true);
+      expect(await blocks("Verdict: APPROVE\n\n- [BLOCKING] The retry loop never ends.")).toBe(
+        true,
+      );
+      expect(await blocks("**[BLOCKING]** app/a.py: the loop never ends")).toBe(true);
+      // any Markdown line start: a heading, a + item, a 1) item
+      expect(await blocks("Verdict: APPROVE\n### [BLOCKING] The retry loop never ends.")).toBe(
+        true,
+      );
+      expect(await blocks("Verdict: APPROVE\n+ [BLOCKING] The retry loop never ends.")).toBe(true);
+      expect(await blocks("Verdict: APPROVE\n1) [BLOCKING] The retry loop never ends.")).toBe(true);
+      expect(await blocks("Verdict: APPROVE\n### [BLOCKING]: none")).toBe(false);
+      expect(await blocks("Verdict: APPROVE\n[BLOCKING]: none")).toBe(false);
+      expect(await blocks("Verdict: APPROVE\nNo [BLOCKING] items.")).toBe(false);
+      expect(await blocks("1. Guard the empty list in app/a.py")).toBe(false);
+      // eBull's form: a Verdict heading, the verdict on the next non-empty line
+      expect(
+        await blocks(
+          "### Verdict\n**NEEDS DISCUSSION** — the retry policy needs an owner before merge.",
+        ),
+      ).toBe(true);
+      expect(
+        await blocks("### Verdict\n\n**REQUEST CHANGES** — the loop in app/a.py never ends."),
+      ).toBe(true);
+      expect(await blocks("### Verdict\n**APPROVE** — I found no problems")).toBe(false);
+      // an approving verdict that mentions the blocking words is still an approval
+      expect(await blocks("### Verdict\n**APPROVED** — No changes requested.")).toBe(false);
+      expect(await blocks("**Verdict:** APPROVE — no changes requested")).toBe(false);
+      expect(await blocks("Verdict: APPROVED, nothing needs discussion")).toBe(false);
+      expect(await blocks("Verdict: **CHANGES REQUESTED** — see below")).toBe(true);
+      expect(await blocks("## Verdict: REQUESTED CHANGES")).toBe(true);
+      // only the next non-empty line counts as the verdict
+      expect(
+        await blocks("### Verdict\n**APPROVE** — I found no problems\nNo changes requested here."),
+      ).toBe(false);
+    });
+
+    it("keeps a blocking review when a newer comment from the same bot decides nothing", async () => {
+      const review = `${head}\nVerdict: NEEDS DISCUSSION\n1. Who owns the retry?`;
+      const found = await collectWith({}, [
+        { login: "github-actions", body: review },
+        { login: "github-actions", body: `${head}\nCoverage report: 91%` },
+      ]);
+      expect(found?.blocks).toBe(true);
+      expect(found?.findings[0]?.fix).toBe(review);
+    });
+
+    it("clears a blocking review only with a newer explicit approval", async () => {
+      const found = await collectWith({}, [
+        { login: "github-actions", body: `${head}\nVerdict: REQUEST CHANGES\n1. Guard the list.` },
+        { login: "github-actions", body: `${head}\n### Verdict\n**APPROVE** — fixed.` },
+        { login: "github-actions", body: `${head}\nCoverage report: 91%` },
+      ]);
+      expect(found?.blocks).toBeUndefined();
+      // a newer blocking review blocks again
+      const again = await collectWith({}, [
+        { login: "github-actions", body: `${head}\nVerdict: APPROVE` },
+        { login: "github-actions", body: `${head}\n- [BLOCKING] The loop never ends.` },
+      ]);
+      expect(again?.blocks).toBe(true);
+    });
+
     it("keeps a finding that starts past the first 2000 characters", async () => {
       const body = `${head}\n1. ${"x".repeat(2500)}\n2. LATE-FINDING in b.py`;
       const found = await collectWith({}, [{ login: "github-actions", body }]);
@@ -2322,6 +2435,9 @@ describe("collectGithub pull requests", () => {
           botComment(11, "Approved"),
           botComment(12, "Issues found"),
           botComment(13, "Approved earlier, but changes requested"),
+          botComment(14, "Verdict: NEEDS DISCUSSION\nThe rest looks good."),
+          botComment(15, "Looks good apart from one thing.\n- [BLOCKING] The loop never ends."),
+          botComment(16, "Approved\n### [BLOCKING] The retry loop never ends."),
         ]),
       ],
     });
@@ -2333,6 +2449,9 @@ describe("collectGithub pull requests", () => {
         [11, "approved"],
         [12, "changes"],
         [13, "changes"],
+        [14, "changes"],
+        [15, "changes"],
+        [16, "changes"],
       ]),
     );
   });

@@ -309,9 +309,15 @@ export interface Publisher {
   ): Promise<GateResult>;
   /**
    * Merges `mainSha` into the run's branch in `worktree` (the seat's, or the aside run's), never by
-   * moving the ref: a checked-out worktree's index would go stale.
+   * moving the ref: a checked-out worktree's index would go stale. A branch main already contains
+   * is left alone, unless `behind: "merge"` (a seat's sync_main) and main has moved past it.
    */
-  updateBranch(run: Run, mainSha: string, worktree: string): Promise<UpdateBranchResult>;
+  updateBranch(
+    run: Run,
+    mainSha: string,
+    worktree: string,
+    opts?: { behind?: "merge" },
+  ): Promise<UpdateBranchResult>;
   /**
    * The paths in `worktree` that a commit would take but has not (what `updateBranch` waits on);
    * a refusal when the worktree cannot be read.
@@ -1884,7 +1890,7 @@ export function createPublisher(deps: McToolsDeps): Publisher {
       }));
     },
 
-    async updateBranch(run, mainSha, worktree) {
+    async updateBranch(run, mainSha, worktree, opts) {
       const branch = ownBranch(run);
       if (branch === null) return final(MERGE_NOT_RUN_BRANCH);
       if (!SHA.test(mainSha)) return final(MERGE_BAD_SHA);
@@ -1945,8 +1951,12 @@ export function createPublisher(deps: McToolsDeps): Publisher {
           const { defaultBranch } = await originNow(g, null);
           await fetchMain(g, defaultBranch, mainSha);
           const before = (await w(["rev-parse", "--verify", "HEAD"])).trim();
-          // No branch-only commits remain: there is nothing to merge main into.
-          if (await yes(g, ["merge-base", "--is-ancestor", before, mainSha])) {
+          // No branch-only commits remain: there is nothing to merge main into. A seat's sync_main
+          // still brings a branch that main has passed (a reopened ticket's old branch) up to main.
+          if (
+            (await yes(g, ["merge-base", "--is-ancestor", before, mainSha])) &&
+            (opts?.behind !== "merge" || before === mainSha)
+          ) {
             return transient(UPDATE_UP_TO_DATE);
           }
           try {

@@ -371,7 +371,7 @@ interface Harness {
   tip: string;
   mergeHead?: string;
   duringUpdate?: () => void;
-  updates: { mainSha: string; worktree: string }[];
+  updates: { mainSha: string; worktree: string; behind?: "merge" }[];
   updateResults: UpdateBranchResult[];
   /** The paths of a polled-after-merge request. */
   polls: number;
@@ -657,8 +657,8 @@ function harness(): Harness {
         },
         mergeHead: async () => x.mergeHead ?? null,
         mainTip: async () => ({ ok: true, sha: x.tip }),
-        async updateBranch(r, mainSha, worktree): Promise<UpdateBranchResult> {
-          x.updates.push({ mainSha, worktree });
+        async updateBranch(r, mainSha, worktree, opts): Promise<UpdateBranchResult> {
+          x.updates.push({ mainSha, worktree, ...(opts?.behind ? { behind: opts.behind } : {}) });
           x.duringUpdate?.();
           const res = x.updateResults.shift() ?? { ok: true, kind: "wait" };
           // like the real one, a clean merge is recorded
@@ -1312,7 +1312,8 @@ describe("sync_main", () => {
   it("merges main into a working run's branch and records it", async () => {
     h.updateResults.push(merged);
     expect(await h.engine.writerSyncMain(RUN)).toEqual({ text: syncMergedText(h.tip, SHA_B) });
-    expect(h.updates).toEqual([{ mainSha: h.tip, worktree: join(dir, "wt") }]);
+    // a branch with no commits of its own that main has passed is brought up to main too
+    expect(h.updates).toEqual([{ mainSha: h.tip, worktree: join(dir, "wt"), behind: "merge" }]);
     expect(store.runCommits(RUN)).toContain(SHA_B);
     expect(loopOf().phase).toBe("working");
     expect(loopTexts()).toContain(mergedMainText(h.tip));
@@ -5136,6 +5137,46 @@ describe("the engine runs reviews", () => {
     await h.engine.reconcileRun(RUN);
     expect(reviewRows()).toMatchObject([{ seatId: "repo-bot", state: "reported", blocking: 1 }]);
     expect(h.sent[0]?.text).toContain("review bot did not approve this head");
+  });
+
+  it("sends a NEEDS DISCUSSION bot review to the author even when the review check passed", async () => {
+    const repo = config.repos[0];
+    if (repo === undefined) throw new Error("missing test repository");
+    repo.review = { kind: "repo-bot", check: "review", verdict: "check" };
+    report();
+    await h.engine.reconcileRun(RUN);
+    setPr({
+      ci: "passing",
+      checks: [
+        {
+          name: "review",
+          state: "passing",
+          kind: "check",
+          conclusion: "SUCCESS",
+          attempt: 1,
+          url: null,
+        },
+      ],
+      repoBotReview: {
+        actor: "github-actions",
+        sha: SHA,
+        verdict: "changes",
+        blocks: true,
+        findings: [
+          {
+            file: ".github/pull-request",
+            line: 0,
+            summary: "The repository bot requested changes.",
+            scenario: "Verdict: NEEDS DISCUSSION\n[BLOCKING] The retry loop never ends.",
+            fix: "Verdict: NEEDS DISCUSSION\n[BLOCKING] The retry loop never ends.",
+          },
+        ],
+      },
+    });
+    await h.engine.reconcileRun(RUN);
+    await h.engine.reconcileRun(RUN);
+    expect(reviewRows()).toMatchObject([{ seatId: "repo-bot", state: "reported", blocking: 1 }]);
+    expect(h.sent[0]?.text).toContain("The retry loop never ends.");
   });
 
   it("parks the run when the configured bot check never appears on the PR", async () => {

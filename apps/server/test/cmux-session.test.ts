@@ -2379,6 +2379,31 @@ describe("with no cmux record of the session", () => {
     h.session.detach();
   });
 
+  // #2438: a fresh session's brief, typed before Claude showed its spinner or wrote a line, read as
+  // a turn begun and ended at once: the seat looked idle 21 s later and was set aside unbriefed
+  it("a typed line Claude has not shown yet is not a turn already over", async () => {
+    const h = await bare();
+    patch((s) => {
+      s.screen = PROMPT_SCREEN;
+    });
+    writeFileSync(join(root, "run", CMUX_PID_FILE), `${launched()}\n`);
+    await h.session.ready;
+    h.session.send("your brief");
+    await wait(() => (state().sent ?? []).length === 1);
+    await wait(() => h.events.some((e) => e.kind === "turn-start"));
+    // several polls (each a cmux call), the screen still at its prompt and nothing in the transcript
+    await new Promise((r) => setTimeout(r, 2000));
+    expect(h.events.some((e) => e.kind === "result")).toBe(false);
+    // the turn runs and ends: then it is over
+    own(
+      h,
+      { type: "user", message: { content: "your brief" } },
+      { type: "assistant", message: { content: [{ type: "text", text: "done" }] } },
+    );
+    await wait(() => h.events.some((e) => e.kind === "result"));
+    h.session.detach();
+  });
+
   it("an open question is needs-input, and a permission prompt is still refused", async () => {
     const h = await bare();
     patch((s) => {

@@ -348,6 +348,27 @@ describe("updateBranch (real git)", () => {
     expect(store.runCommits(working.id)).toEqual([]);
   });
 
+  it("brings a branch with no commits of its own up to main when asked to (mc sync_main)", async () => {
+    setup((root) => write(root, "docs/c.md", "doc\nmore\n"));
+    git(worktree, "reset", "--hard", "HEAD~1");
+    const before = git(worktree, "rev-parse", "HEAD");
+    const working = run({ loop: { ...NEW_LOOP } });
+    store.upsertRun(working);
+    const r = await publisher().updateBranch(working, mainSha, worktree, { behind: "merge" });
+    expect(r).toMatchObject({ ok: true, kind: "merged", parent: before });
+    const head = git(worktree, "rev-parse", "HEAD");
+    expect(git(worktree, "rev-parse", "HEAD^{tree}")).toBe(
+      git(worktree, "rev-parse", `${mainSha}^{tree}`),
+    );
+    expect(store.runCommits(working.id)).toContain(head);
+    // at main already: nothing to do
+    git(worktree, "reset", "--hard", mainSha);
+    expect(
+      await publisher().updateBranch(working, mainSha, worktree, { behind: "merge" }),
+    ).toMatchObject({ ok: false, text: UPDATE_UP_TO_DATE });
+    expect(git(worktree, "rev-parse", "HEAD")).toBe(mainSha);
+  });
+
   it.each(installBlocked ? ["unsafe", "failed"] : ["installed", "unsafe", "failed"])(
     "handles dependency changes after a recorded merge: %s",
     async (outcome) => {

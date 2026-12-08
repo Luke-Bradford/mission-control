@@ -602,6 +602,11 @@ export interface PullRequestView {
     actor: string;
     sha: string;
     verdict: "approved" | "changes";
+    /**
+     * A check-verdict bot's comment asks for changes in its own words (a NEEDS DISCUSSION or
+     * REQUEST CHANGES verdict, or a [BLOCKING] item), whatever its check concluded.
+     */
+    blocks?: true;
     findings: {
       file: string;
       line: number;
