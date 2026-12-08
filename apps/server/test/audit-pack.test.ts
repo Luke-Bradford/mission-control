@@ -5,6 +5,7 @@ import {
   CI_PASSED_EVENT_PREFIX,
   CI_RERUN_FAILED_EVENT_PREFIX,
   FLIGHT_MAIN_SETTING,
+  WAITING_OPERATOR_LABEL,
   type Run,
 } from "@mc/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -96,6 +97,25 @@ describe("the AUDIT pack", () => {
     // an outside title is data: wrapped, never loose text
     expect(pack.prs[0].title).toContain("<pasted_content");
     expect(pack.previous).toBeNull();
+  });
+
+  it("counts every open ticket on the board, Blocked and In review too, not only the startable ones", () => {
+    store.replaceBoard("mc", [
+      card(1, "Backlog", NOW - HOUR),
+      card(2, "Blocked", NOW - HOUR),
+      card(3, "Blocked", NOW - HOUR),
+      card(4, "In review", NOW - HOUR),
+      card(5, "In review", NOW - HOUR),
+      { ...card(6, "Ready", NOW - HOUR), labels: [WAITING_OPERATOR_LABEL] },
+      { ...card(7, "Done", NOW - HOUR), closed: true },
+    ]);
+    const pack = JSON.parse(
+      buildAuditPack({ config: auditConfig(), store, busy: [], now: NOW, seatId: SEAT }),
+    );
+    expect(pack.board.open).toBe(6);
+    expect(pack.board.byColumn).toEqual({ Backlog: 1, Blocked: 2, "In review": 2, Ready: 1 });
+    // what FLIGHT may start stays visible as its own figure
+    expect(pack.board.startable).toBe(1);
   });
 
   it("carries FLIGHT's repeated decisions, scope findings and thrown-away reviews", () => {
