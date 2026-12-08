@@ -193,14 +193,19 @@ export function buildAuditPack(i: {
       i.config.repos.map((r) => r.id),
       since,
     ),
-    // the tickets the hub filed for repeated findings: the next report says whether each measure moved
-    tickets:
-      repoId === ""
-        ? []
-        : store
-            .auditTickets(repoId)
-            .filter((t) => t.state === "open")
-            .map((t) => ({ key: t.key, issue: t.issue, hoursOpen: hours(now - t.openedAt) })),
+    // the tickets the hub filed for repeated findings, on every configured repo's board (a key naming
+    // another repo files there): the next report says whether each measure moved
+    tickets: i.config.repos.flatMap((r) =>
+      store
+        .auditTickets(r.id)
+        .filter((t) => t.state === "open")
+        .map((t) => ({
+          repo: r.id,
+          key: t.key,
+          issue: t.issue,
+          hoursOpen: hours(now - t.openedAt),
+        })),
+    ),
     previous: previousOf(repoId === "" ? null : store.latestAuditReport(repoId), now),
   });
 }

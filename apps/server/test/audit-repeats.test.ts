@@ -281,6 +281,47 @@ describe("Audit findings that repeat", () => {
     expect(comments().every((x) => x[2] === "100" && x.includes("--repo=o/ae"))).toBe(true);
   });
 
+  it("matches the repo a key names whatever its case", async () => {
+    const c = merge();
+    const eb = {
+      id: "eBull",
+      github: "o/eBull",
+      project: 9,
+      statusMap: {},
+      autonomy: "merge" as const,
+    };
+    const d = deps({ ...c, repos: [...c.repos, eb] });
+    const EB_KEY = "ci-first-pass:ebull";
+    await report([keyed({ key: EB_KEY })], d, "mc");
+    await report([keyed({ key: EB_KEY })], d, "mc");
+    expect(created()).toHaveLength(1);
+    expect(created()[0]).toContain("--repo=o/eBull");
+    expect(store.auditTickets("mc")).toHaveLength(0);
+    expect(store.auditTickets("eBull")).toMatchObject([{ key: EB_KEY, issue: 100, state: "open" }]);
+  });
+
+  it("gives each repo's report the open tickets held on every repo's board", async () => {
+    const c = merge();
+    const ae = { id: "ae", github: "o/ae", project: 7, statusMap: {}, autonomy: "merge" as const };
+    const config = { ...c, repos: [...c.repos, ae] };
+    const d = deps(config);
+    const both = [keyed({ key: "ci-first-pass:ae" }), keyed({ rank: 2 })];
+    await report([keyed({ key: "ci-first-pass:ae" })], d, "mc");
+    await report(both, d, "mc");
+    await report(both, d, "mc");
+    expect(created()).toHaveLength(2);
+    const pack = JSON.parse(
+      buildAuditPack({ config, store, busy: [], now: NOW + 48 * HOUR, seatId: "audit-1" }),
+    ) as { tickets: { repo: string; key: string; issue: number }[] };
+    expect(pack.tickets).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ repo: "ae", key: "ci-first-pass:ae", issue: 100 }),
+        expect.objectContaining({ repo: "mc", key: KEY, issue: 101 }),
+      ]),
+    );
+    expect(pack.tickets).toHaveLength(2);
+  });
+
   it("leaves a ticket filed on another repo open until the repo that names it stops", async () => {
     const c = merge();
     const ae = { id: "ae", github: "o/ae", project: 7, statusMap: {}, autonomy: "merge" as const };
