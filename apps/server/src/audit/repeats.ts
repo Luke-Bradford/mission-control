@@ -40,11 +40,12 @@ type Repo = CcConfig["repos"][number];
  * The repo a key's ticket belongs to: the first configured repo the key names after its measure
  * (`ci-first-pass:autonomy-engine` in any repo's report is autonomy-engine's), else the reporting
  * repo. Its tickets are held under that repo, so a key has one ticket whichever repo reports it.
+ * Keys are lowercase, so the repo id is matched whatever its case (`ebull` names eBull).
  */
 const auditKeyRepo = (config: CcConfig, key: string, reporting: Repo): Repo => {
   const [, ...named] = key.split(":");
   for (const id of named) {
-    const r = config.repos.find((x) => x.id === id);
+    const r = config.repos.find((x) => x.id.toLowerCase() === id.toLowerCase());
     if (r !== undefined) return r;
   }
   return reporting;
