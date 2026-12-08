@@ -5,8 +5,8 @@ import {
   CI_PASSED_EVENT_PREFIX,
   CI_RERUN_FAILED_EVENT_PREFIX,
   FLIGHT_MAIN_SETTING,
-  WAITING_OPERATOR_LABEL,
   type Run,
+  WAITING_OPERATOR_LABEL,
 } from "@mc/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { prView } from "../../web/test/fixtures.ts";
