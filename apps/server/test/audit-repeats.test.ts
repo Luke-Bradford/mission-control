@@ -17,9 +17,12 @@ let edits: { issue: number; fields: unknown }[];
 let logs: string[];
 let nextIssue: number;
 let closed: boolean;
+/** Issues the test gh has transferred: `owner/repo/issues/n` to the new issue's URL. */
+let transferred: Map<string, string>;
 
 beforeEach(() => {
   closed = false;
+  transferred = new Map();
   store = newStore();
   calls = [];
   moves = [];
@@ -37,8 +40,19 @@ const gh: GhRunner = async (args) => {
     const repo = args.find((a) => a.startsWith("--repo="))?.slice("--repo=".length) ?? "o/mc";
     return { code: 0, stdout: `https://github.com/${repo}/issues/${nextIssue++}\n`, stderr: "" };
   }
-  if (args[0] === "issue" && args[1] === "transfer")
-    return { code: 0, stdout: `https://github.com/${args[3]}/issues/${nextIssue++}\n`, stderr: "" };
+  if (args[0] === "issue" && args[1] === "transfer") {
+    // gh prints the new issue's bare URL
+    const from = args.find((a) => a.startsWith("--repo="))?.slice("--repo=".length) ?? "";
+    const url = `https://github.com/${args[3] ?? ""}/issues/${nextIssue++}`;
+    transferred.set(`${from}/issues/${args[2] ?? ""}`, url);
+    return { code: 0, stdout: `${url}\n`, stderr: "" };
+  }
+  // the REST API follows a transferred issue to where it lives now
+  if (args[0] === "api" && /^repos\/.+\/issues\/\d+$/.test(args[1] ?? "")) {
+    const path = (args[1] ?? "").slice("repos/".length);
+    const url = transferred.get(path) ?? `https://github.com/${path}`;
+    return { code: 0, stdout: JSON.stringify({ html_url: url }), stderr: "" };
+  }
   if (args[0] === "project" && args[1] === "item-add" && args.includes("--format=json")) {
     const issue = /(\d+)$/.exec(args.find((a) => a.startsWith("--url=")) ?? "")?.[1];
     return { code: 0, stdout: JSON.stringify({ id: `PVTI_${issue}` }), stderr: "" };
@@ -408,24 +422,55 @@ describe("Audit repeat tickets go on the hub repo's board", () => {
     expect(calls.filter((c) => c[0] === "issue" && c[1] === "transfer")).toHaveLength(1);
   });
 
-  it("keeps the row and logs it when a transfer succeeds without an issue URL", async () => {
+  it("reads the new number back when a transfer succeeds without an issue URL", async () => {
     const d: AuditRepeatDeps = {
       ...deps(hubConfig()),
       gh: async (args, o) => {
         if (args[0] !== "issue" || args[1] !== "transfer") return gh(args, o);
-        calls.push(args);
+        await gh(args, o);
         return { code: 0, stdout: "Transferred issue\n", stderr: "" };
       },
     };
     store.openAuditTicket({ repoId: "eBull", key: EB_KEY, issue: 4080, reportId: 0, at: NOW });
     await report([], d, "mc");
     expect(store.auditTickets("eBull")).toMatchObject([
-      { key: EB_KEY, issue: 4080, filedRepo: "eBull", state: "open" },
+      { key: EB_KEY, issue: 100, filedRepo: "mc", state: "open" },
     ]);
-    expect(moves).toHaveLength(0);
-    expect(logs).toContain(
-      "audit: gh issue transfer eBull #4080 gave no mc issue URL: Transferred issue",
-    );
+    expect(moves).toMatchObject([{ repoId: "mc", issue: 100, column: "Ready" }]);
+  });
+
+  it("records a transfer whose new number was unread at the next report", async () => {
+    // the transfer prints no URL and the read-back right after it fails
+    let failRead = false;
+    const d: AuditRepeatDeps = {
+      ...deps(hubConfig()),
+      gh: async (args, o) => {
+        if (args[0] === "issue" && args[1] === "transfer") {
+          await gh(args, o);
+          failRead = true;
+          return { code: 0, stdout: "Transferred issue\n", stderr: "" };
+        }
+        if (args[0] === "api" && failRead) {
+          failRead = false;
+          calls.push(args);
+          return { code: 1, stdout: "", stderr: "502" };
+        }
+        return gh(args, o);
+      },
+    };
+    store.openAuditTicket({ repoId: "eBull", key: EB_KEY, issue: 4080, reportId: 0, at: NOW });
+    await report([], d, "mc");
+    expect(store.auditTickets("eBull")).toMatchObject([{ issue: 4080, filedRepo: "eBull" }]);
+    expect(logs.some((l) => l.includes("the next report records it"))).toBe(true);
+    await report([], d, "mc");
+    expect(store.auditTickets("eBull")).toMatchObject([
+      { key: EB_KEY, issue: 100, filedRepo: "mc", state: "open" },
+    ]);
+    expect(moves).toMatchObject([{ repoId: "mc", issue: 100, column: "Ready" }]);
+    // one transfer and one card deletion, and the old card is not read again
+    expect(calls.filter((c) => c[1] === "transfer")).toHaveLength(1);
+    expect(calls.filter((c) => c[1] === "item-delete")).toHaveLength(1);
+    expect(calls.filter((c) => c[1] === "item-add" && c[2] === "9")).toHaveLength(1);
   });
 
   it("leaves the ticket on eBull when its card cannot be taken off eBull's board", async () => {
