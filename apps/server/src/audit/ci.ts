@@ -38,7 +38,7 @@ export interface CiWeekRow {
   /** Percent of the merged PRs in `firstRuns` whose first CI run passed; null with none. */
   mergedFirstPassRate: number | null;
   worst: { ticket: string; failures: number }[];
-  /** Main's stored CI state from the FLIGHT main signal; null when never read. */
+  /** Main's CI state as the GitHub collector last stored it, for every repo; null when never read. */
   main: { ci: PullRequestView["ci"]; firstRedSha: string | null; at: number } | null;
 }
 
