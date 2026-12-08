@@ -1199,10 +1199,22 @@ function botFindings(
   });
 }
 
+/** A verdict line that does not approve: "Verdict: NEEDS DISCUSSION", "**Verdict:** REQUEST CHANGES". */
+const BLOCKING_VERDICT =
+  /^[\s>*_#-]*verdict\b[^\n]*\b(needs? discussion|request(?:ed)? changes|changes requested)\b/im;
+/** A finding line marked [BLOCKING], but not "[BLOCKING]: none" or "No [BLOCKING] items". */
+const BLOCKING_ITEM = /^[\s>*_\d.-]*\[blocking\](?![\s*_:-]*(?:none|n\/a|0)\b)/im;
+
+/** The bot's own text asks for changes, whatever its check or the rest of the text says. */
+function asksForChanges(body: string): boolean {
+  return BLOCKING_VERDICT.test(body) || BLOCKING_ITEM.test(body);
+}
+
 function commentVerdict(body: string): "approved" | "changes" | null {
   const text = body.toLowerCase();
   const rejectionText = text.replaceAll("no issues found", "").replaceAll("no findings", "");
   if (
+    asksForChanges(body) ||
     /\b(not approved|changes? requested|request changes|issues? found|needs? changes)\b/.test(
       rejectionText,
     )
@@ -1314,6 +1326,7 @@ function checkBotComment(
     actor,
     sha: headSha,
     verdict: "changes",
+    ...(asksForChanges(body) ? { blocks: true as const } : {}),
     findings: chunkComment(body).map((chunk, k, all) => ({
       file: ".github/pull-request",
       line: 0,

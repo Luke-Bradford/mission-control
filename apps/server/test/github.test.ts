@@ -2271,6 +2271,21 @@ describe("collectGithub pull requests", () => {
       });
     });
 
+    it("marks a comment that asks for changes in its own words, and only such a comment", async () => {
+      const blocks = async (body: string) =>
+        (await collectWith({}, [{ login: "github-actions", body: `${head}\n${body}` }]))?.blocks ===
+        true;
+      expect(await blocks("Verdict: NEEDS DISCUSSION\n1. Who owns the retry?")).toBe(true);
+      expect(await blocks("**Verdict:** REQUEST CHANGES")).toBe(true);
+      expect(await blocks("Verdict: APPROVE\n\n- [BLOCKING] The retry loop never ends.")).toBe(
+        true,
+      );
+      expect(await blocks("**[BLOCKING]** app/a.py: the loop never ends")).toBe(true);
+      expect(await blocks("Verdict: APPROVE\n[BLOCKING]: none")).toBe(false);
+      expect(await blocks("Verdict: APPROVE\nNo [BLOCKING] items.")).toBe(false);
+      expect(await blocks("1. Guard the empty list in app/a.py")).toBe(false);
+    });
+
     it("keeps a finding that starts past the first 2000 characters", async () => {
       const body = `${head}\n1. ${"x".repeat(2500)}\n2. LATE-FINDING in b.py`;
       const found = await collectWith({}, [{ login: "github-actions", body }]);
@@ -2322,6 +2337,8 @@ describe("collectGithub pull requests", () => {
           botComment(11, "Approved"),
           botComment(12, "Issues found"),
           botComment(13, "Approved earlier, but changes requested"),
+          botComment(14, "Verdict: NEEDS DISCUSSION\nThe rest looks good."),
+          botComment(15, "Looks good apart from one thing.\n- [BLOCKING] The loop never ends."),
         ]),
       ],
     });
@@ -2333,6 +2350,8 @@ describe("collectGithub pull requests", () => {
         [11, "approved"],
         [12, "changes"],
         [13, "changes"],
+        [14, "changes"],
+        [15, "changes"],
       ]),
     );
   });

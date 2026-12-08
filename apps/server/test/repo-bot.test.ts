@@ -252,6 +252,58 @@ describe("repoBotVerdict", () => {
     ).toBe("pending");
   });
 
+  it("takes the bot's own blocking text on this head as changes, whatever its check concluded", () => {
+    const check = (conclusion: string, state: "passing" | "pending", title?: string) => ({
+      name: "review",
+      state,
+      kind: "check" as const,
+      conclusion,
+      attempt: 1,
+      url: null,
+      ...(title === undefined ? {} : { title }),
+    });
+    const bot = (sha: string, blocks: boolean) => ({
+      actor: "github-actions",
+      sha,
+      verdict: "changes" as const,
+      ...(blocks ? { blocks: true } : {}),
+      findings: [],
+    });
+    const viaCheck = { ...policy, verdict: "check" as const, check: "review" };
+    const viaOutput = { ...policy, verdict: "output" as const, check: "review" };
+    const head = "a".repeat(40);
+    const passed = [check("SUCCESS", "passing")];
+    expect(repoBotVerdict(viaCheck, pr({ checks: passed, repoBotReview: bot(head, true) }))).toBe(
+      "changes",
+    );
+    expect(repoBotVerdict(viaOutput, pr({ checks: passed, repoBotReview: bot(head, true) }))).toBe(
+      "changes",
+    );
+    expect(
+      repoBotVerdict(
+        viaOutput,
+        pr({
+          checks: [check("NEUTRAL", "passing", "Verdict: NEEDS DISCUSSION")],
+          repoBotReview: bot(head, true),
+        }),
+      ),
+    ).toBe("changes");
+    // a comment that does not block, or one on another head, leaves the check's verdict
+    expect(repoBotVerdict(viaCheck, pr({ checks: passed, repoBotReview: bot(head, false) }))).toBe(
+      "approved",
+    );
+    expect(
+      repoBotVerdict(viaCheck, pr({ checks: passed, repoBotReview: bot("b".repeat(40), true) })),
+    ).toBe("approved");
+    // a run still going may be a rerun: wait for it
+    expect(
+      repoBotVerdict(
+        viaCheck,
+        pr({ checks: [check("IN_PROGRESS", "pending")], repoBotReview: bot(head, true) }),
+      ),
+    ).toBe("pending");
+  });
+
   it("takes an action_required check-verdict run as changes", () => {
     expect(
       repoBotVerdict(

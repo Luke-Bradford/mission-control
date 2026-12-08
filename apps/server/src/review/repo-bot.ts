@@ -49,11 +49,27 @@ function outputVerdict(checks: readonly PrCheck[], name: string): RepoBotVerdict
   return verdicts.includes("pending") ? "pending" : "approved";
 }
 
-/** The configured bot's result on the PR's current head. */
+/**
+ * The configured bot's result on the PR's current head. Once a check-verdict or output-verdict
+ * bot's check has finished, its own comment on this head that asks for changes (a NEEDS
+ * DISCUSSION verdict, a [BLOCKING] item) wins over the check: a check that passed anyway, or the
+ * job's own run reported over the verdict run of the same name, must not approve.
+ */
 export function repoBotVerdict(
   review: RepoBotPolicy,
   pr: Pick<PullRequestView, "checks" | "headSha" | "repoBotReview">,
 ): RepoBotVerdict {
+  if (review.verdict !== "comment") {
+    const named = (pr.checks ?? []).filter((c) => c.name === review.check);
+    const bot = pr.repoBotReview;
+    if (
+      named.length > 0 &&
+      named.every((c) => c.state !== "pending") &&
+      bot?.blocks === true &&
+      bot.sha === pr.headSha
+    )
+      return "changes";
+  }
   if (review.verdict === "output") return outputVerdict(pr.checks ?? [], review.check);
   const check = checkState(pr.checks ?? [], review.check);
   if (check === "failing") return "changes";

@@ -1074,6 +1074,9 @@ Setup's board action also creates the board's fields and the repo's type labels,
   approval or changes ("Review not approved", "Approved: no findings") gives no verdict, so the
   run waits. A title that says nothing of a verdict falls back to the conclusion: `success` approves.
   A cancelled, skipped or timed-out run gives no verdict.
+  In both modes, once the check has finished, the bot's own PR comment on the head wins when it
+  asks for changes: a verdict line that says NEEDS DISCUSSION or REQUEST CHANGES, or a line marked
+  `[BLOCKING]` (not `[BLOCKING]: none`). The author gets that round even if the check passed.
   The workflow sets the title by creating its own check run through the Checks API with that
   name, since an Actions job's own run cannot conclude `action_required`. The job itself ends with
   success, and its last step posts the verdict. Give the job a name other than `review`, so the
@@ -1095,7 +1098,7 @@ Setup's board action also creates the board's fields and the repo's type labels,
 
   `verdict: comment` needs a review from `actor`, or a comment from
   `actor` that contains the full head commit SHA and a verdict ("approved", "changes requested"
-  and the like). The GraphQL API the hub reads reports bot logins without the `[bot]` suffix
+  and the like; "Verdict: NEEDS DISCUSSION" or a `[BLOCKING]` item asks for changes). The GraphQL API the hub reads reports bot logins without the `[bot]` suffix
   (`github-actions`). The bot check is not also a CI gate: a failed check becomes an Important
   finding for the author, and approval plus the remaining green CI skips the crew reviewer. The
   bot gets at most three blocking rounds before FLIGHT decides. Add these live-config settings for

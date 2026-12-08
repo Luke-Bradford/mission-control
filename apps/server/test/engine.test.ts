@@ -5138,6 +5138,46 @@ describe("the engine runs reviews", () => {
     expect(h.sent[0]?.text).toContain("review bot did not approve this head");
   });
 
+  it("sends a NEEDS DISCUSSION bot review to the author even when the review check passed", async () => {
+    const repo = config.repos[0];
+    if (repo === undefined) throw new Error("missing test repository");
+    repo.review = { kind: "repo-bot", check: "review", verdict: "check" };
+    report();
+    await h.engine.reconcileRun(RUN);
+    setPr({
+      ci: "passing",
+      checks: [
+        {
+          name: "review",
+          state: "passing",
+          kind: "check",
+          conclusion: "SUCCESS",
+          attempt: 1,
+          url: null,
+        },
+      ],
+      repoBotReview: {
+        actor: "github-actions",
+        sha: SHA,
+        verdict: "changes",
+        blocks: true,
+        findings: [
+          {
+            file: ".github/pull-request",
+            line: 0,
+            summary: "The repository bot requested changes.",
+            scenario: "Verdict: NEEDS DISCUSSION\n[BLOCKING] The retry loop never ends.",
+            fix: "Verdict: NEEDS DISCUSSION\n[BLOCKING] The retry loop never ends.",
+          },
+        ],
+      },
+    });
+    await h.engine.reconcileRun(RUN);
+    await h.engine.reconcileRun(RUN);
+    expect(reviewRows()).toMatchObject([{ seatId: "repo-bot", state: "reported", blocking: 1 }]);
+    expect(h.sent[0]?.text).toContain("The retry loop never ends.");
+  });
+
   it("parks the run when the configured bot check never appears on the PR", async () => {
     const repo = config.repos[0];
     if (repo === undefined) throw new Error("missing test repository");
