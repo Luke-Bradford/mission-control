@@ -144,6 +144,13 @@ export function launchedClaudeIn(dir: string): { pid: number; startedAt: number 
 /** With no cmux record, a turn the transcript says is open counts as running this long after its last line. */
 const PENDING_QUIET_MS = 10_000;
 /**
+ * With no cmux record, a line the hub typed is a turn running until Claude's transcript grows past
+ * it, for at most this long: a fresh Claude can take a while to show its first turn, and the turn
+ * read as over at once let the seat be set aside before it ever read its brief (#2438). A line that
+ * never shows is the lost-Enter watch's to report.
+ */
+const TYPED_UNSHOWN_MS = 3 * 60_000;
+/**
  * An interrupt runs no Stop hook, so cmux's record can say `running` long after the turn ended (#2413).
  * Claude idle at its prompt, with nothing sent and its transcript quiet this long, has ended its turn.
  */
@@ -877,6 +884,8 @@ function createCmuxDriver(
   let timer: NodeJS.Timeout | undefined;
   let polling = false;
   let sentAt: number | null = null;
+  /** When the hub last typed a line; unlike `sentAt`, a turn's start does not clear it. */
+  let typedAt: number | null = null;
   /** How many messages the hub has typed: a watch on one ends once another is typed. */
   let typed = 0;
   let grew = false;
@@ -1160,6 +1169,7 @@ function createCmuxDriver(
     const now = Date.now();
     if (turn === "pending" && now - grewAt < PENDING_QUIET_MS) return "running";
     if (sentAt !== null && now - sentAt < PENDING_QUIET_MS) return "running";
+    if (typedAt !== null && grewAt < typedAt && now - typedAt < TYPED_UNSHOWN_MS) return "running";
     return "idle";
   }
 
@@ -1710,6 +1720,7 @@ function createCmuxDriver(
         queue.shift();
         next.typed?.(true);
         sentAt = Date.now();
+        typedAt = sentAt;
         typed++;
         growth = 0;
         quiet = 0;
