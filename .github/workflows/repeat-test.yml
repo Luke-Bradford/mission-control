@@ -20,9 +20,8 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: repeat-test-${{ github.ref }}
-  cancel-in-progress: false
+# Deliberately no concurrency group: a third dispatch would cancel the pending second, and a
+# cancelled run emails the repo owner. Each run writes only its own artifact.
 
 jobs:
   repeat:
