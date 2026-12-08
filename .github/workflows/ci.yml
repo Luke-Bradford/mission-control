@@ -10,10 +10,11 @@ permissions:
 # Deliberately no concurrency group: cancelling a superseded run emails the repo owner, and the crew
 # pushes as the owner. Superseded runs finish; only the latest commit's result decides a merge.
 
+# Each job has a timeout so a hung run cannot hold its check for GitHub's 6-hour default. The
+# longest job took about 13 minutes in December 2026; `check` takes seconds.
 jobs:
   validate:
     runs-on: ubuntu-latest
-    # The longest job took about 11 minutes on 6 Dec; this stops a hung run holding its check.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,7 +32,6 @@ jobs:
 
   server:
     runs-on: ubuntu-latest
-    # The longest job took about 11 minutes on 6 Dec; this stops a hung run holding its check.
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -51,7 +51,6 @@ jobs:
 
   server-process:
     runs-on: ubuntu-latest
-    # The longest job took about 11 minutes on 6 Dec; this stops a hung run holding its check.
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -71,7 +70,6 @@ jobs:
 
   web-core:
     runs-on: ubuntu-latest
-    # The longest job took about 11 minutes on 6 Dec; this stops a hung run holding its check.
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -93,8 +91,7 @@ jobs:
     if: ${{ always() }}
     needs: [validate, server, server-process, web-core]
     runs-on: ubuntu-latest
-    # The longest job took about 11 minutes on 6 Dec; this stops a hung run holding its check.
-    timeout-minutes: 30
+    timeout-minutes: 5
     steps:
       - run: |
           test "${{ needs.validate.result }}" = success
