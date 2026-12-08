@@ -11,11 +11,11 @@ const OPERATOR_ONLY_REASONS: ReadonlySet<string> = new Set([
 /** A sentence of a repo's direction that hands FLIGHT the decision and forbids asking the operator. */
 const FLIGHT_DECIDES = /FLIGHT decides\b[\s\S]*?\bnever ask the operator\b/i;
 /**
- * A GitHub workflow file, by path (in a link or an option) or in words (the question itself may not
- * hold a path): protected, so only the controller can change it.
+ * A GitHub workflow file, by its path (in the question, a link or an option): protected, so only the
+ * controller can change it. Words alone ("review workflow") also name product features, so a
+ * question routes to the controller only when it names the file.
  */
 const WORKFLOW_PATH = /\.github\/workflows\/[\w.-]+/;
-const WORKFLOW_WORDS = /\b(?:GitHub|CI|review|review-gate|protected) workflow\b|\bworkflow file\b/i;
 
 /** The sentence of `direction` that says FLIGHT decides and never asks the operator, if any. */
 export function flightDecidesOrder(direction: string | undefined): string | null {
@@ -23,10 +23,9 @@ export function flightDecidesOrder(direction: string | undefined): string | null
   const match = FLIGHT_DECIDES.exec(direction);
   if (!match) return null;
   // widen to the whole sentence (or line) that holds the order, so the quote reads on its own
-  const start = Math.max(
-    direction.lastIndexOf("\n", match.index) + 1,
-    direction.lastIndexOf(". ", match.index) + 2,
-  );
+  const line = direction.lastIndexOf("\n", match.index);
+  const stop = direction.lastIndexOf(". ", match.index);
+  const start = Math.max(line === -1 ? 0 : line + 1, stop === -1 ? 0 : stop + 2);
   const tail = direction.slice(match.index + match[0].length);
   const end = /[.\n]/.exec(tail);
   return direction
@@ -63,11 +62,10 @@ export function misroutedOperatorQuestion(input: {
   protectedItem: boolean;
   texts: readonly string[];
 }): string | null {
-  if (input.protectedItem) return null;
+  if (input.protectedItem || OPERATOR_ONLY_REASONS.has(input.whyOperator ?? "")) return null;
   const path = input.texts.map((text) => WORKFLOW_PATH.exec(text)?.[0]).find(Boolean);
-  if (path || input.texts.some((text) => WORKFLOW_WORDS.test(text)))
-    return `Not briefed: ${path ?? "a GitHub workflow"} is a protected file. Seats and FLIGHT cannot change it, and the controller can, so the change is the controller's. Send it to ${COMMS_CONTROLLER} in Comms instead of Needs you.`;
-  if (OPERATOR_ONLY_REASONS.has(input.whyOperator ?? "")) return null;
+  if (path)
+    return `Not briefed: ${path} is a protected file. Seats and FLIGHT cannot change it, and the controller can, so the change is the controller's. Send it to ${COMMS_CONTROLLER} in Comms instead of Needs you.`;
   const order = flightDecidesOrder(input.direction);
   const label = order === null ? null : namedLabel(order, input.labels);
   if (order !== null && label !== null)

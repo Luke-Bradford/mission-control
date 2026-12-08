@@ -70,19 +70,20 @@ export function briefSourceRevision(
   const seatIds = new Set<string>();
   const prs = new Set<string>();
   const queueKeys = new Set<string>();
+  // The runs and PRs an option acts on: only these bind their changing facts (#2544).
+  const targetRuns = new Set<string>();
+  const targetPrs = new Set<string>();
   // An option that only records the operator's answer or holds the item acts on no run, seat or
   // repo: their moves (a commit, CI, a new run, config) leave the decision as it was (#2544).
   const recordOnly = actions.every((action) => RECORD_ONLY_ACTIONS.has(action.kind));
-  if (item.agentId) seatIds.add(item.agentId);
+  // The item's own seat (often FLIGHT) and a question's seat bind their current run only when an
+  // option names that seat: the seat moving to new work does not change the decision (#2544).
   const escalationId =
     item.escalationId ?? (item.key.startsWith("esc:") ? item.key.slice(4) : null);
   const escalation = escalationId ? store.escalation(escalationId) : null;
   const questionId = /^ask:(\d+)$/.exec(item.key)?.[1];
   const question = questionId ? store.question(Number(questionId)) : null;
-  if (question) {
-    runIds.add(question.runId);
-    seatIds.add(question.agentId);
-  }
+  if (question) runIds.add(question.runId);
   const note = item.key.startsWith("note:")
     ? store.notes().find((n) => `note:${n.key}` === item.key)
     : null;
@@ -92,22 +93,21 @@ export function briefSourceRevision(
   if (pr) prs.add(`${pr[1]}#${pr[2]}`);
   for (const action of actions) {
     if ("seatId" in action) seatIds.add(action.seatId);
-    if ("runId" in action) runIds.add(action.runId);
+    if ("runId" in action) targetRuns.add(action.runId);
     if ("target" in action) {
-      if (action.target.kind === "run") runIds.add(action.target.runId);
-      else prs.add(`${action.target.repoId}#${action.target.number}`);
+      if (action.target.kind === "run") targetRuns.add(action.target.runId);
+      else targetPrs.add(`${action.target.repoId}#${action.target.number}`);
     }
-    if (action.kind === "uat") prs.add(`${action.repoId}#${action.number}`);
+    if (action.kind === "uat") targetPrs.add(`${action.repoId}#${action.number}`);
     if (action.kind === "queue-proposal") queueKeys.add(action.key.replace(/^note:/, ""));
   }
-  if (recordOnly) {
-    runIds.clear();
-    seatIds.clear();
-  }
-  for (const runId of runIds) {
+  if (recordOnly) runIds.clear();
+  for (const runId of targetRuns) {
+    runIds.add(runId);
     const run = store.run(runId);
     if (run) seatIds.add(run.agentId);
   }
+  for (const ref of targetPrs) prs.add(ref);
   for (const key of queueKeys) {
     try {
       const proposal = parseJson(store.getSetting(key), null) as { seat?: string } | null;
@@ -139,7 +139,8 @@ export function briefSourceRevision(
   }
   const runs = [...runIds].sort().map((id) => {
     const run = store.run(id);
-    if (run && deliveryOnly)
+    // a run no option acts on by its head keeps only the facts that say it still stands
+    if (run && (deliveryOnly || !targetRuns.has(id)))
       return {
         id: run.id,
         agentId: run.agentId,
@@ -320,7 +321,7 @@ export function briefSourceRevision(
     prs: [...prs].sort().map((ref) => {
       const [repo, number] = ref.split("#");
       const row = store.pullRequest(repo ?? "", Number(number));
-      if (row && recordOnly)
+      if (row && !targetPrs.has(ref))
         return { ref, head: row.headSha, state: row.state, branch: row.branch, ticket: row.ticket };
       return row
         ? {

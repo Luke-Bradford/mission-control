@@ -172,6 +172,7 @@ import { evaluateHolds, holds } from "../src/attention/holds.ts";
 import { ChangeBus } from "../src/bus.ts";
 import { TICKET_BODY_MAX } from "../src/collectors/github.ts";
 import { pausedSeat, readCrewPause, writeCrewPause } from "../src/config/crew-pause.ts";
+import { flightDecidesOrder } from "../src/brief/entry-route.ts";
 import {
   type CcConfig,
   type CrewSeatConfig,
@@ -13426,6 +13427,32 @@ describe("questions FLIGHT may not take to the operator (#2544)", () => {
     expect(
       await brief(raise(), { why: "money", labels: ["operator-decision"] }),
     ).not.toHaveProperty("isError", true);
+  });
+
+  it("briefs a money question that mentions the GitHub workflow minutes", async () => {
+    live("flight-1", "r-flight");
+    expect(
+      await brief(raise(), {
+        why: "money",
+        ask: "Should we pay for the GitHub workflow minutes upgrade at $40 a month?",
+      }),
+    ).not.toHaveProperty("isError", true);
+  });
+
+  it("briefs a product question about the review workflow page, which names no file", async () => {
+    live("flight-1", "r-flight");
+    expect(
+      await brief(raise(), {
+        ask: "Should the HUD's review workflow page show the reviewer's verdict first?",
+      }),
+    ).not.toHaveProperty("isError", true);
+  });
+
+  it("quotes the order whole when it starts the direction", () => {
+    const order = "FLIGHT decides operator-decision tickets itself; never ask the operator.";
+    expect(flightDecidesOrder(order)).toBe(order);
+    expect(flightDecidesOrder(`Intro line.\n${order}`)).toBe(order);
+    expect(flightDecidesOrder(`Work the list. ${order} Then rest.`)).toBe(order);
   });
 
   it("sends a question about a protected workflow file to the controller, not Needs you", async () => {

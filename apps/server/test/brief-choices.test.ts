@@ -759,6 +759,22 @@ it("keeps an operator question answerable while seat runs and other repos' confi
   expect(freshness(key)).toBe("stale");
 });
 
+it("keeps a brief with a guidance option current when the item's own seat moves runs (#2544)", () => {
+  const { key } = flightSource();
+  const item = required(attentionItems(config, store, now).find((entry) => entry.key === key));
+  const actions = [
+    { kind: "record-decision" as const },
+    { kind: "ordinary-run-guidance" as const, seatId: "GUIDO-1", runId: "target-run" },
+  ];
+  const before = briefSourceRevision(config, store, item, actions);
+  // FLIGHT asked the question; no option targets FLIGHT, so its new run leaves the decision as it was
+  live("FLIGHT-1", "flight-run-2");
+  expect(briefSourceRevision(config, store, item, actions)).toBe(before);
+  // the run the guidance goes to ending does change it
+  store.setRunEnded("target-run", now, "ok", "engine");
+  expect(briefSourceRevision(config, store, item, actions)).not.toBe(before);
+});
+
 it("keeps a PR question answerable when its CI and review change, but not its head (#2544)", () => {
   const pr = {
     repoId: "repo",
