@@ -188,9 +188,47 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
    * first, so no developer is left a card it may not take, then the issue is transferred and its
    * row follows. A step that fails leaves the ticket where it is, for the next report.
    */
+  /**
+   * Where GitHub says an issue lives now: its URL, read through the REST API, which follows a
+   * transferred issue to its new repo. Null when the read fails.
+   */
+  const issueUrl = async (repo: Repo, issue: number): Promise<string | null> => {
+    const r = await gh(["api", `repos/${repo.github}/issues/${String(issue)}`], { cwd });
+    if (r.code !== 0) return null;
+    try {
+      const url = (JSON.parse(r.stdout) as { html_url?: unknown }).html_url;
+      return typeof url === "string" ? url : null;
+    } catch {
+      return null;
+    }
+  };
+  /** Records a ticket's issue as `issue` on the hub and puts it on the hub's board. */
+  const movedToHub = async (
+    hub: Repo,
+    repo: Repo,
+    from: Repo,
+    ticket: AuditTicket,
+    issue: number,
+  ): Promise<void> => {
+    store.moveAuditTicket(repo.id, ticket.key, { filedRepo: hub.id, issue, at: i.now() });
+    i.log?.(`audit: moved ${from.id} #${ticket.issue} to ${hub.id} #${issue}`);
+    await place(repo, hub, ticket.key, issue, true);
+  };
   const toHub = async (hub: Repo, repo: Repo, ticket: AuditTicket): Promise<void> => {
     const from = repoById(ticket.filedRepo);
     if (from === undefined) return;
+    // a transfer that went through at an earlier report but was not recorded: the row catches up,
+    // and the old number's card is not touched (it would be the moved issue's)
+    const now = await issueUrl(from, ticket.issue);
+    if (now === null) {
+      i.log?.(`audit: reading where ${from.id} #${ticket.issue} lives failed`);
+      return;
+    }
+    const already = issueOf(hub, now);
+    if (already !== null) {
+      await movedToHub(hub, repo, from, ticket, already);
+      return;
+    }
     const [owner = ""] = from.github.split("/");
     const url = `https://github.com/${from.github}/issues/${ticket.issue}`;
     // item-add answers with the card's id, whether or not the issue was already on the board
@@ -227,14 +265,20 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
       ["issue", "transfer", String(ticket.issue), hub.github, `--repo=${from.github}`],
       { cwd },
     );
-    const issue = issueOf(hub, moved.stdout.trim().split("\n").pop() ?? "");
-    if (moved.code !== 0 || issue === null) {
+    if (moved.code !== 0) {
       i.log?.(`audit: gh issue transfer ${from.id} #${ticket.issue} failed: ${moved.stderr}`);
       return;
     }
-    store.moveAuditTicket(repo.id, ticket.key, { filedRepo: hub.id, issue, at: i.now() });
-    i.log?.(`audit: moved ${from.id} #${ticket.issue} to ${hub.id} #${issue}`);
-    await place(repo, hub, ticket.key, issue, true);
+    // the new number is read back from GitHub, not from gh's output, whose wording may change
+    const after = await issueUrl(from, ticket.issue);
+    const issue = after === null ? null : issueOf(hub, after);
+    if (issue === null) {
+      i.log?.(
+        `audit: ${from.id} #${ticket.issue} transferred, new number unread (${after ?? "read failed"}); the next report records it`,
+      );
+      return;
+    }
+    await movedToHub(hub, repo, from, ticket, issue);
   };
   // a card that did not reach its board in Ready at an earlier report: placed now
   for (const repo of i.config.repos)
