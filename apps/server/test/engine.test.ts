@@ -371,7 +371,7 @@ interface Harness {
   tip: string;
   mergeHead?: string;
   duringUpdate?: () => void;
-  updates: { mainSha: string; worktree: string }[];
+  updates: { mainSha: string; worktree: string; behind?: "merge" }[];
   updateResults: UpdateBranchResult[];
   /** The paths of a polled-after-merge request. */
   polls: number;
@@ -657,8 +657,8 @@ function harness(): Harness {
         },
         mergeHead: async () => x.mergeHead ?? null,
         mainTip: async () => ({ ok: true, sha: x.tip }),
-        async updateBranch(r, mainSha, worktree): Promise<UpdateBranchResult> {
-          x.updates.push({ mainSha, worktree });
+        async updateBranch(r, mainSha, worktree, opts): Promise<UpdateBranchResult> {
+          x.updates.push({ mainSha, worktree, ...(opts?.behind ? { behind: opts.behind } : {}) });
           x.duringUpdate?.();
           const res = x.updateResults.shift() ?? { ok: true, kind: "wait" };
           // like the real one, a clean merge is recorded
@@ -1312,7 +1312,8 @@ describe("sync_main", () => {
   it("merges main into a working run's branch and records it", async () => {
     h.updateResults.push(merged);
     expect(await h.engine.writerSyncMain(RUN)).toEqual({ text: syncMergedText(h.tip, SHA_B) });
-    expect(h.updates).toEqual([{ mainSha: h.tip, worktree: join(dir, "wt") }]);
+    // a branch with no commits of its own that main has passed is brought up to main too
+    expect(h.updates).toEqual([{ mainSha: h.tip, worktree: join(dir, "wt"), behind: "merge" }]);
     expect(store.runCommits(RUN)).toContain(SHA_B);
     expect(loopOf().phase).toBe("working");
     expect(loopTexts()).toContain(mergedMainText(h.tip));

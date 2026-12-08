@@ -4393,7 +4393,7 @@ export function createEngine(deps: EngineDeps): Engine {
           }
           const tip = await publisher.mainTip(run);
           if (!tip.ok) return refused(syncFailedText(tip.text));
-          const r = await publisher.updateBranch(run, tip.sha, row.worktree);
+          const r = await publisher.updateBranch(run, tip.sha, row.worktree, { behind: "merge" });
           if (!r.ok) {
             if (r.text !== UPDATE_UP_TO_DATE) return refused(syncFailedText(r.text));
             return { text: MC_SYNC_UP_TO_DATE };
