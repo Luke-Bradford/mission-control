@@ -344,7 +344,9 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
     }
     const unlabelled = waiting.filter((c) => {
       const column = hudColumnOf(c);
-      return (column === "Backlog" || column === "Refinement") && areaLabelsOf(rules, c).length === 0;
+      return (
+        (column === "Backlog" || column === "Refinement") && areaLabelsOf(rules, c).length === 0
+      );
     });
     const unexplained = waiting.filter((c) => hudColumnOf(c) === "Blocked");
     const runless = waiting.filter((c) => hudColumnOf(c) === "In progress");
