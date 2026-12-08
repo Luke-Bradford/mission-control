@@ -152,6 +152,11 @@ const ISSUE_QUERY = `query Ticket($owner: String!, $name: String!, $number: Int!
   }
 }`;
 
+const NEWEST_COMMENT_QUERY = `query NewestComment($owner: String!, $name: String!, $number: Int!) {
+  ${RATE_LIMIT_SELECTION}
+  repository(owner: $owner, name: $name) { issue(number: $number) { comments(last: 1) { nodes { body } } } }
+}`;
+
 const CARD_NOW_QUERY = `query CardNow($owner: String!, $name: String!, $number: Int!) {
   ${RATE_LIMIT_SELECTION}
   repository(owner: $owner, name: $name) {
@@ -833,6 +838,19 @@ function repoIdOf(repos: CcConfig["repos"], node: Record<string, unknown>): Repo
   if (typeof name !== "string" || typeof owner !== "string") return null;
   const slug = `${owner}/${name}`.toLowerCase();
   return repos.find((r) => r.github.toLowerCase() === slug)?.id ?? null;
+}
+
+/** The body of an issue's newest comment, or null when it has none. */
+export async function fetchNewestComment(
+  repo: CcConfig["repos"][number],
+  number: number,
+  gql: Gql,
+): Promise<string | null> {
+  const [owner = "", name = ""] = repo.github.split("/");
+  const data = await call(gql, NEWEST_COMMENT_QUERY, { owner, name, number });
+  const nodes = path(data, "repository", "issue", "comments", "nodes");
+  const newest = Array.isArray(nodes) ? nodes.at(-1) : undefined;
+  return isObj(newest) && typeof newest.body === "string" ? newest.body : null;
 }
 
 /**

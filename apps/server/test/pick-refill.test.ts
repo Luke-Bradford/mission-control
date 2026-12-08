@@ -67,6 +67,8 @@ let current: RepoRules;
 let enabled: boolean;
 let fetched: number;
 let ticketOf: (issue: number) => { body: string; prototypeProblem?: string | null };
+let commentOf: (issue: number) => string | null;
+let commentReads: number[];
 
 const card = (n: number, status: string, over: Partial<BoardItem> = {}): BoardItem => ({
   repoId: "mc",
@@ -101,6 +103,10 @@ const make = () =>
     fetchBody: async (_repo, issue) => {
       fetched += 1;
       return ticketOf(issue);
+    },
+    newestComment: async (_repo, issue) => {
+      commentReads.push(issue);
+      return commentOf(issue);
     },
     board: {
       move: async (m) => {
@@ -141,6 +147,8 @@ beforeEach(() => {
   enabled = true;
   fetched = 0;
   ticketOf = () => ({ body: "## Done when\n- x" });
+  commentOf = () => null;
+  commentReads = [];
 });
 afterEach(() => {
   store.close();
@@ -425,7 +433,7 @@ describe("an empty pick column with an idle seat and backlog waiting", () => {
 describe("an empty pick column with an idle seat and no promotable card", () => {
   const triageCalls = () => calls().filter((c) => c.includes("Triage"));
 
-  it("wakes FLIGHT within an hour and hourly after, naming what needs triage (eBull, 8 Dec)", async () => {
+  it("wakes FLIGHT within an hour, naming what needs triage (eBull, 8 Dec)", async () => {
     store.replaceBoard("mc", [
       card(1, "Backlog", { labels: [] }),
       card(2, "Backlog", { labels: ["bug"] }),
@@ -443,8 +451,8 @@ describe("an empty pick column with an idle seat and no promotable card", () => 
       await refill.tick();
     }
     const told = triageCalls();
-    // at 10, 70 and 130 minutes
-    expect(told).toHaveLength(3);
+    // at 10 minutes; the same cards an hour later raise nothing new
+    expect(told).toHaveLength(1);
     expect(told[0]).toContain("open cards with no area label: 3 (mc#1, mc#2, mc#3)");
     expect(told[0]).toContain("Blocked cards with no recorded blocker: 2 (mc#4, mc#5)");
     expect(told[0]).toContain("cards In progress with no live run: 1 (mc#7)");
@@ -484,14 +492,67 @@ describe("an empty pick column with an idle seat and no promotable card", () => 
       await refill.tick();
     }
     const told = triageCalls();
-    // at 10 and 70 minutes, with every count named even when zero
-    expect(told).toHaveLength(2);
+    // at 10 minutes, with every count named even when zero
+    expect(told).toHaveLength(1);
     expect(told[0]).toContain("open cards with no area label: 0");
     expect(told[0]).toContain("Blocked cards with no recorded blocker: 0");
     expect(told[0]).toContain("cards In progress with no live run: 0");
     expect(told[0]).toContain("the promote checks refuse");
     expect(told[0]).toContain("mc#1, mc#2");
     expect(moves).toEqual([]);
+  });
+
+  it("repeats hourly only when the cards it would name have changed", async () => {
+    store.replaceBoard("mc", [card(1, "Backlog", { labels: [] })]);
+    const refill = make();
+    for (let m = 0; m <= 75; m++) {
+      nowMs = T0 + m * MIN;
+      await refill.tick();
+    }
+    // at 10 minutes; at 70 the same card raises nothing
+    expect(triageCalls()).toHaveLength(1);
+    store.replaceBoard("mc", [
+      card(1, "Backlog", { labels: [] }),
+      card(2, "Backlog", { labels: [] }),
+    ]);
+    for (let m = 76; m <= 150; m++) {
+      nowMs = T0 + m * MIN;
+      await refill.tick();
+    }
+    // at 76, when mc#2 joined; at 136 the same two raise nothing
+    const told = triageCalls();
+    expect(told).toHaveLength(2);
+    expect(told[1]).toContain("open cards with no area label: 2 (mc#1, mc#2)");
+  });
+
+  it("counts a Blocked card whose newest comment starts with Blocked: as recorded", async () => {
+    store.replaceBoard("mc", [
+      card(1, "Blocked", { labels: [] }),
+      card(2, "Backlog", {
+        labels: ["area:server", "area:web"],
+        blockedBy: [{ ref: "mc#9", closed: false }],
+      }),
+    ]);
+    commentOf = (issue) => (issue === 1 ? "Blocked: waits on the operator's API key" : null);
+    const refill = make();
+    for (let m = 0; m <= 90; m++) {
+      nowMs = T0 + m * MIN;
+      await refill.tick();
+    }
+    expect(calls()).toEqual([]);
+    // read once for the Blocked card while it is unchanged, never for the Backlog one
+    expect(commentReads).toEqual([1]);
+  });
+
+  it("does not count a Blocked card whose newest comment says something else", async () => {
+    store.replaceBoard("mc", [card(1, "Blocked", { labels: [] })]);
+    commentOf = () => "Still looking at this. Blocked: maybe";
+    const refill = make();
+    for (let m = 0; m <= 15; m++) {
+      nowMs = T0 + m * MIN;
+      await refill.tick();
+    }
+    expect(triageCalls()[0]).toContain("Blocked cards with no recorded blocker: 1 (mc#1)");
   });
 
   it("raises nothing when every card is closed", async () => {
