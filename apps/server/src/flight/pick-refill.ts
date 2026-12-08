@@ -355,8 +355,7 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
     if (empty < FLIGHT_PICK_EMPTY_WAKE_MS) return;
     if (record.wokeAt !== null && at - record.wokeAt < FLIGHT_PICK_WAKE_REPEAT_MS) return;
     record.wokeAt = at;
-    const plural = (n: number, one: string, many: string): string =>
-      `${n} ${n === 1 ? one : many}`;
+    const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
     const list = (cs: readonly BoardItem[]): string =>
       `${cs
         .slice(0, 5)
