@@ -840,14 +840,21 @@ function repoIdOf(repos: CcConfig["repos"], node: Record<string, unknown>): Repo
   return repos.find((r) => r.github.toLowerCase() === slug)?.id ?? null;
 }
 
-/** The body of an issue's newest comment, or null when it has none. */
+/** The body of an issue's newest comment, or null when it has none or GitHub has no such issue. */
 export async function fetchNewestComment(
   repo: CcConfig["repos"][number],
   number: number,
   gql: Gql,
 ): Promise<string | null> {
   const [owner = "", name = ""] = repo.github.split("/");
-  const data = await call(gql, NEWEST_COMMENT_QUERY, { owner, name, number });
+  let data: unknown;
+  try {
+    data = await call(gql, NEWEST_COMMENT_QUERY, { owner, name, number });
+  } catch (e) {
+    // GitHub reports a missing issue as a GraphQL error (NOT_FOUND), which makeGql throws
+    if (/could not resolve to an issue/i.test(errMsg(e))) return null;
+    throw e;
+  }
   const nodes = path(data, "repository", "issue", "comments", "nodes");
   const newest = Array.isArray(nodes) ? nodes.at(-1) : undefined;
   return isObj(newest) && typeof newest.body === "string" ? newest.body : null;
