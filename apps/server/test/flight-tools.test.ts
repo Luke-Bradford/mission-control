@@ -169,6 +169,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../src/api.ts";
 import { AttentionMaterialsError } from "../src/attention/attention-materials.ts";
 import { evaluateHolds, holds } from "../src/attention/holds.ts";
+import { flightDecidesOrder } from "../src/brief/entry-route.ts";
 import { ChangeBus } from "../src/bus.ts";
 import { TICKET_BODY_MAX } from "../src/collectors/github.ts";
 import { pausedSeat, readCrewPause, writeCrewPause } from "../src/config/crew-pause.ts";
@@ -13337,5 +13338,144 @@ describe("FLIGHT acts in every crew session (#2323)", () => {
     const r = await call("start_seat", { seat: "guido-3", issue: 9, basis: "ready" });
     expect(r.text).not.toMatch(/not a seat/);
     expect(fetchRepos.every((repo) => repo === "o/other" || repo === "other")).toBe(true);
+  });
+});
+
+describe("questions FLIGHT may not take to the operator (#2544)", () => {
+  const ORDER =
+    "Operator order 5 Dec 2026 19:50: FLIGHT decides operator-decision and needs-design tickets itself from the specs, docs/settled-decisions.md and this direction, records the decision on the ticket, and builds it; never ask the operator.";
+  const CUTOVER =
+    "The studio work list in the autonomy-engine repo is finished, so its two developers have sat idle for about a day. The only work left is the cutover you kept for yourself: make the studio the repo's front door, and set the old engine aside without deleting it. Should the crew do the cutover now, or keep those developers idle until you set new work?";
+  const call = (name: string, a: object) => need(tools.find((t) => t.name === name)).call(ctx(), a);
+  /** comms:14247 as it reached Needs you: FLIGHT's raw question to CAPCOM, with no ticket. */
+  const raise = () => {
+    nowMs = COMMS_OPEN_ITEM_ROLLOUT_CUTOFF_AT + 60 * 60_000;
+    const message = store.addComms({
+      at: nowMs - 50 * 60_000,
+      from: "flight-1",
+      to: "CAPCOM",
+      ticket: null,
+      text: CUTOVER,
+      label: "question",
+    });
+    if (message === null) throw new Error("message was not stored");
+    return `comms-open:${message.id}`;
+  };
+  const brief = (
+    key: string,
+    over: {
+      ask?: string;
+      why?: "product-direction" | "money";
+      links?: object[];
+      labels?: string[];
+    } = {},
+  ) => {
+    // the cutover ticket on the board, with the labels the case gives it
+    board(card(7, { title: "Cut over to the studio", priority: "P1", labels: over.labels ?? [] }));
+    return call("brief_item", {
+      key,
+      ...(over.links ? { links: over.links } : {}),
+      for: "operator",
+      assessment: "The studio work list is finished and two developers are idle.",
+      ask: over.ask ?? "Should the crew do the cutover now?",
+      recommendation: "Do the cutover now.",
+      basis: "The studio work list.",
+      ticket: "mc#7",
+      ...operatorDecisionFields({ kind: "record-decision" }, over.why ?? "product-direction"),
+    });
+  };
+  const direct = () => {
+    need(cfg.repos[0]).guidance = {
+      priority: [],
+      milestone: [],
+      labels: [],
+      labelMode: "any",
+      avoid: [],
+      direction: `Work the studio list first.\n${ORDER}`,
+    };
+  };
+
+  it("briefs the question where the repo's direction gives FLIGHT no such order", async () => {
+    live("flight-1", "r-flight");
+    const key = raise();
+    expect(await brief(key)).not.toHaveProperty("isError", true);
+  });
+
+  it.each(["operator-decision", "needs-design"])(
+    "refuses the cutover question on a %s ticket where the direction gives that label to FLIGHT, quoting the order",
+    async (label) => {
+      live("flight-1", "r-flight");
+      direct();
+      const key = raise();
+      const refused = await brief(key, { labels: ["area:server", label] });
+      expect(refused).toHaveProperty("isError", true);
+      expect(refused.text).toContain(label);
+      expect(refused.text).toContain(`"${ORDER}"`);
+      expect(store.briefs().get(key)).toBeUndefined();
+    },
+  );
+
+  it("briefs a question on a ticket whose labels the order does not name", async () => {
+    live("flight-1", "r-flight");
+    direct();
+    expect(await brief(raise(), { labels: ["bug"] })).not.toHaveProperty("isError", true);
+  });
+
+  it("still takes an operator-only reason to the operator under that order", async () => {
+    live("flight-1", "r-flight");
+    direct();
+    expect(
+      await brief(raise(), { why: "money", labels: ["operator-decision"] }),
+    ).not.toHaveProperty("isError", true);
+  });
+
+  it("briefs a money question that mentions the GitHub workflow minutes", async () => {
+    live("flight-1", "r-flight");
+    expect(
+      await brief(raise(), {
+        why: "money",
+        ask: "Should we pay for the GitHub workflow minutes upgrade at $40 a month?",
+      }),
+    ).not.toHaveProperty("isError", true);
+  });
+
+  it("briefs a product question about the review workflow page, which names no file", async () => {
+    live("flight-1", "r-flight");
+    expect(
+      await brief(raise(), {
+        ask: "Should the HUD's review workflow page show the reviewer's verdict first?",
+      }),
+    ).not.toHaveProperty("isError", true);
+  });
+
+  it("quotes the order whole when it starts the direction", () => {
+    const order = "FLIGHT decides operator-decision tickets itself; never ask the operator.";
+    expect(flightDecidesOrder(order)).toBe(order);
+    expect(flightDecidesOrder(`Intro line.\n${order}`)).toBe(order);
+    expect(flightDecidesOrder(`Work the list. ${order} Then rest.`)).toBe(order);
+  });
+
+  it("sends a question about a protected workflow file to the controller, not Needs you", async () => {
+    live("flight-1", "r-flight");
+    const key = raise();
+    // the question says it in words; the file is in its link
+    const refused = await brief(key, {
+      ask: "May the crew change the review workflow so the gate reads the new label?",
+      links: [
+        {
+          label: "The review workflow",
+          url: "https://github.com/o/mc/blob/main/.github/workflows/review.yml",
+        },
+      ],
+    });
+    expect(refused).toHaveProperty("isError", true);
+    expect(refused.text).toContain("CONTROLLER");
+    expect(refused.text).toContain(".github/workflows/review.yml");
+    expect(store.briefs().get(key)).toBeUndefined();
+    expect(
+      needsYouItems(attentionItems(cfg, store, nowMs)).some(
+        (item) => item.key === key && item.brief?.for === "operator",
+      ),
+    ).toBe(false);
   });
 });

@@ -8,6 +8,7 @@ import {
   COMMS_OPEN_ITEM_ROLLOUT_CUTOFF_AT,
   DECISION_DEFAULT_WAIT_MS,
   FLIGHT_RUNAWAY,
+  NEW_LOOP,
   type Run,
 } from "@mc/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -23,7 +24,7 @@ import { recordWrite, runawayTrip } from "../src/flight/runaway.ts";
 import { attentionItems } from "../src/hud/hud.ts";
 import type { Supervisor } from "../src/runtime/supervisor.ts";
 import { Store } from "../src/store.ts";
-import { prepareFixtureGuidance } from "./brief-fixture.ts";
+import { operatorDecisionFields, prepareFixtureGuidance } from "./brief-fixture.ts";
 
 const required = <T>(value: T | null | undefined): T => {
   if (value == null) throw new Error("Missing fixture value");
@@ -702,4 +703,117 @@ it("resolves the actual same-session FLIGHT actor for a second session's default
     state: "applied",
     actor: { seatId: "FLIGHT-2", runId: "flight-run-2" },
   });
+});
+
+// #2544: an operator question stayed stale (buttons off) because seat runs, PR CI and repo config
+// moved under it; only the decision's own source and the options' targets bind it now
+async function recordedQuestion(key: string) {
+  const item = required(attentionItems(config, store, now).find((entry) => entry.key === key));
+  const bound = await bindCompleteBrief(
+    { config, store, now: () => now },
+    item,
+    {
+      for: "operator",
+      by: "flight",
+      at: now,
+      context: "The operator's product call.",
+      ask: "Which direction?",
+      recommendation: "Record the decision.",
+      basis: "The ticket.",
+      ...operatorDecisionFields({ kind: "record-decision" }),
+    },
+    { seatId: "FLIGHT-1", runId: "flight-run" },
+  );
+  store.addBrief({ key, ...bound });
+  return required(store.briefs().get(key));
+}
+const freshness = (key: string, cfg: CcConfig = config) =>
+  attentionItems(cfg, store, now).find((entry) => entry.key === key)?.brief?.state?.freshness;
+
+it("keeps an operator question answerable while seat runs and other repos' config move (#2544)", async () => {
+  const { key } = flightSource();
+  await recordedQuestion(key);
+  expect(freshness(key)).toBe("current");
+  store.addRunCommit({
+    runId: "flight-run",
+    repoId: "repo",
+    branch: "feature/1",
+    sha: "c".repeat(40),
+    at: now + 1,
+  });
+  store.setRunLoop("flight-run", { ...NEW_LOOP, phase: "review", epoch: 3 }, now + 1);
+  store.instructions.create("FLIGHT-1", { kind: "text", text: "Seat note" }, "flight", now + 1);
+  live("FLIGHT-1", "flight-run-2");
+  live("GUIDO-1", "target-run-2");
+  expect(freshness(key)).toBe("current");
+  const wider: CcConfig = {
+    ...config,
+    repos: [
+      ...config.repos,
+      { id: "other", github: "o/other", project: 2, statusMap: {}, autonomy: "draft" },
+    ],
+  };
+  expect(freshness(key, wider)).toBe("current");
+  // the operator's own orders still change the decision
+  store.instructions.create(null, { kind: "text", text: "New direction" }, "operator", now + 2);
+  expect(freshness(key)).toBe("stale");
+});
+
+it("keeps a brief with a guidance option current when the item's own seat moves runs (#2544)", () => {
+  const { key } = flightSource();
+  const item = required(attentionItems(config, store, now).find((entry) => entry.key === key));
+  const actions = [
+    { kind: "record-decision" as const },
+    { kind: "ordinary-run-guidance" as const, seatId: "GUIDO-1", runId: "target-run" },
+  ];
+  const before = briefSourceRevision(config, store, item, actions);
+  // FLIGHT asked the question; no option targets FLIGHT, so its new run leaves the decision as it was
+  live("FLIGHT-1", "flight-run-2");
+  expect(briefSourceRevision(config, store, item, actions)).toBe(before);
+  // the run the guidance goes to ending does change it
+  store.setRunEnded("target-run", now, "ok", "engine");
+  expect(briefSourceRevision(config, store, item, actions)).not.toBe(before);
+});
+
+it("keeps a PR question answerable when its CI and review change, but not its head (#2544)", () => {
+  const pr = {
+    repoId: "repo",
+    number: 5,
+    title: "Fix",
+    url: "https://github.com/o/repo/pull/5",
+    branch: "feature/1",
+    ticket: "repo#1",
+    state: "open" as const,
+    isDraft: false,
+    review: null,
+    ci: "pending" as const,
+    createdAt: SENT,
+    updatedAt: SENT,
+    mergedAt: null,
+    headSha: "a".repeat(40),
+    mergeable: null,
+  };
+  store.upsertPullRequests("repo", [pr], now);
+  const item = {
+    key: `pr:repo#5:${SENT}`,
+    kind: "pr",
+    agentId: null,
+    repoId: "repo",
+    text: "PR #5 · You: review",
+    tool: null,
+    at: SENT,
+    url: pr.url,
+    escalationId: null,
+    ticket: "repo#1",
+  } as unknown as Parameters<typeof briefSourceRevision>[2];
+  const actions = [{ kind: "record-decision" as const }];
+  const before = briefSourceRevision(config, store, item, actions);
+  store.upsertPullRequests(
+    "repo",
+    [{ ...pr, ci: "failing" as const, review: "changes" as const }],
+    now + 1,
+  );
+  expect(briefSourceRevision(config, store, item, actions)).toBe(before);
+  store.upsertPullRequests("repo", [{ ...pr, headSha: "b".repeat(40) }], now + 2);
+  expect(briefSourceRevision(config, store, item, actions)).not.toBe(before);
 });
