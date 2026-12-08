@@ -357,7 +357,9 @@ describe("updateBranch (real git)", () => {
     const r = await publisher().updateBranch(working, mainSha, worktree, { behind: "merge" });
     expect(r).toMatchObject({ ok: true, kind: "merged", parent: before });
     const head = git(worktree, "rev-parse", "HEAD");
-    expect(git(worktree, "rev-parse", "HEAD^{tree}")).toBe(git(worktree, "rev-parse", `${mainSha}^{tree}`));
+    expect(git(worktree, "rev-parse", "HEAD^{tree}")).toBe(
+      git(worktree, "rev-parse", `${mainSha}^{tree}`),
+    );
     expect(store.runCommits(working.id)).toContain(head);
     // at main already: nothing to do
     git(worktree, "reset", "--hard", mainSha);
