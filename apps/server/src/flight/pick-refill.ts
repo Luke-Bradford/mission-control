@@ -1,9 +1,10 @@
 /**
  * Keeps each repo's pick column from staying empty while developer seats idle and the backlog has
  * work (#2515). An empty column with an idle seat and promotable cards wakes FLIGHT with a promote
- * order after 10 minutes; after 30 the hub moves the top cards to the column itself. Cards In
- * progress with no live run are listed for FLIGHT to return. The only GitHub write is a card's
- * Status move, the one FLIGHT already makes under `promote_backlog`.
+ * order after 10 minutes; after 30 the hub moves the top cards to the column itself. With no
+ * promotable card, FLIGHT gets a triage call instead, hourly, naming the cards that keep the column
+ * empty (#2546). Cards In progress with no live run are listed for FLIGHT to return. The only GitHub
+ * write is a card's Status move, the one FLIGHT already makes under `promote_backlog`.
  */
 import {
   areaLabelsFor,
@@ -21,6 +22,7 @@ import {
   planHolds,
   priorityRank,
   type RepoRules,
+  type Run,
   seatDef,
   WAITING_OPERATOR_LABEL,
 } from "@mc/core";
@@ -51,8 +53,14 @@ interface RepoRecord {
   /** FLIGHT has been told about the refused cards. */
   refusedTold: boolean;
 }
+/** An empty pick column with an idle seat and no promotable card, by repo (#2546). */
+interface TriageRecord {
+  since: number;
+  wokeAt: number | null;
+}
 interface RefillState {
   repos: Record<string, RepoRecord>;
+  triage: Record<string, TriageRecord>;
   /** Cards already flagged as stuck In progress, by ref. */
   stuck: string[];
 }
@@ -82,6 +90,15 @@ export interface PickRefill {
 
 const refOf = (repoId: string, issue: number): string => `${repoId}#${issue}`;
 
+/** The reason the ticket's newest run was parked with, if any: a Blocked card's recorded blocker. */
+const parkedReason = (runs: readonly Run[]): string | null => {
+  const newest = runs.reduce<Run | undefined>(
+    (a, r) => (!a || r.startedAt > a.startedAt ? r : a),
+    undefined,
+  );
+  return newest?.loop?.hold?.reason || null;
+};
+
 export function createPickRefill(deps: PickRefillDeps): PickRefill {
   const { config, store } = deps;
   let interval: ReturnType<typeof setInterval> | null = null;
@@ -92,7 +109,11 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
       store.getSetting(FLIGHT_PICK_REFILL_SETTING),
       null,
     ) as Partial<RefillState> | null;
-    return { repos: v?.repos ?? {}, stuck: Array.isArray(v?.stuck) ? v.stuck : [] };
+    return {
+      repos: v?.repos ?? {},
+      triage: v?.triage ?? {},
+      stuck: Array.isArray(v?.stuck) ? v.stuck : [],
+    };
   };
   const save = (state: RefillState): void => {
     const value = JSON.stringify(state);
@@ -217,6 +238,7 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
     const rules = repo?.autonomy === "merge" ? await deps.rules(repoId) : null;
     if (rules === null || rules instanceof RepoRulesError || !rules.promoteBacklog) {
       delete state.repos[repoId];
+      delete state.triage[repoId];
       return;
     }
     const board = store.board(repoId);
@@ -225,8 +247,11 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
     const cards = picked || seats.length === 0 ? [] : promotable(repoId, rules, seats);
     if (cards.length === 0) {
       delete state.repos[repoId];
+      if (picked || seats.length === 0) delete state.triage[repoId];
+      else triagePass(repoId, rules, seats, state, at);
       return;
     }
+    delete state.triage[repoId];
     const record = state.repos[repoId] ?? {
       emptySince: at,
       wokeAt: null,
@@ -285,26 +310,104 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
     }
   }
 
+  /**
+   * The pick column is empty, seats idle and no card is promotable: wake FLIGHT hourly, from 10
+   * minutes, with the cards that need triage (#2546). Cards with a recorded blocker raise nothing.
+   */
+  function triagePass(
+    repoId: string,
+    rules: RepoRules,
+    seats: readonly CrewSeatConfig[],
+    state: RefillState,
+    at: number,
+  ): void {
+    const lane = config.crew?.lane;
+    const laneDefault = config.crew?.laneDefault ?? false;
+    const open = store
+      .board(repoId)
+      .filter((c) => !c.closed && inLane(c.labels, lane, laneDefault));
+    // a recorded blocker: an open blocked_by, waiting:operator, or the newest run's parked reason
+    const recorded = (c: BoardItem): boolean =>
+      c.blockedBy.some((b) => !b.closed) ||
+      c.labels.includes(WAITING_OPERATOR_LABEL) ||
+      parkedReason(store.runsOnTicket(repoId, refOf(repoId, c.issueNumber))) !== null;
+    // unfinished cards a seat could work on but none can start: in review or with a live run is moving
+    const waiting = open.filter((c) => {
+      if (recorded(c)) return false;
+      const column = hudColumnOf(c);
+      if (column === "In progress") return !liveOrInReview(repoId, c);
+      return column === "Backlog" || column === "Refinement" || column === "Blocked";
+    });
+    if (waiting.length === 0) {
+      delete state.triage[repoId];
+      return;
+    }
+    const unlabelled = waiting.filter((c) => {
+      const column = hudColumnOf(c);
+      return (
+        (column === "Backlog" || column === "Refinement") && areaLabelsOf(rules, c).length === 0
+      );
+    });
+    const unexplained = waiting.filter((c) => hudColumnOf(c) === "Blocked");
+    const runless = waiting.filter((c) => hudColumnOf(c) === "In progress");
+    const named = new Set([...unlabelled, ...unexplained, ...runless]);
+    const other = waiting.filter((c) => !named.has(c));
+    const record = state.triage[repoId] ?? { since: at, wokeAt: null };
+    state.triage[repoId] = record;
+    const empty = at - record.since;
+    if (empty < FLIGHT_PICK_EMPTY_WAKE_MS) return;
+    if (record.wokeAt !== null && at - record.wokeAt < FLIGHT_PICK_WAKE_REPEAT_MS) return;
+    record.wokeAt = at;
+    const list = (cs: readonly BoardItem[]): string =>
+      `${cs
+        .slice(0, 5)
+        .map((c) => refOf(repoId, c.issueNumber))
+        .join(", ")}${cs.length > 5 ? ` and ${cs.length - 5} more` : ""}`;
+    const counted = (cs: readonly BoardItem[]): string =>
+      cs.length > 0 ? `${cs.length} (${list(cs)})` : "0";
+    const parts = [
+      `open cards with no area label: ${counted(unlabelled)}`,
+      `Blocked cards with no recorded blocker: ${counted(unexplained)}`,
+      `cards In progress with no live run: ${counted(runless)}`,
+      ...(other.length > 0
+        ? [
+            `unblocked backlog cards the promote checks refuse (size, plan, claim, area fit or more than one area label): ${counted(other)}`,
+          ]
+        : []),
+    ];
+    call(
+      repoId,
+      `Triage: ${repoId}'s pick column has been empty for ${Math.round(empty / 60_000)} minutes, ${seats.length} developer seat${seats.length === 1 ? " is" : "s are"} idle (${seats.map((s) => s.id).join(", ")}) and no card is promotable. ${parts.join("; ")}. Label, size, unblock or return them so a seat can start one.`,
+      null,
+    );
+  }
+
+  /** A live run on the card, or an open PR for it. */
+  const liveOrInReview = (repoId: string, c: BoardItem): boolean => {
+    const ref = refOf(repoId, c.issueNumber);
+    return (
+      store.hasLiveRunOnTicket(repoId, ref) ||
+      store
+        .pullRequests(repoId)
+        .some(
+          (pr) =>
+            pr.state === "open" &&
+            (pr.ticket === ref || pr.closingIssues?.includes(c.issueNumber) === true),
+        )
+    );
+  };
+
   /** Cards In progress for over two hours with no live run and no open PR: FLIGHT returns them. */
   function stuckPass(repoId: string, state: RefillState, at: number): void {
     const stuckNow = store
       .board(repoId)
-      .filter((c) => {
-        const ref = refOf(repoId, c.issueNumber);
-        return (
+      .filter(
+        (c) =>
           !c.closed &&
           hudColumnOf(c) === "In progress" &&
           at - c.updatedAt >= FLIGHT_STUCK_IN_PROGRESS_MS &&
-          !store.hasLiveRunOnTicket(repoId, ref) &&
-          !store
-            .pullRequests(repoId)
-            .some(
-              (pr) =>
-                pr.state === "open" &&
-                (pr.ticket === ref || pr.closingIssues?.includes(c.issueNumber) === true),
-            )
-        );
-      })
+          !liveOrInReview(repoId, c),
+      )
       .map((c) => c);
     const refs = new Set(stuckNow.map((c) => refOf(repoId, c.issueNumber)));
     state.stuck = state.stuck.filter((r) => !r.startsWith(`${repoId}#`) || refs.has(r));

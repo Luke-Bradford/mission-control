@@ -9,6 +9,7 @@ import {
   FLIGHT_PICK_EMPTY_WAKE_MS,
   FLIGHT_SIGNALS_SETTING,
   FLIGHT_STUCK_IN_PROGRESS_MS,
+  NEW_LOOP,
   type RepoRules,
   WAITING_OPERATOR_LABEL,
 } from "@mc/core";
@@ -418,6 +419,131 @@ describe("an empty pick column with an idle seat and backlog waiting", () => {
     nowMs = T0 + 55 * MIN;
     await refill.tick();
     expect(moves).toEqual([{ issue: 2, column: "Ready" }]);
+  });
+});
+
+describe("an empty pick column with an idle seat and no promotable card", () => {
+  const triageCalls = () => calls().filter((c) => c.includes("Triage"));
+
+  it("wakes FLIGHT within an hour and hourly after, naming what needs triage (eBull, 8 Dec)", async () => {
+    store.replaceBoard("mc", [
+      card(1, "Backlog", { labels: [] }),
+      card(2, "Backlog", { labels: ["bug"] }),
+      card(3, "Refinement", { labels: [] }),
+      card(4, "Blocked", { labels: [] }),
+      card(5, "Blocked", { labels: [], blockedBy: [{ ref: "mc#1", closed: true }] }),
+      card(6, "Blocked", { labels: [], blockedBy: [{ ref: "mc#2", closed: false }] }),
+      card(7, "In progress", { labels: [] }),
+      card(8, "Done", { closed: true, labels: [] }),
+    ]);
+    const refill = make();
+    await refill.tick();
+    for (let m = 1; m <= 150; m++) {
+      nowMs = T0 + m * MIN;
+      await refill.tick();
+    }
+    const told = triageCalls();
+    // at 10, 70 and 130 minutes
+    expect(told).toHaveLength(3);
+    expect(told[0]).toContain("open cards with no area label: 3 (mc#1, mc#2, mc#3)");
+    expect(told[0]).toContain("Blocked cards with no recorded blocker: 2 (mc#4, mc#5)");
+    expect(told[0]).toContain("cards In progress with no live run: 1 (mc#7)");
+    expect(told[0]).toContain("mc#4");
+    expect(told[0]).not.toContain("mc#6");
+    expect(moves).toEqual([]);
+  });
+
+  it("raises nothing when every open card has a recorded blocker", async () => {
+    store.replaceBoard("mc", [
+      card(1, "Blocked", { labels: [], blockedBy: [{ ref: "mc#9", closed: false }] }),
+      card(2, "Backlog", { labels: [], blockedBy: [{ ref: "mc#9", closed: false }] }),
+      card(3, "Blocked", { labels: [WAITING_OPERATOR_LABEL] }),
+      card(4, "In progress", { labels: [], blockedBy: [{ ref: "mc#9", closed: false }] }),
+      card(5, "In progress", { labels: [WAITING_OPERATOR_LABEL] }),
+      card(9, "Done", { closed: true }),
+    ]);
+    const refill = make();
+    for (let m = 0; m <= 150; m++) {
+      nowMs = T0 + m * MIN;
+      await refill.tick();
+    }
+    // the 2-hour stuck In progress call is a separate check (#2515)
+    expect(triageCalls()).toEqual([]);
+    expect(calls().filter((c) => !c.includes("In progress in mc"))).toEqual([]);
+  });
+
+  it("wakes FLIGHT for an unblocked card the promote checks refuse for another reason", async () => {
+    current = { ...rules, needs: ["size"] };
+    store.replaceBoard("mc", [
+      card(1, "Backlog", { labels: ["area:server", "area:web"], size: "S" }),
+      card(2, "Backlog"),
+    ]);
+    const refill = make();
+    for (let m = 0; m <= 90; m++) {
+      nowMs = T0 + m * MIN;
+      await refill.tick();
+    }
+    const told = triageCalls();
+    // at 10 and 70 minutes, with every count named even when zero
+    expect(told).toHaveLength(2);
+    expect(told[0]).toContain("open cards with no area label: 0");
+    expect(told[0]).toContain("Blocked cards with no recorded blocker: 0");
+    expect(told[0]).toContain("cards In progress with no live run: 0");
+    expect(told[0]).toContain("the promote checks refuse");
+    expect(told[0]).toContain("mc#1, mc#2");
+    expect(moves).toEqual([]);
+  });
+
+  it("raises nothing when every card is closed", async () => {
+    store.replaceBoard("mc", [
+      card(1, "Done", { closed: true, labels: [] }),
+      card(2, "Backlog", { closed: true, labels: [] }),
+    ]);
+    const refill = make();
+    for (let m = 0; m <= 150; m++) {
+      nowMs = T0 + m * MIN;
+      await refill.tick();
+    }
+    expect(calls()).toEqual([]);
+  });
+
+  it("counts a Blocked card whose run was parked with a reason as recorded", async () => {
+    store.replaceBoard("mc", [card(1, "Blocked")]);
+    store.upsertRun({
+      id: "r-1",
+      agentId: "guido-1",
+      repoId: "mc",
+      seq: 1,
+      startedAt: T0 - 10 * MIN,
+      endedAt: T0 - 5 * MIN,
+      status: "blocked",
+      sessionId: "c",
+      model: "opus",
+      branch: null,
+      ticket: "mc#1",
+      costUsd: null,
+      tokens: null,
+      transcriptPath: "/x",
+      prs: [],
+      summary: null,
+      loop: {
+        ...NEW_LOOP,
+        phase: "parked",
+        hold: {
+          kind: "blocker",
+          reason: "needs the operator's API key",
+          ended: true,
+          worktree: null,
+          wake: false,
+        },
+      },
+    });
+    const refill = make();
+    for (let m = 0; m <= 90; m++) {
+      nowMs = T0 + m * MIN;
+      await refill.tick();
+    }
+    expect(calls()).toEqual([]);
   });
 });
 

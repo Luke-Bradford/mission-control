@@ -356,6 +356,7 @@ import {
 } from "../attention/holds.ts";
 import { markAuditShown } from "../audit/wake.ts";
 import { activeAway } from "../away.ts";
+import { misroutedOperatorQuestion } from "../brief/entry-route.ts";
 import {
   type BriefPreparationDeps,
   bindCompleteBrief,
@@ -2972,6 +2973,29 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
         return fail(
           `Not briefed: you settle this yourself with ${tool}; the operator is asked only what no tool of yours settles.`,
         );
+      // a decision the repo's direction gives FLIGHT, or a change only the controller can make,
+      // never reaches the operator (#2544)
+      const repoId = main?.repoId ?? structured.noTicket?.repo ?? item.repoId;
+      const misrouted = misroutedOperatorQuestion({
+        direction: config.repos.find((r) => r.id === repoId)?.guidance?.direction,
+        labels: card?.labels ?? [],
+        whyOperator: structured.decision?.whyOperator?.kind,
+        protectedItem: protectedDecisionItem(store, item, config, at),
+        texts: [
+          structured.title ?? "",
+          assessment,
+          structured.ask ?? "",
+          recommendation,
+          ...(options ?? []).flatMap((o) => [
+            o.label,
+            o.answer,
+            o.consequence ?? "",
+            o.description ?? "",
+          ]),
+          ...(structured.links ?? []).flatMap((link) => [link.label, link.url]),
+        ],
+      });
+      if (misrouted !== null) return fail(misrouted);
     }
     // the Needs you entry check (#1543), at the source: a brief that would not reach the operator
     // is refused here, with what it lacks, so FLIGHT fixes it in one try
