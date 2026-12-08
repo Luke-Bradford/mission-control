@@ -74,12 +74,17 @@ export interface AuditTicket {
   issue: number;
   /** The repo whose GitHub holds the issue: the hub repo, or `repoId` for a ticket filed before that. */
   filedRepo: string;
+  /** True until the issue is on `filedRepo`'s board in Ready: each report tries again. */
+  boardPending: boolean;
   state: "open" | "resolved";
   openedAt: number;
   lastReportId: number;
 }
 
-/** Records the ticket filed for a repeated finding; a resolved row for the key is replaced. */
+/**
+ * Records the ticket filed for a repeated finding; a resolved row for the key is replaced. Its card
+ * is pending until `placedAuditTicket` says it is on the board.
+ */
 export function openAuditTicket(
   db: DatabaseSync,
   t: {
@@ -92,11 +97,11 @@ export function openAuditTicket(
   },
 ): void {
   db.prepare(
-    `INSERT INTO audit_tickets (repo_id, key, issue, state, opened_at, last_report_id, updated_at, filed_repo)
-     VALUES (?, ?, ?, 'open', ?, ?, ?, ?)
+    `INSERT INTO audit_tickets (repo_id, key, issue, state, opened_at, last_report_id, updated_at, filed_repo, board_pending)
+     VALUES (?, ?, ?, 'open', ?, ?, ?, ?, 1)
      ON CONFLICT(repo_id, key) DO UPDATE SET issue = excluded.issue, state = 'open',
        opened_at = excluded.opened_at, last_report_id = excluded.last_report_id,
-       updated_at = excluded.updated_at, filed_repo = excluded.filed_repo`,
+       updated_at = excluded.updated_at, filed_repo = excluded.filed_repo, board_pending = 1`,
   ).run(t.repoId, t.key, t.issue, t.at, t.reportId, t.at, t.filedRepo ?? null);
 }
 
@@ -113,7 +118,10 @@ export function updateAuditTicket(
   ).run(change.reportId, change.at, change.state ?? null, repoId, key);
 }
 
-/** Notes that a ticket's issue was transferred: it is now `issue` on `filedRepo`'s GitHub. */
+/**
+ * Notes that a ticket's issue was transferred: it is now `issue` on `filedRepo`'s GitHub, and its
+ * card there is pending.
+ */
 export function moveAuditTicket(
   db: DatabaseSync,
   repoId: string,
@@ -121,17 +129,32 @@ export function moveAuditTicket(
   to: { filedRepo: string; issue: number; at: number },
 ): void {
   db.prepare(
-    "UPDATE audit_tickets SET filed_repo = ?, issue = ?, updated_at = ? WHERE repo_id = ? AND key = ?",
+    "UPDATE audit_tickets SET filed_repo = ?, issue = ?, updated_at = ?, board_pending = 1 WHERE repo_id = ? AND key = ?",
   ).run(to.filedRepo, to.issue, to.at, repoId, key);
+}
+
+/** Marks a ticket's card pending (it must go back to Ready) or placed. */
+export function placedAuditTicket(
+  db: DatabaseSync,
+  repoId: string,
+  key: string,
+  placed: boolean,
+): void {
+  db.prepare("UPDATE audit_tickets SET board_pending = ? WHERE repo_id = ? AND key = ?").run(
+    placed ? 0 : 1,
+    repoId,
+    key,
+  );
 }
 
 /** A repo's tickets for repeated findings, open ones first. */
 export function auditTickets(db: DatabaseSync, repoId: string): AuditTicket[] {
   return db
     .prepare(
-      `SELECT repo_id AS repoId, key, issue, COALESCE(filed_repo, repo_id) AS filedRepo, state,
-              opened_at AS openedAt, last_report_id AS lastReportId
+      `SELECT repo_id AS repoId, key, issue, COALESCE(filed_repo, repo_id) AS filedRepo,
+              board_pending AS boardPending, state, opened_at AS openedAt, last_report_id AS lastReportId
          FROM audit_tickets WHERE repo_id = ? ORDER BY state = 'open' DESC, opened_at DESC`,
     )
-    .all(repoId) as unknown as AuditTicket[];
+    .all(repoId)
+    .map((r) => ({ ...r, boardPending: r.boardPending === 1 })) as unknown as AuditTicket[];
 }

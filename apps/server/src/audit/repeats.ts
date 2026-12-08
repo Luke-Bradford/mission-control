@@ -133,13 +133,16 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
       i.log?.(`audit: gh project item-add failed for #${issue}: ${added.stderr}`);
     return added.code === 0;
   };
-  /** Priority P1 and the Ready column, on a repo whose board the hub writes. */
-  const toReady = async (repo: Repo, issue: number, reportId: number): Promise<void> => {
+  /** Priority P1 and the Ready column, on a repo whose board the hub writes; false when a write failed. */
+  const toReady = async (repo: Repo, issue: number, reportId: number): Promise<boolean> => {
     // a draft repo's board is never written
-    if (repo.autonomy !== "merge") return;
-    const edited = await i.board.edit?.(repo.id, issue, { priority: AUDIT_REPEAT_PRIORITY });
-    if (!edited?.ok)
-      i.log?.(`audit: setting Priority on #${issue} failed: ${edited?.reason ?? "no board edit"}`);
+    if (repo.autonomy !== "merge") return true;
+    // a board with no edit sets no Priority, and that is not retried
+    const edited = (await i.board.edit?.(repo.id, issue, { priority: AUDIT_REPEAT_PRIORITY })) ?? {
+      ok: true as const,
+      changed: false,
+    };
+    if (!edited.ok) i.log?.(`audit: setting Priority on #${issue} failed: ${edited.reason}`);
     const moved = await i.board.move({
       runId: moveRunId(reportId),
       repoId: repo.id,
@@ -148,6 +151,22 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
     });
     if (!moved.ok)
       i.log?.(`audit: moving #${issue} to ${AUDIT_REPEAT_COLUMN} failed: ${moved.reason}`);
+    return edited.ok && moved.ok;
+  };
+  /**
+   * Puts a ticket's issue on `filed`'s board, P1 in Ready (`add`: the card may not be there yet).
+   * Its row stays pending until every write succeeds, so the next report tries again.
+   */
+  const place = async (
+    repo: Repo,
+    filed: Repo,
+    key: string,
+    issue: number,
+    add: boolean,
+  ): Promise<void> => {
+    store.placedAuditTicket(repo.id, key, false);
+    if (add && !(await addCard(filed, issue))) return;
+    if (await toReady(filed, issue, report.id)) store.placedAuditTicket(repo.id, key, true);
   };
   /** Whether GitHub says the issue is closed; an unreadable answer counts as open. */
   const isClosed = async (repo: Repo, issue: number): Promise<boolean> => {
@@ -215,8 +234,22 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
     }
     store.moveAuditTicket(repo.id, ticket.key, { filedRepo: hub.id, issue, at: i.now() });
     i.log?.(`audit: moved ${from.id} #${ticket.issue} to ${hub.id} #${issue}`);
-    if (await addCard(hub, issue)) await toReady(hub, issue, report.id);
+    await place(repo, hub, ticket.key, issue, true);
   };
+  // a card that did not reach its board in Ready at an earlier report: placed now
+  for (const repo of i.config.repos)
+    for (const ticket of store.auditTickets(repo.id)) {
+      if (ticket.state !== "open" || !ticket.boardPending) continue;
+      const filed = repoById(ticket.filedRepo);
+      if (filed === undefined || (hub !== undefined && filed.id !== hub.id)) continue;
+      try {
+        await place(repo, filed, ticket.key, ticket.issue, true);
+      } catch (e) {
+        i.log?.(
+          `audit: placing ${ticket.key} failed: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      }
+    }
   if (hub !== undefined)
     for (const repo of i.config.repos)
       for (const ticket of store.auditTickets(repo.id)) {
@@ -260,7 +293,7 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
             continue;
           }
           store.updateAuditTicket(repo.id, f.key, { reportId: report.id, at: i.now() });
-          await toReady(filed, ticket.issue, report.id);
+          await place(repo, filed, f.key, ticket.issue, false);
           continue;
         }
         if (await comment(repo, filed, ticket.issue, text, f.key))
@@ -301,7 +334,7 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
         reportId: report.id,
         at: i.now(),
       });
-      if (await addCard(filed, issue)) await toReady(filed, issue, report.id);
+      await place(repo, filed, f.key, issue, true);
     } catch (e) {
       i.log?.(`audit: filing ${f.key} failed: ${e instanceof Error ? e.message : String(e)}`);
     }

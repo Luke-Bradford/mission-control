@@ -242,6 +242,8 @@ class Migrations {
     this.addColumn("check_runs", "exit_code", "INTEGER");
     // An Audit repeat ticket is filed on the hub repo; NULL marks one still on the repo it names.
     this.addColumn("audit_tickets", "filed_repo", "TEXT");
+    // a card that failed to reach the board in Ready is retried at each report
+    this.addColumn("audit_tickets", "board_pending", "INTEGER NOT NULL DEFAULT 0");
     // A re-polled fallback reading has the same key every time: keep one row per reading. Once per
     // database (`PRAGMA user_version`); the unique index keeps it true afterwards. An up-to-date
     // database takes no write lock; one that is behind re-checks once it holds it.

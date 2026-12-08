@@ -419,6 +419,104 @@ describe("Audit repeat tickets go on the hub repo's board", () => {
   });
 });
 
+describe("Audit repeat tickets whose card fails to reach the hub board", () => {
+  const EB_KEY = "ci-first-pass:ebull";
+  const hubConfig = (): CcConfig => {
+    const c = merge();
+    const eb = {
+      id: "eBull",
+      github: "o/eBull",
+      project: 9,
+      statusMap: {},
+      autonomy: "merge" as const,
+    };
+    return { ...c, hubRepo: "mc", repos: [...c.repos, eb] };
+  };
+  /** item-add on the hub's project (1) fails the first time only. */
+  const hubAddFailsOnce = (): GhRunner => {
+    let failed = false;
+    return async (args, o) => {
+      if (!failed && args[0] === "project" && args[1] === "item-add" && args[2] === "1") {
+        failed = true;
+        calls.push(args);
+        return { code: 1, stdout: "", stderr: "502" };
+      }
+      return gh(args, o);
+    };
+  };
+  /** The board's Ready move fails the first time only. */
+  const moveFailsOnce = (d: AuditRepeatDeps): AuditRepeatDeps => {
+    let failed = false;
+    return {
+      ...d,
+      board: {
+        ...d.board,
+        move: async (m: Move) => {
+          moves.push(m);
+          if (failed) return { ok: true as const, changed: true };
+          failed = true;
+          return { ok: false as const, reason: "502" };
+        },
+      },
+    };
+  };
+  const hubAdds = () =>
+    calls.filter((c) => c[0] === "project" && c[1] === "item-add" && c[2] === "1");
+  const pending = () => store.auditTickets("eBull")[0]?.boardPending;
+
+  it("adds a transferred ticket to the hub board at the next report when the add failed", async () => {
+    const d = { ...deps(hubConfig()), gh: hubAddFailsOnce() };
+    store.openAuditTicket({ repoId: "eBull", key: EB_KEY, issue: 4080, reportId: 0, at: NOW });
+    store.placedAuditTicket("eBull", EB_KEY, true);
+    await report([], d, "mc");
+    expect(store.auditTickets("eBull")).toMatchObject([{ issue: 100, filedRepo: "mc" }]);
+    expect(pending()).toBe(true);
+    expect(moves).toHaveLength(0);
+    await report([], d, "mc");
+    expect(hubAdds()).toHaveLength(2);
+    expect(moves).toMatchObject([{ repoId: "mc", issue: 100, column: "Ready" }]);
+    expect(pending()).toBe(false);
+    // placed: a later report leaves it alone
+    await report([], d, "mc");
+    expect(hubAdds()).toHaveLength(2);
+    expect(calls.filter((c) => c[1] === "transfer")).toHaveLength(1);
+  });
+
+  it("moves a transferred ticket to Ready at the next report when the move failed", async () => {
+    const d = moveFailsOnce(deps(hubConfig()));
+    store.openAuditTicket({ repoId: "eBull", key: EB_KEY, issue: 4080, reportId: 0, at: NOW });
+    store.placedAuditTicket("eBull", EB_KEY, true);
+    await report([], d, "mc");
+    expect(pending()).toBe(true);
+    await report([], d, "mc");
+    expect(moves).toHaveLength(2);
+    expect(moves[1]).toMatchObject({ repoId: "mc", issue: 100, column: "Ready" });
+    expect(edits).toHaveLength(2);
+    expect(pending()).toBe(false);
+    await report([], d, "mc");
+    expect(moves).toHaveLength(2);
+  });
+
+  it("places a new hub ticket at the next report when its add or move failed", async () => {
+    const d = moveFailsOnce({ ...deps(hubConfig()), gh: hubAddFailsOnce() });
+    await report([keyed({ key: EB_KEY })], d, "eBull");
+    await report([keyed({ key: EB_KEY })], d, "eBull");
+    expect(created()).toHaveLength(1);
+    expect(pending()).toBe(true);
+    expect(moves).toHaveLength(0);
+    // the add now works, the move fails once
+    await report([keyed({ key: EB_KEY })], d, "eBull");
+    expect(moves).toHaveLength(1);
+    expect(pending()).toBe(true);
+    await report([keyed({ key: EB_KEY })], d, "eBull");
+    expect(moves).toHaveLength(2);
+    expect(pending()).toBe(false);
+    await report([keyed({ key: EB_KEY })], d, "eBull");
+    expect(moves).toHaveLength(2);
+    expect(created()).toHaveLength(1);
+  });
+});
+
 /** The test gh, with the one subcommand `sub` failing. */
 const failing =
   (sub: string): GhRunner =>
