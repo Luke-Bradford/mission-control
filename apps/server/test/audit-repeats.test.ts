@@ -422,5 +422,8 @@ describe("Audit repeat tickets go on the hub repo's board", () => {
 /** The test gh, with the one subcommand `sub` failing. */
 const failing =
   (sub: string): GhRunner =>
-  async (args, o) =>
-    args[1] === sub ? (calls.push(args), { code: 1, stdout: "", stderr: "no" }) : gh(args, o);
+  async (args, o) => {
+    if (args[1] !== sub) return gh(args, o);
+    calls.push(args);
+    return { code: 1, stdout: "", stderr: "no" };
+  };

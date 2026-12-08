@@ -12,8 +12,8 @@ import {
 import type { CcConfig } from "../config.ts";
 import type { Move, MoveResult } from "../github/board.ts";
 import type { GhRunner } from "../mcp/gh.ts";
-import type { Store } from "../store.ts";
 import type { AuditTicket } from "../store/audit.ts";
+import type { Store } from "../store.ts";
 
 export interface AuditRepeatDeps {
   config: CcConfig;
