@@ -1941,9 +1941,10 @@ needs no Mission Control file, heading or block. `config.example.yaml` shows the
   Refinement cards wait, FLIGHT gets a "Promote now" call after 10 minutes, repeated hourly while the seat stays idle (a card with no Status counts as Backlog); after 30 the hub moves the top
   cards itself (idle seats × 2, highest priority then oldest, only cards an idle seat's area fits, never
   Blocked, `waiting:operator`, claimed or in-flight cards) and tells FLIGHT. When the column is empty and a
-  seat idle but no card is promotable, FLIGHT gets a "Triage" call instead after 10 minutes, repeated hourly,
-  while any Backlog, Refinement, Blocked or In progress card (with no live run or open PR) has no recorded
-  blocker (an open `blocked_by`, `waiting:operator`, or a parked run's reason). The call counts open cards
+  seat idle but no card is promotable, FLIGHT gets a "Triage" call instead after 10 minutes,
+  and again at most hourly when the cards it would name have changed, while any Backlog, Refinement, Blocked or
+  In progress card (with no live run or open PR) has no recorded blocker (an open `blocked_by`,
+  `waiting:operator`, a parked run's reason, or, on a Blocked card, a newest comment that starts with `Blocked:`). The call counts open cards
   with no area label, Blocked cards with no recorded blocker and cards In progress with no live run, each
   even when zero, and names other cards the promote checks refuse; a board whose open cards all have
   recorded blockers raises nothing. It also tells FLIGHT of cards

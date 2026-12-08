@@ -2,9 +2,10 @@
  * Keeps each repo's pick column from staying empty while developer seats idle and the backlog has
  * work (#2515). An empty column with an idle seat and promotable cards wakes FLIGHT with a promote
  * order after 10 minutes; after 30 the hub moves the top cards to the column itself. With no
- * promotable card, FLIGHT gets a triage call instead, hourly, naming the cards that keep the column
- * empty (#2546). Cards In progress with no live run are listed for FLIGHT to return. The only GitHub
- * write is a card's Status move, the one FLIGHT already makes under `promote_backlog`.
+ * promotable card, FLIGHT gets a triage call instead, naming the cards that keep the column empty,
+ * and again hourly only when those cards change (#2546). Cards In progress with no live run are
+ * listed for FLIGHT to return. The only GitHub write is a card's Status move, the one FLIGHT already
+ * makes under `promote_backlog`.
  */
 import {
   areaLabelsFor,
@@ -57,6 +58,8 @@ interface RepoRecord {
 interface TriageRecord {
   since: number;
   wokeAt: number | null;
+  /** The cards the last call named, by ref: an hour later the same cards raise nothing. */
+  named?: string[];
 }
 interface RefillState {
   repos: Record<string, RepoRecord>;
@@ -76,6 +79,8 @@ export interface PickRefillDeps {
     repoId: string,
     issue: number,
   ) => Promise<{ body: string; prototypeProblem?: string | null } | null>;
+  /** The body of the issue's newest comment, or null when it has none. */
+  newestComment: (repoId: string, issue: number) => Promise<string | null>;
   board: { move: (m: Move) => Promise<MoveResult> };
   hubLogin: string | null;
   now: () => number;
@@ -90,6 +95,9 @@ export interface PickRefill {
 
 const refOf = (repoId: string, issue: number): string => `${repoId}#${issue}`;
 
+/** A Blocked card whose newest comment starts with this has its blocker recorded there. */
+const BLOCKED_COMMENT_PREFIX = "Blocked:";
+
 /** The reason the ticket's newest run was parked with, if any: a Blocked card's recorded blocker. */
 const parkedReason = (runs: readonly Run[]): string | null => {
   const newest = runs.reduce<Run | undefined>(
@@ -103,6 +111,8 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
   const { config, store } = deps;
   let interval: ReturnType<typeof setInterval> | null = null;
   let running = false;
+  /** Whether a Blocked card's newest comment records its blocker, by ref, read at its updatedAt. */
+  const blockedComments = new Map<string, { updatedAt: number; recorded: boolean }>();
 
   const read = (): RefillState => {
     const v = parseJson(
@@ -248,7 +258,7 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
     if (cards.length === 0) {
       delete state.repos[repoId];
       if (picked || seats.length === 0) delete state.triage[repoId];
-      else triagePass(repoId, rules, seats, state, at);
+      else await triagePass(repoId, rules, seats, state, at);
       return;
     }
     delete state.triage[repoId];
@@ -311,16 +321,17 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
   }
 
   /**
-   * The pick column is empty, seats idle and no card is promotable: wake FLIGHT hourly, from 10
-   * minutes, with the cards that need triage (#2546). Cards with a recorded blocker raise nothing.
+   * The pick column is empty, seats idle and no card is promotable: wake FLIGHT from 10 minutes with
+   * the cards that need triage, and hourly after only when those cards change (#2546). Cards with a
+   * recorded blocker raise nothing.
    */
-  function triagePass(
+  async function triagePass(
     repoId: string,
     rules: RepoRules,
     seats: readonly CrewSeatConfig[],
     state: RefillState,
     at: number,
-  ): void {
+  ): Promise<void> {
     const lane = config.crew?.lane;
     const laneDefault = config.crew?.laneDefault ?? false;
     const open = store
@@ -332,7 +343,7 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
       c.labels.includes(WAITING_OPERATOR_LABEL) ||
       parkedReason(store.runsOnTicket(repoId, refOf(repoId, c.issueNumber))) !== null;
     // unfinished cards a seat could work on but none can start: in review or with a live run is moving
-    const waiting = open.filter((c) => {
+    let waiting = open.filter((c) => {
       if (recorded(c)) return false;
       const column = hudColumnOf(c);
       if (column === "In progress") return !liveOrInReview(repoId, c);
@@ -342,6 +353,23 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
       delete state.triage[repoId];
       return;
     }
+    const record = state.triage[repoId] ?? { since: at, wokeAt: null };
+    state.triage[repoId] = record;
+    const empty = at - record.since;
+    if (empty < FLIGHT_PICK_EMPTY_WAKE_MS) return;
+    if (record.wokeAt !== null && at - record.wokeAt < FLIGHT_PICK_WAKE_REPEAT_MS) return;
+    // read last, only when a call is due: a Blocked card's newest comment may record its blocker
+    const commented = new Set<BoardItem>();
+    for (const c of waiting)
+      if (hudColumnOf(c) === "Blocked" && (await blockerInComment(repoId, c))) commented.add(c);
+    waiting = waiting.filter((c) => !commented.has(c));
+    const refs = waiting.map((c) => refOf(repoId, c.issueNumber)).sort();
+    if (waiting.length === 0) {
+      // nothing is named now, so a card whose comment blocker is later removed is a change
+      record.named = [];
+      return;
+    }
+    if (refs.join(" ") === (record.named ?? []).join(" ")) return;
     const unlabelled = waiting.filter((c) => {
       const column = hudColumnOf(c);
       return (
@@ -352,12 +380,8 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
     const runless = waiting.filter((c) => hudColumnOf(c) === "In progress");
     const named = new Set([...unlabelled, ...unexplained, ...runless]);
     const other = waiting.filter((c) => !named.has(c));
-    const record = state.triage[repoId] ?? { since: at, wokeAt: null };
-    state.triage[repoId] = record;
-    const empty = at - record.since;
-    if (empty < FLIGHT_PICK_EMPTY_WAKE_MS) return;
-    if (record.wokeAt !== null && at - record.wokeAt < FLIGHT_PICK_WAKE_REPEAT_MS) return;
     record.wokeAt = at;
+    record.named = refs;
     const list = (cs: readonly BoardItem[]): string =>
       `${cs
         .slice(0, 5)
@@ -381,6 +405,22 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
       null,
     );
   }
+
+  /** The card's newest comment starts with "Blocked:", read once per change to the card. */
+  const blockerInComment = async (repoId: string, c: BoardItem): Promise<boolean> => {
+    const ref = refOf(repoId, c.issueNumber);
+    const known = blockedComments.get(ref);
+    if (known?.updatedAt === c.updatedAt) return known.recorded;
+    try {
+      const body = await deps.newestComment(repoId, c.issueNumber);
+      const recorded = body?.trimStart().startsWith(BLOCKED_COMMENT_PREFIX) === true;
+      blockedComments.set(ref, { updatedAt: c.updatedAt, recorded });
+      return recorded;
+    } catch (e) {
+      deps.log(`pick refill: ${ref} comment not read: ${e instanceof Error ? e.message : e}`);
+      return false;
+    }
+  };
 
   /** A live run on the card, or an open PR for it. */
   const liveOrInReview = (repoId: string, c: BoardItem): boolean => {

@@ -18,6 +18,7 @@ import {
   describeGqlErrors,
   EMPTY_BOARD_GRACE_MS,
   fetchCardNow,
+  fetchNewestComment,
   fetchQueueCard,
   fetchTicket,
   GqlError,
@@ -253,6 +254,35 @@ describe("fetchTicket repos", () => {
     expect(query).toMatch(
       /closedByPullRequestsReferences\([^)]*\) \{ nodes \{[^}]*repository \{ name owner \{ login \} \}/,
     );
+  });
+});
+
+describe("fetchNewestComment", () => {
+  it("asks for the issue's last comment and returns its body", async () => {
+    let seenQuery = "";
+    let seenVars: Record<string, unknown> = {};
+    const body = await fetchNewestComment(repo, 7, async (query, vars) => {
+      seenQuery = query;
+      seenVars = vars;
+      return { repository: { issue: { comments: { nodes: [{ body: "Blocked: needs a key" }] } } } };
+    });
+    expect(body).toBe("Blocked: needs a key");
+    expect(seenVars).toEqual({ owner: "octo-org", name: "shop-app", number: 7 });
+    expect(seenQuery).toMatch(
+      /issue\(number: \$number\) \{ comments\(last: 1\) \{ nodes \{ body \} \} \}/,
+    );
+  });
+
+  it("returns null for an issue with no comments", async () => {
+    const gql: Gql = async () => ({ repository: { issue: { comments: { nodes: [] } } } });
+    expect(await fetchNewestComment(repo, 7, gql)).toBeNull();
+  });
+
+  it("returns null for an issue GitHub cannot find", async () => {
+    const gql: Gql = async () => {
+      throw new Error("Could not resolve to an Issue with the number of 7.");
+    };
+    expect(await fetchNewestComment(repo, 7, gql)).toBeNull();
   });
 });
 
