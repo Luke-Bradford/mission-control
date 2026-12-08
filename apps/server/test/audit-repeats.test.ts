@@ -37,6 +37,12 @@ const gh: GhRunner = async (args) => {
     const repo = args.find((a) => a.startsWith("--repo="))?.slice("--repo=".length) ?? "o/mc";
     return { code: 0, stdout: `https://github.com/${repo}/issues/${nextIssue++}\n`, stderr: "" };
   }
+  if (args[0] === "issue" && args[1] === "transfer")
+    return { code: 0, stdout: `https://github.com/${args[3]}/issues/${nextIssue++}\n`, stderr: "" };
+  if (args[0] === "project" && args[1] === "item-add" && args.includes("--format=json")) {
+    const issue = /(\d+)$/.exec(args.find((a) => a.startsWith("--url=")) ?? "")?.[1];
+    return { code: 0, stdout: JSON.stringify({ id: `PVTI_${issue}` }), stderr: "" };
+  }
   return { code: 0, stdout: "", stderr: "" };
 };
 
@@ -253,7 +259,7 @@ describe("Audit findings that repeat", () => {
     expect(pack.previous.findings[0]?.key).toBe(KEY);
   });
 
-  it("files a finding about another configured repo on that repo's board, one ticket per key", async () => {
+  it("with no hub repo known, files a finding about another repo on that repo's board, one ticket per key", async () => {
     const c = merge();
     const ae = { id: "ae", github: "o/ae", project: 7, statusMap: {}, autonomy: "merge" as const };
     const d = deps({ ...c, repos: [...c.repos, ae] });
@@ -344,3 +350,77 @@ describe("Audit findings that repeat", () => {
     expect(resolved[0]?.[2]).toBe("100");
   });
 });
+
+describe("Audit repeat tickets go on the hub repo's board", () => {
+  const EB_KEY = "ci-first-pass:ebull";
+  const hubConfig = (): CcConfig => {
+    const c = merge();
+    const eb = {
+      id: "eBull",
+      github: "o/eBull",
+      project: 9,
+      statusMap: {},
+      autonomy: "merge" as const,
+    };
+    return { ...c, hubRepo: "mc", repos: [...c.repos, eb] };
+  };
+
+  it("files a finding keyed to eBull on the hub repo, naming eBull", async () => {
+    const d = deps(hubConfig());
+    await report([keyed({ key: EB_KEY })], d, "eBull");
+    await report([keyed({ key: EB_KEY })], d, "eBull");
+    expect(created()).toHaveLength(1);
+    expect(created()[0]).toContain("--repo=o/mc");
+    const title = (created()[0] ?? []).find((a) => a.startsWith("--title=")) ?? "";
+    expect(title).toContain("eBull");
+    expect(calls.find((x) => x[0] === "project")?.slice(0, 4)).toEqual([
+      "project",
+      "item-add",
+      "1",
+      "--owner=o",
+    ]);
+    expect(moves).toMatchObject([{ repoId: "mc", issue: 100, column: "Ready" }]);
+    expect(store.auditTickets("eBull")).toMatchObject([
+      { key: EB_KEY, issue: 100, filedRepo: "mc", state: "open" },
+    ]);
+    // later reports comment on the hub's issue, and resolve it there
+    await report([keyed({ key: EB_KEY })], d, "eBull");
+    await report([], d, "eBull");
+    expect(comments()).toHaveLength(2);
+    expect(comments().every((x) => x[2] === "100" && x.includes("--repo=o/mc"))).toBe(true);
+  });
+
+  it("moves a ticket still open on eBull to the hub repo at the next report", async () => {
+    const d = deps(hubConfig());
+    store.openAuditTicket({ repoId: "eBull", key: EB_KEY, issue: 4080, reportId: 0, at: NOW });
+    await report([finding(1, { key: "other:mc" })], d, "mc");
+    const deleted = calls.find((c) => c[0] === "project" && c[1] === "item-delete") ?? [];
+    expect(deleted.slice(0, 4)).toEqual(["project", "item-delete", "9", "--owner=o"]);
+    expect(deleted).toContain("--id=PVTI_4080");
+    const transfer = calls.find((c) => c[0] === "issue" && c[1] === "transfer") ?? [];
+    expect(transfer).toEqual(["issue", "transfer", "4080", "o/mc", "--repo=o/eBull"]);
+    expect(store.auditTickets("eBull")).toMatchObject([
+      { key: EB_KEY, issue: 100, filedRepo: "mc", state: "open" },
+    ]);
+    expect(moves).toMatchObject([{ repoId: "mc", issue: 100, column: "Ready" }]);
+    // moved once: the next report leaves it where it is
+    await report([finding(1, { key: "other:mc" })], d, "mc");
+    expect(calls.filter((c) => c[0] === "issue" && c[1] === "transfer")).toHaveLength(1);
+  });
+
+  it("leaves the ticket on eBull when its card cannot be taken off eBull's board", async () => {
+    const d = { ...deps(hubConfig()), gh: failing("item-delete") };
+    store.openAuditTicket({ repoId: "eBull", key: EB_KEY, issue: 4080, reportId: 0, at: NOW });
+    await report([], d, "mc");
+    expect(calls.some((c) => c[0] === "issue" && c[1] === "transfer")).toBe(false);
+    expect(store.auditTickets("eBull")).toMatchObject([
+      { key: EB_KEY, issue: 4080, filedRepo: "eBull" },
+    ]);
+  });
+});
+
+/** The test gh, with the one subcommand `sub` failing. */
+const failing =
+  (sub: string): GhRunner =>
+  async (args, o) =>
+    args[1] === sub ? (calls.push(args), { code: 1, stdout: "", stderr: "no" }) : gh(args, o);

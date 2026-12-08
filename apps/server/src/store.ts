@@ -143,6 +143,7 @@ import {
   auditEventLastSeen,
   auditItems,
   auditTickets,
+  moveAuditTicket,
   openAuditTicket,
   recordAuditEvent,
   recordAuditItem,
@@ -2167,6 +2168,11 @@ export class Store {
     change: Parameters<typeof updateAuditTicket>[3],
   ): void {
     updateAuditTicket(this.db, repoId, key, change);
+  }
+
+  /** Notes that a ticket's issue was transferred to another repo's GitHub. */
+  moveAuditTicket(repoId: RepoId, key: string, to: Parameters<typeof moveAuditTicket>[3]): void {
+    moveAuditTicket(this.db, repoId, key, to);
   }
 
   /** A repo's tickets for repeated Audit findings, open ones first. */

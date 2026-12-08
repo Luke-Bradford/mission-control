@@ -605,9 +605,9 @@ export const auditPlainText = (text: string): string =>
     .replace(/(?<!\w)(?:#|GH-)(\d+)(?!\w)/gi, "issue $1")
     .replace(/(?<!\w)@(?=[A-Za-z0-9])/g, "");
 
-/** The title of the ticket a repeated finding becomes. */
-export const auditRepeatTitle = (f: AuditReportFinding): string =>
-  `Audit finding repeats: ${auditPlainText(f.problem)}`.slice(0, 120);
+/** The title of the ticket a repeated finding becomes; `repoId` names the repo it is about. */
+export const auditRepeatTitle = (f: AuditReportFinding, repoId: string): string =>
+  `Audit finding repeats on ${repoId}: ${auditPlainText(f.problem)}`.slice(0, 120);
 
 const evidenceLine = (label: string, report: AuditReport, f: AuditReportFinding): string =>
   `- ${label} (report ${report.id}, ${new Date(report.at).toISOString()}): ${auditPlainText(f.evidence)}`;
@@ -615,12 +615,13 @@ const evidenceLine = (label: string, report: AuditReport, f: AuditReportFinding)
 /** The body of a new ticket: outcome, evidence from both reports, and when it is done. */
 export function auditRepeatBody(
   f: AuditReportFinding,
+  repoId: string,
   now: { report: AuditReport; finding: AuditReportFinding },
   before: { report: AuditReport; finding: AuditReportFinding },
 ): string {
   return [
     "## Outcome",
-    `The measure \`${f.key}\` (${f.area}) is fixed: ${auditPlainText(f.problem)} Audit's next report no longer names it.`,
+    `On ${repoId}, the measure \`${f.key}\` (${f.area}) is fixed: ${auditPlainText(f.problem)} Audit's next report no longer names it.`,
     "",
     "## Why",
     `Audit named this finding in two reports in a row. Likely cause, as Audit saw it: ${auditPlainText(f.cause)}`,

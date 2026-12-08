@@ -13,6 +13,7 @@ import type { CcConfig } from "../config.ts";
 import type { Move, MoveResult } from "../github/board.ts";
 import type { GhRunner } from "../mcp/gh.ts";
 import type { Store } from "../store.ts";
+import type { AuditTicket } from "../store/audit.ts";
 
 export interface AuditRepeatDeps {
   config: CcConfig;
@@ -54,30 +55,45 @@ const auditKeyRepo = (config: CcConfig, key: string, reporting: Repo): Repo => {
 /** The run id the board records for a card the hub moves on Audit's behalf. */
 const moveRunId = (reportId: number): string => `audit:${reportId}`;
 
+/** The issue number in a gh URL for an issue on `repo`, or null. */
+const issueOf = (repo: Repo, url: string): number | null => {
+  const n = new RegExp(`^https://github\\.com/${repo.github}/issues/(\\d+)$`, "i").exec(url)?.[1];
+  return n === undefined ? null : Number(n);
+};
+
 /**
  * Files the tickets a saved Audit report calls for. A finding with a key that the previous report
- * also named (same area and key) becomes a ticket on the repo's board, P1 in Ready, with both
- * reports' evidence; a key that names another configured repo goes to that repo's board. While
- * that ticket is open each later report that names the key comments on it instead of opening
- * another, and a report that stops naming it comments "resolved". A failure is logged and leaves
- * the report as saved; the next report tries again.
+ * also named (same area and key) becomes a ticket on the hub repo's board, P1 in Ready, with both
+ * reports' evidence and the repo the key names: Audit's findings are FLIGHT's and the operator's,
+ * so they never sit on a product repo's board, where only developer seats take work. (With no hub
+ * repo known, the ticket goes on the board of the repo the key names.) While that ticket is open
+ * each later report that names the key comments on it instead of opening another, and a report that
+ * stops naming it comments "resolved". An open ticket filed on a product repo before this is
+ * transferred to the hub repo first. A failure is logged and leaves the report as saved; the next
+ * report tries again.
  */
 export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport): Promise<void> {
   const { store, gh, cwd } = i;
   const reporting = i.config.repos.find((r) => r.id === report.repoId);
   if (reporting === undefined || !i.canWrite()) return;
   const previous = store.auditReportBefore(report.repoId, report.id);
+  const hub = i.config.repos.find((r) => r.id === i.config.hubRepo);
+  const repoById = (id: string) => i.config.repos.find((r) => r.id === id);
   /** The open ticket for a key, held under the repo the key belongs to. */
   const openTicket = (repo: Repo, key: string) =>
     store.auditTickets(repo.id).find((t) => t.state === "open" && t.key === key);
-  /** True when `text` may go to GitHub; otherwise logs why, tells FLIGHT, and the write is skipped. */
+  /**
+   * True when `text` may go on `filed`'s GitHub; otherwise logs why, tells FLIGHT, and the write is
+   * skipped. `repo` is the repo the key names.
+   */
   const allowed = async (
     repo: Repo,
+    filed: Repo,
     text: string,
     issue: number | null,
     key: string,
   ): Promise<boolean> => {
-    const problem = await i.textAllowed(text, repo.github, issue);
+    const problem = await i.textAllowed(text, filed.github, issue);
     if (problem === null) return true;
     i.log?.(`audit: not written to GitHub, ${problem}`);
     await i
@@ -89,13 +105,14 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
   };
   const comment = async (
     repo: Repo,
+    filed: Repo,
     issue: number,
     body: string,
     key: string,
   ): Promise<boolean> => {
-    if (!(await allowed(repo, body, issue, key))) return false;
+    if (!(await allowed(repo, filed, body, issue, key))) return false;
     const r = await gh(
-      ["issue", "comment", String(issue), `--repo=${repo.github}`, `--body=${body}`],
+      ["issue", "comment", String(issue), `--repo=${filed.github}`, `--body=${body}`],
       {
         cwd,
       },
@@ -103,6 +120,18 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
     if (r.code !== 0)
       i.log?.(`audit: gh issue comment ${issue} failed (${String(r.code)}): ${r.stderr}`);
     return r.code === 0;
+  };
+  /** Puts the issue on the repo's project board. */
+  const addCard = async (repo: Repo, issue: number): Promise<boolean> => {
+    const [owner = ""] = repo.github.split("/");
+    const url = `https://github.com/${repo.github}/issues/${issue}`;
+    const added = await gh(
+      ["project", "item-add", String(repo.project), `--owner=${owner}`, `--url=${url}`],
+      { cwd },
+    );
+    if (added.code !== 0)
+      i.log?.(`audit: gh project item-add failed for #${issue}: ${added.stderr}`);
+    return added.code === 0;
   };
   /** Priority P1 and the Ready column, on a repo whose board the hub writes. */
   const toReady = async (repo: Repo, issue: number, reportId: number): Promise<void> => {
@@ -135,6 +164,71 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
       return false;
     }
   };
+  /**
+   * Moves a ticket filed on a product repo to the hub repo: its card comes off that repo's board
+   * first, so no developer is left a card it may not take, then the issue is transferred and its
+   * row follows. A step that fails leaves the ticket where it is, for the next report.
+   */
+  const toHub = async (hub: Repo, repo: Repo, ticket: AuditTicket): Promise<void> => {
+    const from = repoById(ticket.filedRepo);
+    if (from === undefined) return;
+    const [owner = ""] = from.github.split("/");
+    const url = `https://github.com/${from.github}/issues/${ticket.issue}`;
+    // item-add answers with the card's id, whether or not the issue was already on the board
+    const card = await gh(
+      [
+        "project",
+        "item-add",
+        String(from.project),
+        `--owner=${owner}`,
+        `--url=${url}`,
+        "--format=json",
+      ],
+      { cwd },
+    );
+    let id: string | undefined;
+    try {
+      id = (JSON.parse(card.stdout) as { id?: string }).id;
+    } catch {
+      id = undefined;
+    }
+    if (card.code !== 0 || id === undefined) {
+      i.log?.(`audit: reading the card of ${from.id} #${ticket.issue} failed: ${card.stderr}`);
+      return;
+    }
+    const deleted = await gh(
+      ["project", "item-delete", String(from.project), `--owner=${owner}`, `--id=${id}`],
+      { cwd },
+    );
+    if (deleted.code !== 0) {
+      i.log?.(`audit: taking ${from.id} #${ticket.issue} off its board failed: ${deleted.stderr}`);
+      return;
+    }
+    const moved = await gh(
+      ["issue", "transfer", String(ticket.issue), hub.github, `--repo=${from.github}`],
+      { cwd },
+    );
+    const issue = issueOf(hub, moved.stdout.trim().split("\n").pop() ?? "");
+    if (moved.code !== 0 || issue === null) {
+      i.log?.(`audit: gh issue transfer ${from.id} #${ticket.issue} failed: ${moved.stderr}`);
+      return;
+    }
+    store.moveAuditTicket(repo.id, ticket.key, { filedRepo: hub.id, issue, at: i.now() });
+    i.log?.(`audit: moved ${from.id} #${ticket.issue} to ${hub.id} #${issue}`);
+    if (await addCard(hub, issue)) await toReady(hub, issue, report.id);
+  };
+  if (hub !== undefined)
+    for (const repo of i.config.repos)
+      for (const ticket of store.auditTickets(repo.id)) {
+        if (ticket.state !== "open" || ticket.filedRepo === hub.id) continue;
+        try {
+          await toHub(hub, repo, ticket);
+        } catch (e) {
+          i.log?.(
+            `audit: moving ${ticket.key} to ${hub.id} failed: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        }
+      }
   const named = new Set<string>();
   for (const f of report.findings) {
     if (f.key === undefined || named.has(f.key)) continue;
@@ -143,12 +237,20 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
     const ticket = openTicket(repo, f.key);
     try {
       if (ticket !== undefined) {
+        const filed = repoById(ticket.filedRepo);
+        if (filed === undefined) continue;
         const text = auditRepeatUpdate(report, f);
         // a ticket closed without the measure moving has no owner: it goes back to Ready
-        if (await isClosed(repo, ticket.issue)) {
-          if (!(await allowed(repo, text, ticket.issue, f.key))) continue;
+        if (await isClosed(filed, ticket.issue)) {
+          if (!(await allowed(repo, filed, text, ticket.issue, f.key))) continue;
           const r = await gh(
-            ["issue", "reopen", String(ticket.issue), `--repo=${repo.github}`, `--comment=${text}`],
+            [
+              "issue",
+              "reopen",
+              String(ticket.issue),
+              `--repo=${filed.github}`,
+              `--comment=${text}`,
+            ],
             { cwd },
           );
           if (r.code !== 0) {
@@ -158,24 +260,26 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
             continue;
           }
           store.updateAuditTicket(repo.id, f.key, { reportId: report.id, at: i.now() });
-          await toReady(repo, ticket.issue, report.id);
+          await toReady(filed, ticket.issue, report.id);
           continue;
         }
-        if (await comment(repo, ticket.issue, text, f.key))
+        if (await comment(repo, filed, ticket.issue, text, f.key))
           store.updateAuditTicket(repo.id, f.key, { reportId: report.id, at: i.now() });
         continue;
       }
       const before = auditRepeatOf(previous, f);
       if (previous === null || before === null) continue;
-      const title = auditRepeatTitle(f);
+      const filed = hub ?? repo;
+      const title = auditRepeatTitle(f, repo.id);
       const body = auditRepeatBody(
         f,
+        repo.id,
         { report, finding: f },
         { report: previous, finding: before },
       );
-      if (!(await allowed(repo, `${title}\n\n${body}`, null, f.key))) continue;
+      if (!(await allowed(repo, filed, `${title}\n\n${body}`, null, f.key))) continue;
       const created = await gh(
-        ["issue", "create", `--repo=${repo.github}`, `--title=${title}`, `--body=${body}`],
+        ["issue", "create", `--repo=${filed.github}`, `--title=${title}`, `--body=${body}`],
         { cwd },
       );
       if (created.code !== 0) {
@@ -183,45 +287,36 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
         continue;
       }
       const url = created.stdout.trim().split("\n").pop() ?? "";
-      const number = new RegExp(`^https://github\\.com/${repo.github}/issues/(\\d+)$`, "i").exec(
-        url,
-      )?.[1];
-      if (number === undefined) {
+      const issue = issueOf(filed, url);
+      if (issue === null) {
         i.log?.(`audit: gh issue create gave no issue URL: ${url}`);
         continue;
       }
-      const issue = Number(number);
       // recorded at once: whatever fails below, the next report updates this ticket, never opens a second
       store.openAuditTicket({
         repoId: repo.id,
         key: f.key,
         issue,
+        filedRepo: filed.id,
         reportId: report.id,
         at: i.now(),
       });
-      const [owner = ""] = repo.github.split("/");
-      const added = await gh(
-        ["project", "item-add", String(repo.project), `--owner=${owner}`, `--url=${url}`],
-        { cwd },
-      );
-      if (added.code !== 0) {
-        i.log?.(`audit: gh project item-add failed for #${issue}: ${added.stderr}`);
-        continue;
-      }
-      await toReady(repo, issue, report.id);
+      if (await addCard(filed, issue)) await toReady(filed, issue, report.id);
     } catch (e) {
       i.log?.(`audit: filing ${f.key} failed: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
   // a ticket is resolved only by the repo whose report last named its key, so a repo that never
-  // named it (a ticket filed on its board from another repo's reports) cannot close it falsely
+  // named it (a ticket held under it from another repo's reports) cannot close it falsely
   for (const repo of i.config.repos) {
     for (const ticket of store.auditTickets(repo.id)) {
       if (ticket.state !== "open" || named.has(ticket.key)) continue;
       if (store.auditReportById(ticket.lastReportId)?.repoId !== reporting.id) continue;
+      const filed = repoById(ticket.filedRepo);
+      if (filed === undefined) continue;
       const key = ticket.key;
       try {
-        if (await comment(repo, ticket.issue, auditRepeatResolved(report, key), key))
+        if (await comment(repo, filed, ticket.issue, auditRepeatResolved(report, key), key))
           store.updateAuditTicket(repo.id, key, {
             reportId: report.id,
             at: i.now(),

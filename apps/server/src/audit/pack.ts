@@ -193,8 +193,8 @@ export function buildAuditPack(i: {
       i.config.repos.map((r) => r.id),
       since,
     ),
-    // the tickets the hub filed for repeated findings, on every configured repo's board (a key naming
-    // another repo files there): the next report says whether each measure moved
+    // the tickets the hub filed for repeated findings, held under the repo each key names; the issue
+    // is on filedOn's GitHub (the hub repo): the next report says whether each measure moved
     tickets: i.config.repos.flatMap((r) =>
       store
         .auditTickets(r.id)
@@ -203,6 +203,7 @@ export function buildAuditPack(i: {
           repo: r.id,
           key: t.key,
           issue: t.issue,
+          filedOn: t.filedRepo,
           hoursOpen: hours(now - t.openedAt),
         })),
     ),

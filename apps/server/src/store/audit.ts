@@ -72,6 +72,8 @@ export interface AuditTicket {
   repoId: string;
   key: string;
   issue: number;
+  /** The repo whose GitHub holds the issue: the hub repo, or `repoId` for a ticket filed before that. */
+  filedRepo: string;
   state: "open" | "resolved";
   openedAt: number;
   lastReportId: number;
@@ -80,15 +82,22 @@ export interface AuditTicket {
 /** Records the ticket filed for a repeated finding; a resolved row for the key is replaced. */
 export function openAuditTicket(
   db: DatabaseSync,
-  t: { repoId: string; key: string; issue: number; reportId: number; at: number },
+  t: {
+    repoId: string;
+    key: string;
+    issue: number;
+    filedRepo?: string;
+    reportId: number;
+    at: number;
+  },
 ): void {
   db.prepare(
-    `INSERT INTO audit_tickets (repo_id, key, issue, state, opened_at, last_report_id, updated_at)
-     VALUES (?, ?, ?, 'open', ?, ?, ?)
+    `INSERT INTO audit_tickets (repo_id, key, issue, state, opened_at, last_report_id, updated_at, filed_repo)
+     VALUES (?, ?, ?, 'open', ?, ?, ?, ?)
      ON CONFLICT(repo_id, key) DO UPDATE SET issue = excluded.issue, state = 'open',
        opened_at = excluded.opened_at, last_report_id = excluded.last_report_id,
-       updated_at = excluded.updated_at`,
-  ).run(t.repoId, t.key, t.issue, t.at, t.reportId, t.at);
+       updated_at = excluded.updated_at, filed_repo = excluded.filed_repo`,
+  ).run(t.repoId, t.key, t.issue, t.at, t.reportId, t.at, t.filedRepo ?? null);
 }
 
 /** Notes the report that last named an open ticket's finding, or marks the ticket resolved. */
@@ -104,11 +113,24 @@ export function updateAuditTicket(
   ).run(change.reportId, change.at, change.state ?? null, repoId, key);
 }
 
+/** Notes that a ticket's issue was transferred: it is now `issue` on `filedRepo`'s GitHub. */
+export function moveAuditTicket(
+  db: DatabaseSync,
+  repoId: string,
+  key: string,
+  to: { filedRepo: string; issue: number; at: number },
+): void {
+  db.prepare(
+    "UPDATE audit_tickets SET filed_repo = ?, issue = ?, updated_at = ? WHERE repo_id = ? AND key = ?",
+  ).run(to.filedRepo, to.issue, to.at, repoId, key);
+}
+
 /** A repo's tickets for repeated findings, open ones first. */
 export function auditTickets(db: DatabaseSync, repoId: string): AuditTicket[] {
   return db
     .prepare(
-      `SELECT repo_id AS repoId, key, issue, state, opened_at AS openedAt, last_report_id AS lastReportId
+      `SELECT repo_id AS repoId, key, issue, COALESCE(filed_repo, repo_id) AS filedRepo, state,
+              opened_at AS openedAt, last_report_id AS lastReportId
          FROM audit_tickets WHERE repo_id = ? ORDER BY state = 'open' DESC, opened_at DESC`,
     )
     .all(repoId) as unknown as AuditTicket[];
