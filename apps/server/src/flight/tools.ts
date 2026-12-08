@@ -2978,6 +2978,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
       const repoId = main?.repoId ?? structured.noTicket?.repo ?? item.repoId;
       const misrouted = misroutedOperatorQuestion({
         direction: config.repos.find((r) => r.id === repoId)?.guidance?.direction,
+        labels: card?.labels ?? [],
         whyOperator: structured.decision?.whyOperator?.kind,
         protectedItem: protectedDecisionItem(store, item, config, at),
         texts: [

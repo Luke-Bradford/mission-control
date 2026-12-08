@@ -13362,9 +13362,16 @@ describe("questions FLIGHT may not take to the operator (#2544)", () => {
   };
   const brief = (
     key: string,
-    over: { ask?: string; why?: "product-direction" | "money"; links?: object[] } = {},
-  ) =>
-    call("brief_item", {
+    over: {
+      ask?: string;
+      why?: "product-direction" | "money";
+      links?: object[];
+      labels?: string[];
+    } = {},
+  ) => {
+    // the cutover ticket on the board, with the labels the case gives it
+    board(card(7, { title: "Cut over to the studio", priority: "P1", labels: over.labels ?? [] }));
+    return call("brief_item", {
       key,
       ...(over.links ? { links: over.links } : {}),
       for: "operator",
@@ -13372,9 +13379,10 @@ describe("questions FLIGHT may not take to the operator (#2544)", () => {
       ask: over.ask ?? "Should the crew do the cutover now?",
       recommendation: "Do the cutover now.",
       basis: "The studio work list.",
-      noTicket: { repo: "mc", reason: "The cutover has no ticket." },
+      ticket: "mc#7",
       ...operatorDecisionFields({ kind: "record-decision" }, over.why ?? "product-direction"),
     });
+  };
   const direct = () => {
     need(cfg.repos[0]).guidance = {
       priority: [],
@@ -13392,20 +13400,32 @@ describe("questions FLIGHT may not take to the operator (#2544)", () => {
     expect(await brief(key)).not.toHaveProperty("isError", true);
   });
 
-  it("refuses the cutover question on a repo whose direction gives it to FLIGHT, quoting the order", async () => {
+  it.each(["operator-decision", "needs-design"])(
+    "refuses the cutover question on a %s ticket where the direction gives that label to FLIGHT, quoting the order",
+    async (label) => {
+      live("flight-1", "r-flight");
+      direct();
+      const key = raise();
+      const refused = await brief(key, { labels: ["area:server", label] });
+      expect(refused).toHaveProperty("isError", true);
+      expect(refused.text).toContain(label);
+      expect(refused.text).toContain(`"${ORDER}"`);
+      expect(store.briefs().get(key)).toBeUndefined();
+    },
+  );
+
+  it("briefs a question on a ticket whose labels the order does not name", async () => {
     live("flight-1", "r-flight");
     direct();
-    const key = raise();
-    const refused = await brief(key);
-    expect(refused).toHaveProperty("isError", true);
-    expect(refused.text).toContain(`"${ORDER}"`);
-    expect(store.briefs().get(key)).toBeUndefined();
+    expect(await brief(raise(), { labels: ["bug"] })).not.toHaveProperty("isError", true);
   });
 
   it("still takes an operator-only reason to the operator under that order", async () => {
     live("flight-1", "r-flight");
     direct();
-    expect(await brief(raise(), { why: "money" })).not.toHaveProperty("isError", true);
+    expect(
+      await brief(raise(), { why: "money", labels: ["operator-decision"] }),
+    ).not.toHaveProperty("isError", true);
   });
 
   it("sends a question about a protected workflow file to the controller, not Needs you", async () => {
