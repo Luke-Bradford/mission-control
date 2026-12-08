@@ -1199,9 +1199,12 @@ function botFindings(
   });
 }
 
-/** A verdict line that does not approve: "Verdict: NEEDS DISCUSSION", "**Verdict:** REQUEST CHANGES". */
+/**
+ * A verdict that does not approve: "Verdict: NEEDS DISCUSSION", "**Verdict:** REQUEST CHANGES", or a
+ * "### Verdict" heading with the phrase on the next non-empty line ("**NEEDS DISCUSSION** — ...").
+ */
 const BLOCKING_VERDICT =
-  /^[\s>*_#-]*verdict\b[^\n]*\b(needs? discussion|request(?:ed)? changes|changes requested)\b/im;
+  /^[\s>*_#-]*verdict\b[^\n]*(?:\n[ \t>]*)*[^\n]*?\b(needs? discussion|request(?:ed)? changes|changes requested)\b/im;
 /** A finding line marked [BLOCKING], but not "[BLOCKING]: none" or "No [BLOCKING] items". */
 const BLOCKING_ITEM = /^[\s>*_#+\d.)-]*\[blocking\](?![\s*_:-]*(?:none|n\/a|0)\b)/im;
 

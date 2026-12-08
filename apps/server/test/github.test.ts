@@ -2291,6 +2291,20 @@ describe("collectGithub pull requests", () => {
       expect(await blocks("Verdict: APPROVE\n[BLOCKING]: none")).toBe(false);
       expect(await blocks("Verdict: APPROVE\nNo [BLOCKING] items.")).toBe(false);
       expect(await blocks("1. Guard the empty list in app/a.py")).toBe(false);
+      // eBull's form: a Verdict heading, the verdict on the next non-empty line
+      expect(
+        await blocks(
+          "### Verdict\n**NEEDS DISCUSSION** — the retry policy needs an owner before merge.",
+        ),
+      ).toBe(true);
+      expect(
+        await blocks("### Verdict\n\n**REQUEST CHANGES** — the loop in app/a.py never ends."),
+      ).toBe(true);
+      expect(await blocks("### Verdict\n**APPROVE** — I found no problems")).toBe(false);
+      // only the next non-empty line counts as the verdict
+      expect(
+        await blocks("### Verdict\n**APPROVE** — I found no problems\nNo changes requested here."),
+      ).toBe(false);
     });
 
     it("keeps a finding that starts past the first 2000 characters", async () => {
