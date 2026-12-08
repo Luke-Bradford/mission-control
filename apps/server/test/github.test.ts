@@ -2359,6 +2359,31 @@ describe("collectGithub pull requests", () => {
       ).toBe(false);
     });
 
+    it("keeps a blocking review when a newer comment from the same bot decides nothing", async () => {
+      const review = `${head}\nVerdict: NEEDS DISCUSSION\n1. Who owns the retry?`;
+      const found = await collectWith({}, [
+        { login: "github-actions", body: review },
+        { login: "github-actions", body: `${head}\nCoverage report: 91%` },
+      ]);
+      expect(found?.blocks).toBe(true);
+      expect(found?.findings[0]?.fix).toBe(review);
+    });
+
+    it("clears a blocking review only with a newer explicit approval", async () => {
+      const found = await collectWith({}, [
+        { login: "github-actions", body: `${head}\nVerdict: REQUEST CHANGES\n1. Guard the list.` },
+        { login: "github-actions", body: `${head}\n### Verdict\n**APPROVE** — fixed.` },
+        { login: "github-actions", body: `${head}\nCoverage report: 91%` },
+      ]);
+      expect(found?.blocks).toBeUndefined();
+      // a newer blocking review blocks again
+      const again = await collectWith({}, [
+        { login: "github-actions", body: `${head}\nVerdict: APPROVE` },
+        { login: "github-actions", body: `${head}\n- [BLOCKING] The loop never ends.` },
+      ]);
+      expect(again?.blocks).toBe(true);
+    });
+
     it("keeps a finding that starts past the first 2000 characters", async () => {
       const body = `${head}\n1. ${"x".repeat(2500)}\n2. LATE-FINDING in b.py`;
       const found = await collectWith({}, [{ login: "github-actions", body }]);

@@ -1337,7 +1337,7 @@ function checkBotComment(
   const comments = path(n, "comments", "nodes");
   if (!Array.isArray(comments)) return null;
   const actor = policy.actor ?? DEFAULT_CHECK_BOT_ACTOR;
-  const comment = comments.findLast((candidate) => {
+  const headComments = comments.filter((candidate): candidate is Record<string, unknown> => {
     if (
       !isObj(candidate) ||
       botName(str(path(candidate, "author", "login"), "")) !== botName(actor)
@@ -1352,7 +1352,17 @@ function checkBotComment(
         Date.parse(str(candidate.createdAt, "")) >= headCommittedAt)
     );
   });
-  if (!isObj(comment)) return null;
+  // The newest comment that decides (asks for changes, or approves in its Verdict) wins; a newer
+  // comment that decides nothing, such as a coverage report, never clears a blocking review.
+  const decision = headComments.findLast((candidate) => {
+    const body = str(candidate.body, "");
+    return (
+      asksForChanges(body) ||
+      verdictValues(body).some((value) => APPROVING_VERDICT_VALUE.test(value))
+    );
+  });
+  const comment = decision ?? headComments.at(-1);
+  if (comment === undefined) return null;
   const body = str(comment.body, "").trim();
   return {
     actor,
