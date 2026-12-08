@@ -28,6 +28,13 @@ const asideOf = (hold: RunHold | null | undefined) =>
       }
     : null;
 
+/** Options that act on no run, seat, PR or repo: they record, hold or dismiss the item itself. */
+const RECORD_ONLY_ACTIONS: ReadonlySet<BriefAction["kind"]> = new Set([
+  "record-decision",
+  "attention-hold",
+  "attention-dismiss",
+]);
+
 const canonical = (value: unknown): unknown =>
   Array.isArray(value)
     ? value.map(canonical)
@@ -63,6 +70,9 @@ export function briefSourceRevision(
   const seatIds = new Set<string>();
   const prs = new Set<string>();
   const queueKeys = new Set<string>();
+  // An option that only records the operator's answer or holds the item acts on no run, seat or
+  // repo: their moves (a commit, CI, a new run, config) leave the decision as it was (#2544).
+  const recordOnly = actions.every((action) => RECORD_ONLY_ACTIONS.has(action.kind));
   if (item.agentId) seatIds.add(item.agentId);
   const escalationId =
     item.escalationId ?? (item.key.startsWith("esc:") ? item.key.slice(4) : null);
@@ -89,6 +99,10 @@ export function briefSourceRevision(
     }
     if (action.kind === "uat") prs.add(`${action.repoId}#${action.number}`);
     if (action.kind === "queue-proposal") queueKeys.add(action.key.replace(/^note:/, ""));
+  }
+  if (recordOnly) {
+    runIds.clear();
+    seatIds.clear();
   }
   for (const runId of runIds) {
     const run = store.run(runId);
@@ -306,6 +320,8 @@ export function briefSourceRevision(
     prs: [...prs].sort().map((ref) => {
       const [repo, number] = ref.split("#");
       const row = store.pullRequest(repo ?? "", Number(number));
+      if (row && recordOnly)
+        return { ref, head: row.headSha, state: row.state, branch: row.branch, ticket: row.ticket };
       return row
         ? {
             ref,
@@ -343,7 +359,7 @@ export function briefSourceRevision(
       })),
     seats,
     hold,
-    repo: config.repos.find((repo) => repo.id === item.repoId),
+    repo: recordOnly ? undefined : config.repos.find((repo) => repo.id === item.repoId),
     globalInstructions: store.instructions.active(null),
     flightAuthority: actions.some(
       (action) =>
@@ -360,8 +376,8 @@ export function briefSourceRevision(
               })),
           )
       : undefined,
-    pause: settingFact(store, CREW_PAUSE_SETTING),
-    away: settingFact(store, AWAY_SETTING),
+    pause: recordOnly ? undefined : settingFact(store, CREW_PAUSE_SETTING),
+    away: recordOnly ? undefined : settingFact(store, AWAY_SETTING),
   });
 }
 
