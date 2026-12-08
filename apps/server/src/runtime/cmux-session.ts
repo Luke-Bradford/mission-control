@@ -58,6 +58,11 @@ const SUBMIT_CHECK_MS = 3000;
 /** How many more Enters a message still on the prompt line gets before FLIGHT hears of it. */
 const SUBMIT_RETRIES = 3;
 /**
+ * The later looks at a prompt last seen empty, in gaps (#2532): Claude can draw the hub's line well
+ * after the send (a recap line above it), so an empty prompt is looked at for about three minutes.
+ */
+const SUBMIT_LATE_GAPS = [10, 20, 30];
+/**
  * A single line longer than this is written to a message file like a multi-line one: Claude can
  * show a long paste as `[Pasted text …]`, and the hub could no longer tell its own line on the prompt.
  */
@@ -872,6 +877,8 @@ function createCmuxDriver(
   let timer: NodeJS.Timeout | undefined;
   let polling = false;
   let sentAt: number | null = null;
+  /** How many messages the hub has typed: a watch on one ends once another is typed. */
+  let typed = 0;
   let grew = false;
   /** How many polls since the last message sent saw the transcript grow, and how many in a row did not. */
   let growth = 0;
@@ -1703,6 +1710,7 @@ function createCmuxDriver(
         queue.shift();
         next.typed?.(true);
         sentAt = Date.now();
+        typed++;
         growth = 0;
         quiet = 0;
         await submitted(next.text);
@@ -1716,18 +1724,41 @@ function createCmuxDriver(
    * An open dialog gets no Enter. It is looked at once more a gap later: gone with the line still on
    * the prompt (Claude's start-up shows one briefly), the retries go on; still open, the line
    * was taken and the dialog path answers it; the line still on the prompt, FLIGHT is told. A
-   * screen that cannot be read, or a collapsed paste, is looked at again but gets no Enter. Not seen gone by the last look, it is logged and FLIGHT is
-   * told. Every other early end is logged too, so a stuck seat is never silent.
+   * screen that cannot be read, or a collapsed paste, is looked at again but gets no Enter. A prompt
+   * that does not show the line is no proof it was taken: Claude can draw it late, under its start-up
+   * screen or a recap line (#2532). The watch looks on, apart from the queue, for a few minutes, and
+   * ends early only on two such looks in a row with Claude's transcript grown since the send, or once
+   * the hub has typed another message (which it types only onto an empty prompt). The line still
+   * there at the last look or after every Enter, or never seen taken, is logged and FLIGHT is told.
+   * Every end is logged, so a stuck seat is never silent.
    */
-  async function submitted(text: string, from = 0, goneOnce = false): Promise<void> {
+  async function submitted(
+    text: string,
+    from = 0,
+    enters = 0,
+    mine = typed,
+    held = true,
+    before: ReturnType<typeof promptState> = "unknown",
+  ): Promise<void> {
     const gap = i.submitCheckMs ?? SUBMIT_CHECK_MS;
     const who = `${i.name}: run ${i.runId ?? "unknown"}`;
-    let last: "ours" | "unknown" = "unknown";
-    let gone = goneOnce;
-    for (let tries = from; tries <= SUBMIT_RETRIES; tries++) {
-      await sleep(gap);
+    const looks = [
+      ...Array.from({ length: SUBMIT_RETRIES + 1 }, () => gap),
+      ...SUBMIT_LATE_GAPS.map((n) => n * gap),
+    ];
+    let last = before;
+    for (let n = from; n < looks.length; n++) {
+      // a long wait wakes for a close
+      for (let t = 0; t < (looks[n] as number) && alive && !closing; t += gap)
+        await sleep(Math.min(gap, (looks[n] as number) - t));
       if (!alive || closing) {
         log(`${who}: the watch on the hub's message ended: the session is closing or ended`);
+        return;
+      }
+      if (typed !== mine) {
+        log(
+          `${who}: the watch on the hub's message ended: the hub has typed another message since`,
+        );
         return;
       }
       let seen: ReturnType<typeof promptState>;
@@ -1756,22 +1787,32 @@ function createCmuxDriver(
         );
         seen = "unknown";
       }
-      // one look at an empty prompt is not proof: Claude can draw the line after the check (a recap
-      // line above it, a redraw), so the line must be gone on two looks in a row
+      const goneBefore = last === "other";
+      last = seen;
       if (seen === "other") {
-        if (gone) {
+        // taken: gone on two looks in a row, and Claude's transcript has grown since the send
+        if (goneBefore && growth > 0) {
           log(`${who}: the watch on the hub's message ended: the prompt no longer shows it`);
           return;
         }
-        // the second look goes on apart, so the next queued message is not held a gap longer
-        // (on the last try it looks again at the same try, which presses no Enter, so the Enter limit holds)
-        void submitted(text, Math.min(tries + 1, SUBMIT_RETRIES), true);
+        // the looks go on apart, so the next queued message is not held
+        if (held) {
+          void submitted(text, n + 1, enters, mine, false, "other");
+          return;
+        }
+        continue;
+      }
+      if (seen === "unknown") continue;
+      // an Enter with no look after it proves nothing: the last look, or the last Enter spent, tells FLIGHT
+      if (enters === SUBMIT_RETRIES || n === looks.length - 1) {
+        log(
+          `${who}: the hub's message is still unsent on the prompt line after ${enters + 1} Enters`,
+        );
+        i.unsent?.(text);
         return;
       }
-      gone = false;
-      last = seen;
-      if (seen === "unknown" || tries === SUBMIT_RETRIES) continue;
       log(`${i.name}: the message is still on the prompt line; pressing Enter again`);
+      enters++;
       try {
         await i.cmux.sendKey(workspace, "enter");
       } catch (e) {
@@ -1779,9 +1820,9 @@ function createCmuxDriver(
       }
     }
     log(
-      last === "ours"
-        ? `${i.name}: run ${i.runId ?? "unknown"}: the hub's message is still unsent on the prompt line after ${SUBMIT_RETRIES + 1} Enters`
-        : `${i.name}: run ${i.runId ?? "unknown"}: the hub could not see the prompt take its message`,
+      last === "other"
+        ? `${who}: the prompt no longer shows the hub's message, but Claude's transcript has nothing since it was typed`
+        : `${who}: the hub could not see the prompt take its message`,
     );
     i.unsent?.(text);
   }

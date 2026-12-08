@@ -182,11 +182,19 @@ function mainEvidence(store: Store, repo: string, main: MainCi): string {
   return `${repo} default branch: first red SHA ${firstSha}; latest SHA ${main.sha}: ${main.ci}; ${(main.checks ?? []).map((c) => `${c.name}${c.url ? ` ${c.url}` : ""}`).join("; ")}${merged ? `; ${matched ? "episode merge" : "last PR merged by commit time (5s tolerance)"}: #${merged.number} ${merged.url}` : ""}`;
 }
 
-/** Retain an episode's first red SHA until a passing reading resets it. */
-export function observeFlightMain(store: Store, repo: string, main: MainCi): void {
+/**
+ * Store a repo's main CI reading, retaining an episode's first red SHA until a passing reading
+ * resets it. Every repo's main is recorded (the AUDIT pack reads it); only FLIGHT's repo raises a
+ * signal, through `observeFlightMain`. Null when the reading is older than the stored one.
+ */
+export function recordMain(
+  store: Store,
+  repo: string,
+  main: MainCi,
+): { previous: MainCi | null; episode: string | null } | null {
   const key = `${FLIGHT_MAIN_SETTING}:${repo}`;
   const previous = stored<MainCi | null>(store, key, null);
-  if (previous && previous.at > main.at) return;
+  if (previous && previous.at > main.at) return null;
   const episode =
     main.ci === "passing"
       ? null
@@ -194,6 +202,14 @@ export function observeFlightMain(store: Store, repo: string, main: MainCi): voi
         (previous?.ci === "failing" ? previous.sha : null) ??
         (main.ci === "failing" ? main.sha : null));
   store.setSetting(key, JSON.stringify({ ...main, episode }));
+  return { previous, episode };
+}
+
+/** Record main's reading and raise FLIGHT's main_red signal for a red episode. */
+export function observeFlightMain(store: Store, repo: string, main: MainCi): void {
+  const recorded = recordMain(store, repo, main);
+  if (recorded === null) return;
+  const { previous, episode } = recorded;
   if (main.ci !== "failing" || !episode) return;
   const state = read(store, repo, main.at);
   // A green reading ended the earlier episode, even if the same SHA fails again.

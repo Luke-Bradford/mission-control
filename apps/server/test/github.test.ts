@@ -2919,12 +2919,45 @@ describe("sweepPullRequests", () => {
     );
   });
 
-  it("does not observe ops signals for an unselected repo", async () => {
-    const { gql, calls } = stub({ prPages: [prPage([pull(7)])] });
+  it("records main's CI for an unselected repo but raises no ops signal there", async () => {
+    const response = prPage([pull(7)]);
+    const red = {
+      repository: {
+        ...response.repository,
+        defaultBranchRef: { target: { oid: "red-sha", statusCheckRollup: { state: "FAILURE" } } },
+      },
+    };
+    const green = {
+      repository: {
+        ...response.repository,
+        defaultBranchRef: { target: { oid: "green-sha", statusCheckRollup: { state: "SUCCESS" } } },
+      },
+    };
+    const { gql, calls } = stub({ prPages: [red, red, green] });
     await sweepPullRequests(repo, store, gql, NOW);
-    expect(calls[0]?.q).not.toContain("defaultBranchRef");
+    expect(calls[0]?.q).toContain("defaultBranchRef");
     expect(store.getSetting(`flight.signals:${repo.id}`)).toBeNull();
-    expect(store.getSetting(`${FLIGHT_MAIN_SETTING}:${repo.id}`)).toBeNull();
+    expect(JSON.parse(store.getSetting(`${FLIGHT_MAIN_SETTING}:${repo.id}`) ?? "null")).toEqual({
+      sha: "red-sha",
+      ci: "failing",
+      at: NOW,
+      episode: "red-sha",
+      checks: [],
+    });
+    // the poll reads main too, and a green reading ends the episode
+    await collectGithub(repo, store, gql, NOW + 1);
+    expect(
+      calls.filter((c) => c.q.includes("query PullRequests") && c.q.includes("statusCheckRollup")),
+    ).toHaveLength(2);
+    await sweepPullRequests(repo, store, gql, NOW + 2);
+    expect(JSON.parse(store.getSetting(`${FLIGHT_MAIN_SETTING}:${repo.id}`) ?? "null")).toEqual({
+      sha: "green-sha",
+      ci: "passing",
+      at: NOW + 2,
+      episode: null,
+      checks: [],
+    });
+    expect(store.getSetting(`flight.signals:${repo.id}`)).toBeNull();
   });
 
   const sweepStatus = () => store.status().find((s) => s.collector === "github:shop-app:prs");

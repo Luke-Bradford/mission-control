@@ -48,7 +48,7 @@ import {
   type TitleMarker,
 } from "@mc/core";
 import type { CcConfig } from "../config.ts";
-import { observeFlightChecks, observeFlightMain } from "../flight/signals.ts";
+import { observeFlightChecks, observeFlightMain, recordMain } from "../flight/signals.ts";
 import { singleSelectField } from "../github/fields.ts";
 import { parseJson, rethrowJson } from "../json.ts";
 import { prototypeLinkProblem } from "../repo/prototype-links.ts";
@@ -260,12 +260,12 @@ const MAIN_SELECTION = `defaultBranchRef {
       target { ... on Commit { oid committedDate statusCheckRollup { state contexts(first: ${PR_CHECKS_MAX}) { nodes { ... on CheckRun { name conclusion detailsUrl } ... on StatusContext { context state targetUrl } } } } } }
     }`;
 const prsQuery = (
-  observe: boolean,
+  main: boolean,
   size: number,
 ) => `query PullRequests($owner: String!, $name: String!, $after: String) {
   ${RATE_LIMIT_SELECTION}
   repository(owner: $owner, name: $name) {
-    ${observe ? MAIN_SELECTION : ""}
+    ${main ? MAIN_SELECTION : ""}
     pullRequests(first: ${size}, after: $after, orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage endCursor }
       nodes {${PR_FIELDS}}
@@ -1636,7 +1636,7 @@ async function fetchPrs(
     let data: unknown;
     for (;;) {
       try {
-        data = await call(gql, prsQuery(observe && p === 0, pageSize), { owner, name, after });
+        data = await call(gql, prsQuery(p === 0, pageSize), { owner, name, after });
         break;
       } catch (e) {
         // A 5xx on a page (too heavy to finish in time, as on a busy repo): read it again at half
@@ -1647,7 +1647,7 @@ async function fetchPrs(
         size = pageSize = Math.floor(pageSize / 2);
       }
     }
-    if (observe && p === 0) {
+    if (p === 0) {
       const head = path(data, "repository", "defaultBranchRef", "target");
       const sha = path(head, "oid");
       if (typeof sha === "string" && sha !== "") {
@@ -1722,7 +1722,7 @@ export async function sweepPullRequests(
     // GitHub returning no nodes at all is no data, not "no PRs": it must not wipe the rows until
     // the next poll. Nodes that are all older than the keep window do prune.
     if (nodes > 0) boards = store.sweepPullRequests(repo.id, prs, now);
-    if (main) observeFlightMain(store, repo.id, main);
+    if (main) (observe ? observeFlightMain : recordMain)(store, repo.id, main);
     store.setStatus(collector, true, null);
   } catch (e) {
     store.setStatus(collector, false, `${errMsg(e)} at ${new Date(now).toISOString()}`);
@@ -1883,7 +1883,7 @@ export async function collectGithub(
     if (store.upsertPullRequests(repo.id, read.prs, readAt)) {
       changes.boards = true;
     }
-    if (read.main) observeFlightMain(store, repo.id, read.main);
+    if (read.main) (observe ? observeFlightMain : recordMain)(store, repo.id, read.main);
   } catch (e) {
     // Keep the rows, but say they are the last good read.
     store.markPullRequestsStale(repo.id);
