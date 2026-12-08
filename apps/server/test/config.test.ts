@@ -214,7 +214,7 @@ describe("loadConfig", () => {
     "{ kind: repo-bot, check: review, verdict: unknown }",
     "{ kind: repo-bot, check: review, verdict: comment }",
     "{ kind: repo-bot, check: review, verdict: check, extra: no }",
-    "{ kind: repo-bot, check: review, verdict: output, actor: someone }",
+    "{ kind: repo-bot, check: review, verdict: output, actor: '' }",
   ])("refuses an invalid repository review bot policy: %s", (review) => {
     const path = tmpConfig((yaml) =>
       yaml.replace("    project: 2\n", `    project: 2\n    review: ${review}\n`),

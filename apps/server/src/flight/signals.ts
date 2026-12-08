@@ -2,6 +2,7 @@
 import {
   BLOCKING_SEVERITIES,
   CI_FAILED_EVENT_PREFIX,
+  CI_PASSED_EVENT_PREFIX,
   COMMS_CAPCOM,
   COMMS_CONTROLLER,
   FLIGHT_CONTROLLER_WAIT_MS,
@@ -17,8 +18,10 @@ import {
   FLIGHT_MESSAGE_UNDELIVERED_MS,
   FLIGHT_METRICS_DAY_MS,
   FLIGHT_OLD_PARK_MS,
+  FLIGHT_READY_STALL_MS,
   FLIGHT_RED_PR_IDLE_MS,
   FLIGHT_RETIRED_SIGNAL_KINDS,
+  FLIGHT_REVIEW_STALL_MS,
   FLIGHT_REWORK_UNSENT_MS,
   FLIGHT_SEAT_WAITING_MS,
   FLIGHT_SIGNAL_KEEP_MS,
@@ -179,11 +182,19 @@ function mainEvidence(store: Store, repo: string, main: MainCi): string {
   return `${repo} default branch: first red SHA ${firstSha}; latest SHA ${main.sha}: ${main.ci}; ${(main.checks ?? []).map((c) => `${c.name}${c.url ? ` ${c.url}` : ""}`).join("; ")}${merged ? `; ${matched ? "episode merge" : "last PR merged by commit time (5s tolerance)"}: #${merged.number} ${merged.url}` : ""}`;
 }
 
-/** Retain an episode's first red SHA until a passing reading resets it. */
-export function observeFlightMain(store: Store, repo: string, main: MainCi): void {
+/**
+ * Store a repo's main CI reading, retaining an episode's first red SHA until a passing reading
+ * resets it. Every repo's main is recorded (the AUDIT pack reads it); only FLIGHT's repo raises a
+ * signal, through `observeFlightMain`. Null when the reading is older than the stored one.
+ */
+export function recordMain(
+  store: Store,
+  repo: string,
+  main: MainCi,
+): { previous: MainCi | null; episode: string | null } | null {
   const key = `${FLIGHT_MAIN_SETTING}:${repo}`;
   const previous = stored<MainCi | null>(store, key, null);
-  if (previous && previous.at > main.at) return;
+  if (previous && previous.at > main.at) return null;
   const episode =
     main.ci === "passing"
       ? null
@@ -191,6 +202,14 @@ export function observeFlightMain(store: Store, repo: string, main: MainCi): voi
         (previous?.ci === "failing" ? previous.sha : null) ??
         (main.ci === "failing" ? main.sha : null));
   store.setSetting(key, JSON.stringify({ ...main, episode }));
+  return { previous, episode };
+}
+
+/** Record main's reading and raise FLIGHT's main_red signal for a red episode. */
+export function observeFlightMain(store: Store, repo: string, main: MainCi): void {
+  const recorded = recordMain(store, repo, main);
+  if (recorded === null) return;
+  const { previous, episode } = recorded;
   if (main.ci !== "failing" || !episode) return;
   const state = read(store, repo, main.at);
   // A green reading ended the earlier episode, even if the same SHA fails again.
@@ -370,6 +389,87 @@ export function reworkOwed(
   return out;
 }
 
+/**
+ * Each live run in review whose PR has stopped moving, with the time it has stood still from and
+ * how long that may last before FLIGHT is told: the `pr_stalled` signal's facts, and the watch's
+ * next deadlines (#2503). Two stalls, the first the earlier:
+ *  - `ready`: the PR is a draft, CI passed on its head, and no review of the head is running or
+ *    waiting on the author, yet the engine has not marked it ready;
+ *  - `review`: the run has sat in review with no review of its head running or reported, and no
+ *    loop event.
+ * A run held for FLIGHT's clearance or a merge hold is waiting on someone, not stalled.
+ */
+export function stalledPrs(
+  store: Store,
+  repos: readonly string[],
+  since: number,
+  now: number,
+): { run: Run; pr: PullRequestView; step: "ready" | "review"; at: number; limit: number }[] {
+  const out: ReturnType<typeof stalledPrs> = [];
+  for (const run of store.runsOverlapping(since, now + 1)) {
+    const loop = run.loop;
+    const pushed = store.runPush(run.id);
+    if (!repos.includes(run.repoId) || run.endedAt !== null || loop?.phase !== "review") continue;
+    if (!pushed || loop.prNumber === null || loop.awaitingFlight || loop.mergeHold) continue;
+    const pr = store.pullRequest(run.repoId, loop.prNumber);
+    if (pr?.state !== "open" || pr.headSha !== pushed.sha) continue;
+    const reviews = store
+      .reviewsOfRun(run.id)
+      .filter((r) => r.sha === pushed.sha && r.epoch === loop.epoch && r.state !== "superseded");
+    const last = reviews.at(-1);
+    const events = store.loopEventsOfRun(run.id);
+    if (pr.isDraft && pr.ci === "passing") {
+      const short = pushed.sha.slice(0, 7);
+      // every form that names the head: "CI passed on <sha>", "... the re-run of <sha>; ..."
+      const passed = events
+        .filter((e) => {
+          if (!e.text.startsWith(CI_PASSED_EVENT_PREFIX)) return false;
+          return e.text
+            .slice(CI_PASSED_EVENT_PREFIX.length)
+            .replace(/^the re-run of /, "")
+            .startsWith(short);
+        })
+        .at(-1)?.at;
+      const green = passed ?? (loop.headSeenSha === pushed.sha ? loop.headSeenAt : undefined);
+      // a review still to come or running, or one the author must answer, is not the engine's to finish
+      const waiting =
+        last !== undefined &&
+        (last.state === "queued" ||
+          last.state === "running" ||
+          (last.state === "reported" && last.blocking > 0));
+      if (green !== undefined && !waiting) {
+        const clean = last?.state === "reported" ? (last.endedAt ?? 0) : 0;
+        out.push({
+          run,
+          pr,
+          step: "ready",
+          at: Math.max(green, clean),
+          limit: FLIGHT_READY_STALL_MS,
+        });
+        continue;
+      }
+    }
+    if (reviews.some((r) => r.state === "running" || r.state === "reported")) continue;
+    const entered = store
+      .runAttempts(run.id)
+      .filter((a) => a.kind === "loop" && a.runId === run.id)
+      .reverse()
+      .reduce<{ at: number | null; done: boolean }>(
+        (acc, a) =>
+          acc.done
+            ? acc
+            : a.data.phase === "review"
+              ? { at: a.at, done: false }
+              : { at: acc.at, done: true },
+        { at: null, done: false },
+      ).at;
+    if (entered === null) continue;
+    const moved = Math.max(entered, ...events.map((e) => e.at));
+    out.push({ run, pr, step: "review", at: moved, limit: FLIGHT_REVIEW_STALL_MS });
+  }
+  return out;
+}
+
 export function flightSignals(i: {
   config: CcConfig;
   store: Store;
@@ -494,6 +594,19 @@ export function flightSignals(i: {
       `${runId}:${pushed.sha}`,
       failedAt,
       `${run.agentId} run ${runId}: PR #${pr.number} (${run.ticket ?? "no ticket"}) red on ${pushed.sha.slice(0, 7)} since ${new Date(failedAt).toISOString()} after its re-run; nothing from the seat since ${new Date(active).toISOString()}${loop.relayedSha === pushed.sha ? "" : "; the failure was not sent to it"}`,
+    );
+  }
+  // a run's PR that has stopped moving, with nobody else to notice: told once per run and head
+  for (const { run, pr, step, at, limit } of stalledPrs(store, crewRepoIds(config), cutoff, now)) {
+    if (run.repoId !== repo || now - at < limit) continue;
+    const sha = run.loop ? (store.runPush(run.id)?.sha ?? "") : "";
+    raise(
+      "pr_stalled",
+      `${run.id}:${sha}`,
+      at,
+      step === "ready"
+        ? `${run.agentId} run ${run.id}: PR #${pr.number} (${run.ticket ?? "no ticket"}) is green on ${sha.slice(0, 7)} but the engine has not marked it ready since ${new Date(at).toISOString()}`
+        : `${run.agentId} run ${run.id}: PR #${pr.number} (${run.ticket ?? "no ticket"}) has been in review on ${sha.slice(0, 7)} since ${new Date(at).toISOString()} with no review started and no loop event`,
     );
   }
   for (const [key, entries] of parks) {
@@ -828,6 +941,10 @@ export function flightSignals(i: {
       );
     }
   }
+  // a stall FLIGHT was not yet told of clears itself when the run moves
+  for (const [id, signal] of Object.entries(state.signals))
+    if (signal.kind === "pr_stalled" && signal.toldAt === null && !active.has(id))
+      delete state.signals[id];
   if (!state.initialized) {
     for (const signal of Object.values(state.signals))
       if (
@@ -907,6 +1024,16 @@ export function recordSeatCall(store: Store, repo: string, call: SeatCall): bool
   );
   save(store, repo, state);
   return true;
+}
+
+let lastHubCallAt = 0;
+/**
+ * A millisecond no other hub call has used: a call's signal key is seat:at, so two hub calls in
+ * one millisecond would overwrite each other. Shared by every caller that calls as `hub`.
+ */
+export function hubCallAt(now: number): number {
+  lastHubCallAt = Math.max(now, lastHubCallAt + 1);
+  return lastHubCallAt;
 }
 
 /**

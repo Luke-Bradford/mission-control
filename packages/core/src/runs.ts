@@ -81,6 +81,9 @@ export function noReportExitReason(record: NoReport): string {
   return reasons.join("; ");
 }
 
+/** Why the hub ends a run whose `mc` server failed at start (the run record's error and the seat's reason). */
+export const MC_TOOLS_NOT_LOADED = "the seat's Mission Control tools did not load";
+
 /** Human-readable exit diagnostics for the controller note. */
 export function noReportReason(record: NoReport): string {
   const reasons = [noReportExitReason(record)];

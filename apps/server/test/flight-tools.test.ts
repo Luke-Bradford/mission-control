@@ -147,6 +147,7 @@ import {
   seatStartNotCrewText,
   smallNoPlanText,
   startMissingNeedsText,
+  strandedWakeLineText,
   type TestLockState,
   type TicketView,
   ticketHasRunText,
@@ -168,6 +169,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../src/api.ts";
 import { AttentionMaterialsError } from "../src/attention/attention-materials.ts";
 import { evaluateHolds, holds } from "../src/attention/holds.ts";
+import { flightDecidesOrder } from "../src/brief/entry-route.ts";
 import { ChangeBus } from "../src/bus.ts";
 import { TICKET_BODY_MAX } from "../src/collectors/github.ts";
 import { pausedSeat, readCrewPause, writeCrewPause } from "../src/config/crew-pause.ts";
@@ -200,7 +202,9 @@ import { RunTokens } from "../src/mcp/tokens.ts";
 import { createMcTools } from "../src/mcp/tools.ts";
 import { stageReviewEvidence } from "../src/pr-evidence/review.ts";
 import { type PrEvidenceStore, prEvidenceStore } from "../src/pr-evidence/store.ts";
+import { clearDependencyStateCache } from "../src/queue/dependencies.ts";
 import { runDependencyAllowance } from "../src/repo/dependency-allowance.ts";
+import { externalReviewKey } from "../src/review/external.ts";
 import type { Cmux } from "../src/runtime/cmux.ts";
 import {
   CMUX_DIALOG_CHANGED,
@@ -305,6 +309,7 @@ let engineOn: boolean;
 let lifts: boolean;
 let refuseWith: OperatorRefusal | null = null;
 let rulesNow: RepoRules;
+let rulesRepos: string[];
 /** Set: the repo rules cannot be read. */
 let rulesFail: RepoRulesError | null;
 let startImpl: () => Promise<{ runId: string; branch: string }>;
@@ -346,6 +351,10 @@ let operatorCalls: { method: string; path: string; body?: unknown }[];
 let operatorImpl: () => Promise<{ status: number; body: string }>;
 let tidyImpl: CrewTidy;
 let resumeImpl: (runId: string) => Promise<void>;
+let wakeCalls: string[];
+let strandedHook: (() => void) | null;
+let wakeImpl: (runId: string) => Promise<void>;
+let strandedPath: string | null;
 let shotsKnown: string[];
 let reviewEvidence: PrEvidenceStore;
 
@@ -436,6 +445,7 @@ beforeEach(() => {
   lifts = true;
   refuseWith = null;
   rulesNow = DEFAULT_REPO_RULES;
+  rulesRepos = [];
   rulesFail = null;
   reorderImpl = async () => ({ ok: true, text: "Changed Priority on the board." });
   startImpl = async () => ({ runId: "", branch: "" });
@@ -482,6 +492,10 @@ beforeEach(() => {
   };
   aliveNow = [];
   resumeCalls = [];
+  wakeCalls = [];
+  wakeImpl = async () => {};
+  strandedHook = null;
+  strandedPath = null;
   resumeImpl = async () => {};
   operatorCalls = [];
   operatorImpl = async () => ({ status: 200, body: '{"ok":true}' });
@@ -513,6 +527,7 @@ beforeEach(() => {
     inbox: async () => [],
     agentMessage: async () => {},
     openBrowser: async () => {},
+    panels: async () => [],
     newWorkspace: async (i) => {
       cmuxOpened.push({ name: i.name, cwd: i.cwd, command: i.command });
       const id = `${String(cmuxOpened.length).padStart(8, "0")}-0000-4000-8000-000000000000`;
@@ -614,6 +629,14 @@ beforeEach(() => {
         resumeCalls.push(runId);
         await resumeImpl(runId);
       },
+      wakeRun: async (runId) => {
+        wakeCalls.push(runId);
+        await wakeImpl(runId);
+      },
+      strandedWorktree: async () => {
+        strandedHook?.();
+        return strandedPath;
+      },
       sessionAlive: (seatId) => aliveNow.includes(seatId),
     },
     engine: {
@@ -652,7 +675,10 @@ beforeEach(() => {
         return { ok: true };
       },
     },
-    rules: async () => rulesFail ?? rulesNow,
+    rules: async (repoId) => {
+      rulesRepos.push(repoId);
+      return rulesFail ?? rulesNow;
+    },
     board: {
       edit: async (...args) => {
         editCalls.push(args);
@@ -1124,6 +1150,233 @@ describe("resume_seat", () => {
     const result = await call("resume_seat", { seat: "guido-1", basis: "continue the run" });
 
     expect(result).toEqual({ text: "GUIDO-1 holds no unfinished run to resume.", isError: true });
+  });
+
+  it("wakes a run whose process ended mid-build and left it off its seat, unended", async () => {
+    need(cfg.repos[0]).flightPowers = "superuser";
+    store.upsertRun(
+      run("r-gone", "guido-1", { branch: "feature/x", ticket: "mc#7", loop: { ...NEW_LOOP } }),
+    );
+    store.setSeatSession({ ...row("guido-1", "r-gone"), runId: null, worktree: null });
+    strandedPath = "/wt/guido-1-7";
+
+    const result = await call("resume_seat", { seat: "guido-1", basis: "its process died" });
+
+    expect(result.isError).toBeUndefined();
+    expect(wakeCalls).toEqual(["r-gone"]);
+    // nothing else queues a line for a working run: the woken session is told to carry on, under
+    // a key of its own (the resume key may already be claimed this hub start)
+    expect(store.run("r-gone")?.loop?.pendingLine).toMatchObject({
+      key: expect.stringMatching(/^woke:r-gone:\d+$/),
+      text: strandedWakeLineText,
+    });
+    expect(store.run("r-gone")?.loop?.hold).toMatchObject({
+      worktree: "/wt/guido-1-7",
+      wake: true,
+    });
+  });
+
+  it("does not lift an operator Stop on a stranded run's seat", async () => {
+    need(cfg.repos[0]).flightPowers = "superuser";
+    store.upsertRun(run("r-gone", "guido-1", { branch: "feature/x", loop: { ...NEW_LOOP } }));
+    store.setSeatSession({
+      ...row("guido-1", "r-other"),
+      runId: null,
+      worktree: null,
+      state: "stopped",
+      reason: "operator",
+    });
+    strandedPath = "/wt/guido-1-7";
+
+    const result = await call("resume_seat", { seat: "guido-1", basis: "its process died" });
+
+    expect(result.isError).toBe(true);
+    expect(wakeCalls).toEqual([]);
+    expect(store.run("r-gone")?.loop?.hold).toBeNull();
+  });
+
+  it("reports already starting, writing nothing, when the engine is waking the seat during the lookup", async () => {
+    need(cfg.repos[0]).flightPowers = "superuser";
+    store.upsertRun(run("r-gone", "guido-1", { branch: "feature/x", loop: { ...NEW_LOOP } }));
+    store.setSeatSession({ ...row("guido-1", "r-gone"), runId: null, worktree: null });
+    strandedPath = "/wt/guido-1-7";
+    strandedHook = () =>
+      store.setSeatSession({ ...row("guido-1", "r-gone"), runId: null, state: "starting" });
+
+    const result = await call("resume_seat", { seat: "guido-1", basis: "its process died" });
+
+    expect(result.isError).toBeUndefined();
+    expect(result.text).toContain("already starting");
+    expect(wakeCalls).toEqual([]);
+    expect(store.run("r-gone")?.loop?.hold).toBeNull();
+  });
+
+  it("does not wake when the operator stops the seat during the lookup", async () => {
+    need(cfg.repos[0]).flightPowers = "superuser";
+    store.upsertRun(run("r-gone", "guido-1", { branch: "feature/x", loop: { ...NEW_LOOP } }));
+    store.setSeatSession({ ...row("guido-1", "r-gone"), runId: null, worktree: null });
+    strandedPath = "/wt/guido-1-7";
+    strandedHook = () =>
+      store.setSeatSession({
+        ...row("guido-1", "r-gone"),
+        runId: null,
+        state: "stopped",
+        reason: "operator",
+      });
+
+    const result = await call("resume_seat", { seat: "guido-1", basis: "its process died" });
+
+    expect(result.isError).toBe(true);
+    expect(wakeCalls).toEqual([]);
+    expect(store.run("r-gone")?.loop?.hold).toBeNull();
+  });
+
+  it("does not wake a stranded run that is in another lane", async () => {
+    need(cfg.repos[0]).flightPowers = "superuser";
+    need(cfg.crew).lane = "home";
+    board(card(7, { labels: ["lane:work"] }));
+    store.upsertRun(
+      run("r-gone", "guido-1", { branch: "feature/x", ticket: "mc#7", loop: { ...NEW_LOOP } }),
+    );
+    store.setSeatSession({ ...row("guido-1", "r-gone"), runId: null, worktree: null });
+    strandedPath = "/wt/guido-1-7";
+    const r = await call("resume_seat", { seat: "guido-1", basis: "its process died" });
+
+    expect(r).toEqual({ text: "GUIDO-1 holds no unfinished run to resume.", isError: true });
+    expect(wakeCalls).toEqual([]);
+  });
+
+  it("wakes a working run the engine left off its seat flagged to wake (kind null, worktree set)", async () => {
+    need(cfg.repos[0]).flightPowers = "superuser";
+    store.upsertRun(
+      run("r-gone", "guido-1", {
+        branch: "feature/x",
+        ticket: "mc#7",
+        loop: { ...NEW_LOOP, hold: leaveSeat(null, "/wt/guido-1-7", true) },
+      }),
+    );
+    store.setSeatSession({ ...row("guido-1", "r-gone"), runId: null, worktree: null });
+    strandedPath = "/wt/guido-1-7";
+
+    const result = await call("resume_seat", { seat: "guido-1", basis: "its process died" });
+
+    expect(result.isError).toBeUndefined();
+    expect(wakeCalls).toEqual(["r-gone"]);
+    expect(store.run("r-gone")?.loop?.hold).toMatchObject({
+      worktree: "/wt/guido-1-7",
+      wake: true,
+    });
+  });
+
+  it("a failed wake rolls back only its own hold, leaving a phase the engine wrote meanwhile", async () => {
+    need(cfg.repos[0]).flightPowers = "superuser";
+    store.upsertRun(run("r-gone", "guido-1", { branch: "feature/x", loop: { ...NEW_LOOP } }));
+    store.setSeatSession({ ...row("guido-1", "r-gone"), runId: null, worktree: null });
+    strandedPath = "/wt/guido-1-7";
+    wakeImpl = async (runId) => {
+      const cur = need(store.run(runId)?.loop);
+      store.setRunLoop(runId, { ...cur, phase: "ci", prNumber: 9 });
+      throw new Error("start failed");
+    };
+
+    const result = await call("resume_seat", { seat: "guido-1", basis: "its process died" });
+
+    expect(result.isError).toBe(true);
+    expect(store.run("r-gone")?.loop).toMatchObject({ phase: "ci", prNumber: 9 });
+    expect(store.run("r-gone")?.loop?.hold?.wake).not.toBe(true);
+  });
+
+  it("refuses, writing nothing, when the run is parked while the worktree is looked up", async () => {
+    need(cfg.repos[0]).flightPowers = "superuser";
+    store.upsertRun(run("r-gone", "guido-1", { branch: "feature/x", loop: { ...NEW_LOOP } }));
+    store.setSeatSession({ ...row("guido-1", "r-gone"), runId: null, worktree: null });
+    strandedPath = "/wt/guido-1-7";
+    const parkedHold = {
+      kind: "flight" as const,
+      reason: "parked",
+      ended: false,
+      worktree: null,
+      wake: false,
+    };
+    const parkedLoop = { ...NEW_LOOP, hold: parkedHold };
+    strandedHook = () => store.setRunLoop("r-gone", parkedLoop);
+
+    const result = await call("resume_seat", { seat: "guido-1", basis: "its process died" });
+
+    expect(result.isError).toBe(true);
+    expect(wakeCalls).toEqual([]);
+    expect(store.run("r-gone")?.loop).toEqual(parkedLoop);
+  });
+
+  it("skips an older held or non-working run to wake the stranded working one", async () => {
+    need(cfg.repos[0]).flightPowers = "superuser";
+    store.upsertRun(
+      run("r-ci", "guido-1", {
+        seq: 1,
+        startedAt: NOW - 1000,
+        loop: { ...NEW_LOOP, phase: "ci", hold: leaveSeat(null, "/wt/ci", true) },
+      }),
+    );
+    store.upsertRun(
+      run("r-gone", "guido-1", { seq: 2, branch: "feature/x", loop: { ...NEW_LOOP } }),
+    );
+    store.setSeatSession({ ...row("guido-1", "r-gone"), runId: null, worktree: null });
+    strandedPath = "/wt/guido-1-7";
+
+    const result = await call("resume_seat", { seat: "guido-1", basis: "its process died" });
+
+    expect(result.isError).toBeUndefined();
+    expect(wakeCalls).toEqual(["r-gone"]);
+  });
+
+  it("wakes the stranded run, not an older run the engine set aside", async () => {
+    need(cfg.repos[0]).flightPowers = "superuser";
+    store.upsertRun(
+      run("r-aside", "guido-1", {
+        seq: 1,
+        startedAt: NOW - 1000,
+        loop: {
+          ...NEW_LOOP,
+          hold: { kind: null, reason: null, ended: false, worktree: "/wt/aside", wake: false },
+        },
+      }),
+    );
+    store.upsertRun(
+      run("r-gone", "guido-1", { seq: 2, branch: "feature/x", loop: { ...NEW_LOOP } }),
+    );
+    store.setSeatSession({ ...row("guido-1", "r-gone"), runId: null, worktree: null });
+    strandedPath = "/wt/guido-1-7";
+
+    const result = await call("resume_seat", { seat: "guido-1", basis: "its process died" });
+
+    expect(result.isError).toBeUndefined();
+    expect(wakeCalls).toEqual(["r-gone"]);
+  });
+
+  it("refuses a stranded run when the machine has no headroom", async () => {
+    need(cfg.repos[0]).flightPowers = "superuser";
+    store.upsertRun(run("r-gone", "guido-1", { branch: "feature/x", loop: { ...NEW_LOOP } }));
+    store.setSeatSession({ ...row("guido-1", "r-gone"), runId: null, worktree: null });
+    strandedPath = "/wt/guido-1-7";
+    store.addMachineSample({
+      at: NOW,
+      cpuPct: null,
+      cores: 8,
+      memUsedBytes: 1,
+      memTotalBytes: 2,
+      diskFreeBytes: 20 * 1024 ** 3,
+      diskTotalBytes: 100 * 1024 ** 3,
+      swapUsedBytes: 1,
+      swapTotalBytes: 100,
+      memoryPressureFreePct: 9,
+      agents: null,
+    });
+
+    const result = await call("resume_seat", { seat: "guido-1", basis: "its process died" });
+
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("insufficient headroom");
+    expect(wakeCalls).toEqual([]);
   });
 
   it("refuses a seat that is not a build or plan seat in FLIGHT's session", async () => {
@@ -2478,6 +2731,25 @@ describe("start_seat", () => {
       expect(grants()).toEqual([]);
     });
 
+    it("grants a nested protected file to a Codex seat, and refuses it for a Claude seat", async () => {
+      withPaths("Paths: studio/vitest.config.ts");
+      const nested = { paths: ["studio/vitest.config.ts"] };
+      expect(await start(nested)).toEqual(
+        refused(
+          grantUngrantableText(
+            "studio/vitest.config.ts",
+            pathGrantProblem("studio/vitest.config.ts") as string,
+          ),
+        ),
+      );
+      expect(grants()).toEqual([]);
+      need(cfg.accounts[0]).vendor = "codex";
+      expect((await start(nested)).isError).toBeUndefined();
+      expect(grants().map((d) => d.decision)).toEqual([
+        grantDecisionText("mc#7", ["studio/vitest.config.ts"]),
+      ]);
+    });
+
     it("refuses a file that cannot be granted", async () => {
       withPaths("Paths: .github/workflows/ci.yml");
       const why = pathGrantProblem(".github/workflows/ci.yml") as string;
@@ -2860,6 +3132,29 @@ describe("start_seat", () => {
       board(sc(7, { labels: ["area:server"] }), sc(5, { closed: true }), sc(6));
       fetchImpl = async (n) => ticket(n, { body: `${DONE}Depends on #5, #6\n` });
       await nothingStarted(waitsOnText("mc#7", ["mc#6"]));
+    });
+
+    it("7a: a Depends on issue with no board card is read from GitHub: closed starts, open refuses", async () => {
+      clearDependencyStateCache();
+      board(sc(7, { labels: ["area:server"] }));
+      fetchImpl = async (n) =>
+        n === 88
+          ? ticket(n, { state: "closed" })
+          : n === 89
+            ? ticket(n, { state: "open" })
+            : ticket(n, { body: `${DONE}Depends on #88\n` });
+      expect((await start()).isError).toBeUndefined();
+      expect(startCalls).toHaveLength(1);
+      expect(fetchCalls).toContain(88);
+      startCalls = [];
+      fetchImpl = async (n) =>
+        n === 88
+          ? ticket(n, { state: "closed" })
+          : n === 89
+            ? ticket(n, { state: "open" })
+            : ticket(n, { body: `${DONE}Depends on #89\n` });
+      await nothingStarted(waitsOnText("mc#7", ["mc#89"]));
+      expect(fetchCalls).toContain(89);
     });
 
     it("7b: a Depends on line the card stores, naming the dependency and its PR", async () => {
@@ -3938,7 +4233,7 @@ describe("allow_dependency", () => {
   it("refuses another file than a manifest or lockfile, and one the crew's rules run from", async () => {
     const r = await call("allow_dependency", A({ files: ["tsconfig.json"] }));
     expect(r).toEqual({
-      text: "Not allowed: tsconfig.json: only a package.json or pnpm-lock.yaml can be allowed.",
+      text: "Not allowed: tsconfig.json: only a package.json, pnpm-lock.yaml, pyproject.toml or uv.lock can be allowed.",
       isError: true,
     });
     expect((await call("allow_dependency", A({ files: [".github/package.json"] }))).isError).toBe(
@@ -8146,6 +8441,169 @@ describe("superuser housekeeping", () => {
     });
     expect(other).toEqual(refused("Run is in another lane."));
     expect(holdCalls).toEqual([]);
+  });
+  it("merge_pr clears an awaiting-flight run in another repo when given its repo", async () => {
+    elevated();
+    need(cfg.repos[1]).flightPowers = "superuser";
+    cfg.crew?.sessions.push({
+      id: "s3",
+      repoId: "other",
+      checkout: "/tmp/none/clone3",
+      seats: [seat("guido-3", "GUIDO", { area: ["src/**"] })],
+    });
+    live("guido-3", "r-other", {
+      repoId: "other",
+      branch: "o/9",
+      ticket: "other#9",
+      loop: {
+        ...NEW_LOOP,
+        phase: "review",
+        prNumber: 12,
+        awaitingFlight: SHA,
+        touches: { sha: SHA, paths: ["CLAUDE.md"] },
+      },
+    });
+    store.replacePullRequests(
+      "other",
+      [
+        {
+          repoId: "other",
+          number: 12,
+          title: "Ready",
+          url: "u",
+          branch: "o/9",
+          ticket: "other#9",
+          state: "open",
+          isDraft: false,
+          review: null,
+          ci: "passing",
+          createdAt: NOW,
+          updatedAt: NOW,
+          mergedAt: null,
+          headSha: SHA,
+          mergeable: "MERGEABLE",
+        },
+      ],
+      NOW,
+    );
+    ghImpl = async (a) => ({
+      code: 0,
+      stdout:
+        a[0] === "pr" && a[1] === "view"
+          ? JSON.stringify({
+              author: { login: "me" },
+              isCrossRepository: false,
+              headRefOid: SHA,
+              headRefName: "o/9",
+            })
+          : "",
+      stderr: "",
+    });
+    // without the repo, the PR is looked up in FLIGHT's own repo and is not found
+    expect(await call("merge_pr", { pr: 12 })).toHaveProperty("isError", true);
+    expect(clearanceCalls).toEqual([]);
+    const result = await call("merge_pr", { pr: 12, repo: "other" });
+    expect(result).not.toHaveProperty("isError", true);
+    expect(clearanceCalls).toEqual([["r-other", SHA]]);
+    expect(ghCalls.some((a) => a.includes("--repo=o/other"))).toBe(true);
+    expect(await call("merge_pr", { pr: 12, repo: "nope" })).toHaveProperty("isError", true);
+  });
+  it("merge_pr merges an eligible outside PR in another repo, and touches nothing in FLIGHT's own", async () => {
+    elevated();
+    const other = need(cfg.repos[1]);
+    other.flightPowers = "superuser";
+    other.autonomy = "merge";
+    rulesNow = { ...DEFAULT_REPO_RULES, hardRules: [], hardRulesSet: true };
+    const outside = {
+      repoId: "other",
+      number: 12,
+      title: "Outside",
+      url: "u",
+      branch: "person/change",
+      base: "main",
+      ticket: null,
+      state: "open" as const,
+      isDraft: false,
+      review: null,
+      ci: "passing" as const,
+      createdAt: NOW,
+      updatedAt: NOW,
+      mergedAt: null,
+      headSha: SHA,
+      mergeable: "MERGEABLE" as const,
+    };
+    store.replacePullRequests("other", [outside], NOW);
+    // the same number in FLIGHT's own repo: a regression would find this one
+    store.replacePullRequests("mc", [{ ...outside, repoId: "mc", branch: "person/own" }], NOW);
+    const reviewId = store.requestReview({
+      authorRunId: externalReviewKey("other", 12),
+      repoId: "other",
+      seatId: "retro-1",
+      prNumber: 12,
+      sha: SHA,
+      epoch: 0,
+      attempt: 1,
+      round: 1,
+      at: NOW,
+    });
+    if (reviewId === null) throw new Error("review was not queued");
+    store.setReviewState(reviewId, ["queued"], "running", { at: NOW, runId: "retro:review" });
+    store.recordFindings(reviewId, "retro:review", {
+      verdict: { spec: "pass", quality: "pass" },
+      summary: "Checked.",
+      findings: [],
+      at: NOW,
+    });
+    let merged = false;
+    const facts = {
+      headRefOid: SHA,
+      baseRefOid: SHA_B,
+      changedFiles: 1,
+      reviewDecision: "",
+      mergeable: "MERGEABLE",
+      closingIssuesReferences: [],
+      statusCheckRollup: [
+        { __typename: "CheckRun", name: "check", status: "COMPLETED", conclusion: "SUCCESS" },
+        { __typename: "StatusContext", context: "mc/review", state: "SUCCESS" },
+      ],
+    };
+    const wire = {
+      number: 12,
+      state: "open",
+      draft: false,
+      title: "Outside",
+      body: "Outside.",
+      labels: [],
+      head: { sha: SHA, ref: "person/change", repo: { full_name: "o/other" } },
+      base: { ref: "main", repo: { full_name: "o/other", default_branch: "main" } },
+    };
+    ghImpl = async (a) => {
+      let value: unknown;
+      if (a[0] === "pr" && a[1] === "merge") {
+        merged = true;
+        value = {};
+      } else if (a.includes("--json=state,headRefOid"))
+        value = { state: merged ? "MERGED" : "OPEN", headRefOid: SHA };
+      else if (a[0] === "pr") value = facts;
+      else if (a[1]?.includes("/files?"))
+        value = [[{ filename: "src/example.ts", status: "modified" }]];
+      else value = wire;
+      return { code: 0, stdout: JSON.stringify(value), stderr: "" };
+    };
+    const result = await call("merge_pr", { pr: 12, repo: "other" });
+    expect(result).not.toHaveProperty("isError", true);
+    expect(result.text).toContain("Merged external PR #12");
+    expect(ghCalls.find((a) => a[0] === "pr" && a[1] === "merge")).toEqual([
+      "pr",
+      "merge",
+      "12",
+      "--repo=o/other",
+      "--merge",
+      `--match-head-commit=${SHA}`,
+    ]);
+    expect(ghCalls.some((a) => a.some((x) => x.includes("o/mc")))).toBe(false);
+    expect(new Set(rulesRepos)).toEqual(new Set(["other"]));
+    expect(clearanceCalls).toEqual([]);
   });
   it("refused reruns cost no shared budget", async () => {
     elevated();
@@ -12880,5 +13338,144 @@ describe("FLIGHT acts in every crew session (#2323)", () => {
     const r = await call("start_seat", { seat: "guido-3", issue: 9, basis: "ready" });
     expect(r.text).not.toMatch(/not a seat/);
     expect(fetchRepos.every((repo) => repo === "o/other" || repo === "other")).toBe(true);
+  });
+});
+
+describe("questions FLIGHT may not take to the operator (#2544)", () => {
+  const ORDER =
+    "Operator order 5 Dec 2026 19:50: FLIGHT decides operator-decision and needs-design tickets itself from the specs, docs/settled-decisions.md and this direction, records the decision on the ticket, and builds it; never ask the operator.";
+  const CUTOVER =
+    "The studio work list in the autonomy-engine repo is finished, so its two developers have sat idle for about a day. The only work left is the cutover you kept for yourself: make the studio the repo's front door, and set the old engine aside without deleting it. Should the crew do the cutover now, or keep those developers idle until you set new work?";
+  const call = (name: string, a: object) => need(tools.find((t) => t.name === name)).call(ctx(), a);
+  /** comms:14247 as it reached Needs you: FLIGHT's raw question to CAPCOM, with no ticket. */
+  const raise = () => {
+    nowMs = COMMS_OPEN_ITEM_ROLLOUT_CUTOFF_AT + 60 * 60_000;
+    const message = store.addComms({
+      at: nowMs - 50 * 60_000,
+      from: "flight-1",
+      to: "CAPCOM",
+      ticket: null,
+      text: CUTOVER,
+      label: "question",
+    });
+    if (message === null) throw new Error("message was not stored");
+    return `comms-open:${message.id}`;
+  };
+  const brief = (
+    key: string,
+    over: {
+      ask?: string;
+      why?: "product-direction" | "money";
+      links?: object[];
+      labels?: string[];
+    } = {},
+  ) => {
+    // the cutover ticket on the board, with the labels the case gives it
+    board(card(7, { title: "Cut over to the studio", priority: "P1", labels: over.labels ?? [] }));
+    return call("brief_item", {
+      key,
+      ...(over.links ? { links: over.links } : {}),
+      for: "operator",
+      assessment: "The studio work list is finished and two developers are idle.",
+      ask: over.ask ?? "Should the crew do the cutover now?",
+      recommendation: "Do the cutover now.",
+      basis: "The studio work list.",
+      ticket: "mc#7",
+      ...operatorDecisionFields({ kind: "record-decision" }, over.why ?? "product-direction"),
+    });
+  };
+  const direct = () => {
+    need(cfg.repos[0]).guidance = {
+      priority: [],
+      milestone: [],
+      labels: [],
+      labelMode: "any",
+      avoid: [],
+      direction: `Work the studio list first.\n${ORDER}`,
+    };
+  };
+
+  it("briefs the question where the repo's direction gives FLIGHT no such order", async () => {
+    live("flight-1", "r-flight");
+    const key = raise();
+    expect(await brief(key)).not.toHaveProperty("isError", true);
+  });
+
+  it.each(["operator-decision", "needs-design"])(
+    "refuses the cutover question on a %s ticket where the direction gives that label to FLIGHT, quoting the order",
+    async (label) => {
+      live("flight-1", "r-flight");
+      direct();
+      const key = raise();
+      const refused = await brief(key, { labels: ["area:server", label] });
+      expect(refused).toHaveProperty("isError", true);
+      expect(refused.text).toContain(label);
+      expect(refused.text).toContain(`"${ORDER}"`);
+      expect(store.briefs().get(key)).toBeUndefined();
+    },
+  );
+
+  it("briefs a question on a ticket whose labels the order does not name", async () => {
+    live("flight-1", "r-flight");
+    direct();
+    expect(await brief(raise(), { labels: ["bug"] })).not.toHaveProperty("isError", true);
+  });
+
+  it("still takes an operator-only reason to the operator under that order", async () => {
+    live("flight-1", "r-flight");
+    direct();
+    expect(
+      await brief(raise(), { why: "money", labels: ["operator-decision"] }),
+    ).not.toHaveProperty("isError", true);
+  });
+
+  it("briefs a money question that mentions the GitHub workflow minutes", async () => {
+    live("flight-1", "r-flight");
+    expect(
+      await brief(raise(), {
+        why: "money",
+        ask: "Should we pay for the GitHub workflow minutes upgrade at $40 a month?",
+      }),
+    ).not.toHaveProperty("isError", true);
+  });
+
+  it("briefs a product question about the review workflow page, which names no file", async () => {
+    live("flight-1", "r-flight");
+    expect(
+      await brief(raise(), {
+        ask: "Should the HUD's review workflow page show the reviewer's verdict first?",
+      }),
+    ).not.toHaveProperty("isError", true);
+  });
+
+  it("quotes the order whole when it starts the direction", () => {
+    const order = "FLIGHT decides operator-decision tickets itself; never ask the operator.";
+    expect(flightDecidesOrder(order)).toBe(order);
+    expect(flightDecidesOrder(`Intro line.\n${order}`)).toBe(order);
+    expect(flightDecidesOrder(`Work the list. ${order} Then rest.`)).toBe(order);
+  });
+
+  it("sends a question about a protected workflow file to the controller, not Needs you", async () => {
+    live("flight-1", "r-flight");
+    const key = raise();
+    // the question says it in words; the file is in its link
+    const refused = await brief(key, {
+      ask: "May the crew change the review workflow so the gate reads the new label?",
+      links: [
+        {
+          label: "The review workflow",
+          url: "https://github.com/o/mc/blob/main/.github/workflows/review.yml",
+        },
+      ],
+    });
+    expect(refused).toHaveProperty("isError", true);
+    expect(refused.text).toContain("CONTROLLER");
+    expect(refused.text).toContain(".github/workflows/review.yml");
+    expect(store.briefs().get(key)).toBeUndefined();
+    expect(
+      needsYouItems(attentionItems(cfg, store, nowMs)).some(
+        (item) => item.key === key && item.brief?.for === "operator",
+      ),
+    ).toBe(false);
   });
 });

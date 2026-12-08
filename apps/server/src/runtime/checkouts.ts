@@ -2017,12 +2017,13 @@ export async function reinstallTrimmed(
 
 /**
  * Removes a run's worktree. Refuses one with uncommitted changes unless `force` (the run is over
- * and its work is on the branch); never deletes the branch, which holds the run's commits.
+ * and its work is on the branch). Keeps the branch, which holds the run's commits, unless
+ * `deleteBranch` names it: the caller's word that the run's PR merged or closed.
  */
 export async function removeCheckout(
   checkout: string,
   path: string,
-  opts: { force?: boolean } = {},
+  opts: { force?: boolean; deleteBranch?: string } = {},
 ): Promise<void> {
   const common = await realpath(join(checkout, ".git")).catch(() => {
     throw new CheckoutError("checkout", CHECKOUT_TEXT);
@@ -2041,6 +2042,13 @@ export async function removeCheckout(
     timeoutMs: CREW_GIT_SLOW_MS,
   });
   await removeCodexPnpmStore(path);
+  if (opts.deleteBranch !== undefined && opts.deleteBranch !== "") {
+    // a branch git will not drop (checked out elsewhere, already gone) stays; the sweep looks again
+    await crewGit(checkout, ["branch", "-D", "--", opts.deleteBranch], common, {
+      gitDir: common,
+      timeoutMs: CREW_GIT_SLOW_MS,
+    }).catch(() => {});
+  }
 }
 
 export interface ScratchInput {

@@ -175,7 +175,7 @@ import { defined } from "./defined.ts";
 
 const START = Date.parse("2026-10-21T10:00:00Z");
 const HUB = START + 30 * 60_000;
-const REPO = "mc";
+let REPO = "mc";
 const SEAT = "guido-1";
 const RETRO = "retro-1";
 const KNOWN_SEATS = [SEAT, RETRO, "guido-2", "retro-2", "retro-cx"];
@@ -3885,22 +3885,23 @@ describe("FLIGHT settles a ruling", () => {
     });
   };
 
-  it.each(["pending", "failing"] as const)(
-    "accepts a moved head whose only %s check is not required",
-    async (state) => {
-      await ruled();
-      optional(state, SHA_B);
-      expect(await accept()).toEqual({ kind: "accepted", sha: SHA_B });
-      expect(loopOf()).toMatchObject({ phase: "review", ciFailedSha: null, hold: null });
-    },
-  );
+  it("accepts a moved head whose only pending check is not required", async () => {
+    await ruled();
+    optional("pending", SHA_B);
+    expect(await accept()).toEqual({ kind: "accepted", sha: SHA_B });
+    expect(loopOf()).toMatchObject({ phase: "review", ciFailedSha: null, hold: null });
+  });
 
-  it("accepts the ruled head once its required checks pass, though an optional one still fails", async () => {
+  it("does not accept a moved head with a failing check that is not required", async () => {
+    await ruled();
+    optional("failing", SHA_B);
+    expect((await accept()).kind).not.toBe("accepted");
+  });
+
+  it("does not accept the ruled head while an optional check still fails", async () => {
     await ruled();
     optional("failing");
-    expect(await accept()).toEqual({ kind: "accepted", sha: SHA });
-    expect(loopOf()).toMatchObject({ phase: "review", ciFailedSha: null, hold: null });
-    expect(h.rulingReruns).toEqual([]);
+    expect((await accept()).kind).not.toBe("accepted");
   });
 
   it("accepts a ruling whose same head went green on its own, with no re-run asked for", async () => {
@@ -5292,11 +5293,30 @@ describe("the engine runs reviews", () => {
         file: "apps/server/src/example.ts",
         line: 4,
         summary: "Reject the empty value.",
-        scenario: "The bot found an empty request value.",
+        scenario: "The bot found an empty request value.\nBot check: https://ci.example/review",
         fix: "Reject it at the boundary.",
       },
     ]);
     expect(h.sent[0]?.text).toContain("Reject the empty value.");
+    // the check's log stays as a fallback to the bot's own text
+    expect(h.sent[0]?.text).toContain("Bot check: https://ci.example/review");
+  });
+
+  it("marks a green draft ready on a repo-bot repo with superuser powers, before any verdict", async () => {
+    const repo = need(config.repos[0]);
+    repo.review = {
+      kind: "repo-bot",
+      check: "Claude Code Review",
+      verdict: "comment",
+      actor: "claude[bot]",
+    };
+    repo.flightPowers = "superuser";
+    report();
+    await h.engine.reconcileRun(RUN);
+    setPr({ ci: "passing", isDraft: true });
+    await h.engine.reconcileRun(RUN);
+    await vi.waitFor(() => expect(h.steps).toEqual(["ready"]));
+    expect(h.steps).not.toContain("merge");
   });
 
   it("reviewerOf prefers the review seat with the profile's role, else the first", () => {
@@ -7932,6 +7952,28 @@ describe("the engine runs reviews", () => {
       expect(h.sent.at(-1)?.text).not.toContain("found 0");
     });
 
+    it("FLIGHT's rework carries the class step, and the bot self-review only on a repo-bot repo", async () => {
+      need(config.repos[0]).flightPowers = "superuser";
+      await toReview();
+      await h.engine.reconcileRun(RUN);
+      reported(first().id, [finding("Important")]);
+      await h.engine.reconcileRun(RUN);
+      const park = () =>
+        setLoop({
+          phase: "parked",
+          hold: { kind: "review", reason: "cap", ended: false, worktree: null, wake: false },
+        });
+      park();
+      expect(await operate(RUN, "FLIGHT", { kinds: ["review"], action: "rework" })).toBe(true);
+      expect(h.sent.at(-1)?.text).toContain("whole class of each finding");
+      expect(h.sent.at(-1)?.text).not.toContain("BLOCKING or WARNING");
+      need(config.repos[0]).review = { kind: "repo-bot", check: "claude-review", verdict: "check" };
+      park();
+      expect(await operate(RUN, "FLIGHT", { kinds: ["review"], action: "rework" })).toBe(true);
+      expect(h.sent.at(-1)?.text).toContain("whole class of each finding");
+      expect(h.sent.at(-1)?.text).toContain("BLOCKING or WARNING");
+    });
+
     it("grants reworks on one head without a limit, and appends FLIGHT's fix list", async () => {
       need(config.repos[0]).flightPowers = "superuser";
       await toReview();
@@ -9421,6 +9463,53 @@ describe("the engine runs reviews", () => {
       expect(sentKeys()).toEqual([wakeDue(first().id)]);
     });
 
+    it("a repo-bot review split into several findings stays reported and wakes the set-aside run once", async () => {
+      const repo = need(config.repos[0]);
+      repo.review = {
+        kind: "repo-bot",
+        check: "Claude Code Review",
+        verdict: "comment",
+        actor: "claude[bot]",
+      };
+      h.asideOn = true;
+      seatIdle(RUN);
+      store.setSeatSession({ ...need(store.seatSession(SEAT)), worktree: WT });
+      report();
+      await h.engine.reconcileRun(RUN);
+      const part = (n: number) => ({
+        file: "apps/server/src/example.ts",
+        line: n,
+        summary: `Part ${n} of 2`,
+        scenario: "The bot found a problem.",
+        fix: "Fix it.",
+      });
+      setPr({
+        ci: "passing",
+        checks: [
+          {
+            name: "Claude Code Review",
+            state: "passing",
+            kind: "check",
+            conclusion: "success",
+            attempt: 1,
+            url: null,
+          },
+        ],
+        repoBotReview: {
+          actor: "claude[bot]",
+          sha: SHA,
+          verdict: "changes",
+          findings: [part(1), part(2)],
+        },
+      });
+      await h.engine.reconcileRun(RUN);
+      expect(h.asides).toEqual([RUN]);
+      for (let i = 0; i < 4; i++) await h.engine.reconcileRun(RUN);
+      expect(reviewRows()).toMatchObject([{ seatId: "repo-bot", state: "reported", blocking: 2 }]);
+      expect(h.wakes).toEqual([RUN]);
+      expect(h.sent).toHaveLength(1);
+    });
+
     it("waits for a busy seat, and comes back when the other run ends", async () => {
       await setAside();
       h.wakeError = new SupervisorError(409, "GUIDO-1 already has a run");
@@ -10220,5 +10309,106 @@ describe("designFailedIn: the head's last design verdict", () => {
         }),
       ),
     ).toBe(true);
+  });
+});
+
+describe("a crew run in a second repo", () => {
+  const SECOND = "ebull";
+
+  beforeEach(async () => {
+    // the shared setup built the run in the first repo: build it again in the second
+    h.engine.stop();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+    REPO = SECOND;
+    dir = mkdtempSync(join(tmpdir(), "mc-engine-"));
+    store = new Store(join(dir, "mc.sqlite"));
+    config = makeConfig();
+    config.crew?.sessions[0]?.seats.push({
+      id: RETRO,
+      role: "RETRO",
+      mode: "scratch",
+      accountId: "claude-main",
+      model: "opus",
+      area: [],
+    });
+    store.replaceBoard(REPO, [item()]);
+    store.upsertRun(run());
+    seatIdle(RUN);
+    h = harness();
+    await h.engine.tick();
+    h.moves.length = 0;
+  });
+
+  afterEach(() => {
+    REPO = "mc";
+  });
+
+  it("sends the seat the numbered findings of a blocking review", async () => {
+    report();
+    await h.engine.reconcileRun(RUN);
+    setPr({ ci: "passing" });
+    await h.engine.reconcileRun(RUN);
+    await h.engine.tick();
+    store.setSeatTurnStarted(SEAT, clock);
+    clock += MIN;
+    const id = defined(store.reviewsOfRun(RUN)[0]).id;
+    const reviewRun = defined(store.review(id)?.runId);
+    expect(
+      store.recordFindings(id, reviewRun, {
+        verdict: { spec: "pass", quality: "fail" },
+        summary: "broken",
+        findings: [
+          {
+            severity: "Important",
+            file: "apps/a.ts",
+            line: 3,
+            summary: "a Important thing",
+            scenario: "it breaks",
+            fix: "change it",
+          },
+        ],
+        at: clock,
+      }),
+    ).toBe(true);
+    for (const l of h.listeners) l({ kind: "findings", seatId: RETRO, runId: reviewRun });
+    for (const l of h.listeners) l({ kind: "idle", seatId: SEAT, runId: RUN, resumed: false });
+    await h.engine.reconcileRun(RUN);
+    expect(h.sent[0]?.key).toBe(`fix:${RUN}:0:${id}`);
+    expect(h.sent[0]?.text).toContain("1. [Important] apps/a.ts:3 — a Important thing");
+  });
+
+  it("wakes a run set aside and sends its seat the findings", async () => {
+    h.asideOn = true;
+    seatIdle(RUN);
+    store.setSeatSession({ ...defined(store.seatSession(SEAT)), worktree: join("/", "wt-aside") });
+    report();
+    await h.engine.reconcileRun(RUN);
+    setPr({ ci: "passing" });
+    await h.engine.reconcileRun(RUN);
+    await vi.waitFor(() => expect(h.asides).toEqual([RUN]));
+    const id = defined(store.reviewsOfRun(RUN)[0]).id;
+    const reviewRun = defined(store.review(id)?.runId);
+    expect(
+      store.recordFindings(id, reviewRun, {
+        verdict: { spec: "pass", quality: "fail" },
+        summary: "broken",
+        findings: [
+          {
+            severity: "Important",
+            file: "apps/a.ts",
+            line: 3,
+            summary: "a Important thing",
+            scenario: "it breaks",
+            fix: "change it",
+          },
+        ],
+        at: clock,
+      }),
+    ).toBe(true);
+    for (const l of h.listeners) l({ kind: "findings", seatId: RETRO, runId: reviewRun });
+    await vi.waitFor(() => expect(h.sent[0]?.key).toBe(`fix:${RUN}:0:${id}`));
+    expect(h.wakes).toEqual([RUN]);
+    expect(h.sent[0]?.text).toContain("1. [Important] apps/a.ts:3 — a Important thing");
   });
 });

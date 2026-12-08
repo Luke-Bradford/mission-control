@@ -6,6 +6,7 @@ import {
   CI_RERUN_FAILED_EVENT_PREFIX,
   FLIGHT_MAIN_SETTING,
   type Run,
+  WAITING_OPERATOR_LABEL,
 } from "@mc/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { prView } from "../../web/test/fixtures.ts";
@@ -96,6 +97,25 @@ describe("the AUDIT pack", () => {
     // an outside title is data: wrapped, never loose text
     expect(pack.prs[0].title).toContain("<pasted_content");
     expect(pack.previous).toBeNull();
+  });
+
+  it("counts every open ticket on the board, Blocked and In review too, not only the startable ones", () => {
+    store.replaceBoard("mc", [
+      card(1, "Backlog", NOW - HOUR),
+      card(2, "Blocked", NOW - HOUR),
+      card(3, "Blocked", NOW - HOUR),
+      card(4, "In review", NOW - HOUR),
+      card(5, "In review", NOW - HOUR),
+      { ...card(6, "Ready", NOW - HOUR), labels: [WAITING_OPERATOR_LABEL] },
+      { ...card(7, "Done", NOW - HOUR), closed: true },
+    ]);
+    const pack = JSON.parse(
+      buildAuditPack({ config: auditConfig(), store, busy: [], now: NOW, seatId: SEAT }),
+    );
+    expect(pack.board.open).toBe(6);
+    expect(pack.board.byColumn).toEqual({ Backlog: 1, Blocked: 2, "In review": 2, Ready: 1 });
+    // what FLIGHT may start stays visible as its own figure
+    expect(pack.board.startable).toBe(1);
   });
 
   it("carries FLIGHT's repeated decisions, scope findings and thrown-away reviews", () => {
@@ -260,6 +280,63 @@ describe("the AUDIT pack", () => {
 
     const pack = JSON.parse(buildAuditPack({ config, store, busy: [], now: NOW, seatId: SEAT }));
     expect(pack.flightMissing).toBe(true);
+  });
+
+  it("fills a session with no FLIGHT seat from its own repo, FLIGHT sitting in another session", () => {
+    const base = auditConfig();
+    const first = base.crew?.sessions[0];
+    if (first === undefined || base.crew === undefined) throw new Error("fixture");
+    const config = {
+      ...base,
+      repos: [...base.repos, { ...base.repos[0], id: "eb", github: "o/eb" }],
+      crew: {
+        ...base.crew,
+        sessions: [
+          first,
+          {
+            id: "s2",
+            repoId: "eb",
+            checkout: "/tmp/none/clone2",
+            seats: [
+              { id: "guido-9", role: "GUIDO", accountId: "main", model: "sonnet", area: [] },
+              { id: "audit-2", role: "AUDIT", accountId: "main", model: "opus", area: [] },
+            ],
+          },
+        ],
+      },
+    } as CcConfig;
+    store.replaceBoard(
+      "eb",
+      Array.from({ length: 3 }, (_, i) => card(i + 1, "Backlog", NOW - HOUR)),
+    );
+    store.replaceBoard("mc", [card(1, "Ready", NOW - HOUR)]);
+    const pr = (repoId: string, number: number) => ({
+      repoId,
+      number,
+      title: `pr ${number}`,
+      url: "",
+      branch: `issue-${number}`,
+      ticket: null,
+      state: "open" as const,
+      isDraft: false,
+      review: null,
+      ci: "passing" as const,
+      createdAt: NOW - HOUR,
+      updatedAt: NOW - HOUR,
+      mergedAt: null,
+      headSha: "abc",
+      mergeable: null,
+    });
+    store.upsertPullRequests("eb", [pr("eb", 7)], NOW);
+    store.upsertPullRequests("mc", [pr("mc", 8)], NOW);
+    const pack = JSON.parse(
+      buildAuditPack({ config, store, busy: [], now: NOW, seatId: "audit-2" }),
+    );
+    expect(pack.flightMissing).toBe(false);
+    expect(pack.repo).toBe("eb");
+    expect(pack.seats.map((s: { id: string }) => s.id).sort()).toEqual(["audit-2", "guido-9"]);
+    expect(pack.board.open).toBe(3);
+    expect(pack.prs.map((p: { pr: number }) => p.pr)).toEqual([7]);
   });
 });
 

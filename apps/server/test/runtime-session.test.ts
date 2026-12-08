@@ -151,6 +151,27 @@ describe("startSession against the fake CLI", () => {
     expect(readFileSync(transcript, "utf8")).toContain('"gh":"[redacted]"');
   });
 
+  it.each([
+    ["MCPFAIL", "mcp-load-failed"],
+    ["MCPPENDING", "mcp-load-pending"],
+  ])("an init line listing mc as %s sends %s as well as init", async (word, kind) => {
+    const { s, events, until } = start();
+    await s.ready;
+    s.send(word);
+    await until(isResult);
+    expect(kinds(events)).toContain("init");
+    const hit = events.find((e) => e.kind === kind);
+    expect(hit).toEqual(kind === "mcp-load-failed" ? { kind, servers: ["mc"] } : { kind });
+  });
+
+  it("an init line with no failed mc sends no mcp-load event", async () => {
+    const { s, events, until } = start();
+    await s.ready;
+    s.send("hello");
+    await until(isResult);
+    expect(kinds(events).filter((k) => k.startsWith("mcp-load"))).toEqual([]);
+  });
+
   it("a turn emits init, turn-start and result, and the transcript holds every line", async () => {
     const { s, events, until } = start();
     expect(s.alive).toBe(true);

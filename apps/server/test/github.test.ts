@@ -2,9 +2,11 @@ import {
   type BoardItem,
   columnOf,
   FLIGHT_MAIN_SETTING,
+  fixText,
   hudColumnOf,
   PR_MAX_PAGES,
   PR_PAGE_SIZE,
+  type PrCheck,
 } from "@mc/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -24,6 +26,7 @@ import {
   makeGql,
   missingScopeLine,
   parseChecks,
+  prCiVerdict,
   projectUrlOf,
   sweepPullRequests,
 } from "../src/collectors/github.ts";
@@ -1892,6 +1895,189 @@ describe("collectGithub pull requests", () => {
     });
   });
 
+  it("accepts a newest bot comment without the head SHA when it was posted after the head commit", async () => {
+    const head = "a".repeat(40);
+    const botRepo = {
+      ...repo,
+      review: {
+        kind: "repo-bot" as const,
+        check: "Claude Code Review",
+        verdict: "comment" as const,
+        actor: "claude[bot]",
+      },
+    };
+    const { gql } = stub({
+      prPages: [
+        prPage([
+          pull(10, {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    oid: head,
+                    committedDate: "2026-01-01T10:00:00Z",
+                    statusCheckRollup: {
+                      state: "SUCCESS",
+                      contexts: { nodes: [checkRun("Claude Code Review", "SUCCESS")] },
+                    },
+                  },
+                },
+              ],
+            },
+            comments: {
+              nodes: [
+                {
+                  author: { login: "claude[bot]" },
+                  createdAt: "2026-01-01T09:00:00Z",
+                  body: "Approved (before the push)",
+                },
+                {
+                  author: { login: "claude[bot]" },
+                  createdAt: "2026-01-01T10:05:00Z",
+                  body: "Not approved\nWARNING: validate input\nNITPICK: rename x",
+                },
+              ],
+            },
+          }),
+        ]),
+      ],
+    });
+    await collectGithub(botRepo, store, gql, NOW);
+    const review = prs()[0]?.repoBotReview;
+    expect(review).toMatchObject({ actor: "claude[bot]", sha: head, verdict: "changes" });
+    expect(review?.findings[0]?.scenario).toContain("WARNING: validate input");
+    expect(review?.findings[0]?.scenario).toContain("NITPICK: rename x");
+  });
+
+  it("ignores a SHA-less bot comment posted before the head commit", async () => {
+    const head = "a".repeat(40);
+    const botRepo = {
+      ...repo,
+      review: {
+        kind: "repo-bot" as const,
+        check: "Claude Code Review",
+        verdict: "comment" as const,
+        actor: "claude[bot]",
+      },
+    };
+    const { gql } = stub({
+      prPages: [
+        prPage([
+          pull(10, {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    oid: head,
+                    committedDate: "2026-01-01T10:00:00Z",
+                    statusCheckRollup: { state: "SUCCESS", contexts: { nodes: [] } },
+                  },
+                },
+              ],
+            },
+            comments: {
+              nodes: [
+                {
+                  author: { login: "claude[bot]" },
+                  createdAt: "2026-01-01T09:00:00Z",
+                  body: "Approved",
+                },
+              ],
+            },
+          }),
+        ]),
+      ],
+    });
+    await collectGithub(botRepo, store, gql, NOW);
+    expect(prs()[0]?.repoBotReview ?? null).toBeNull();
+  });
+
+  it("ignores a late bot comment that names another commit", async () => {
+    const head = "a".repeat(40);
+    const botRepo = {
+      ...repo,
+      review: {
+        kind: "repo-bot" as const,
+        check: "Claude Code Review",
+        verdict: "comment" as const,
+        actor: "claude[bot]",
+      },
+    };
+    const { gql } = stub({
+      prPages: [
+        prPage([
+          pull(10, {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    oid: head,
+                    committedDate: "2026-01-01T10:00:00Z",
+                    statusCheckRollup: { state: "SUCCESS", contexts: { nodes: [] } },
+                  },
+                },
+              ],
+            },
+            comments: {
+              nodes: [
+                {
+                  author: { login: "claude[bot]" },
+                  createdAt: "2026-01-01T10:05:00Z",
+                  body: `Approved for ${"b".repeat(40)}`,
+                },
+              ],
+            },
+          }),
+        ]),
+      ],
+    });
+    await collectGithub(botRepo, store, gql, NOW);
+    expect(prs()[0]?.repoBotReview ?? null).toBeNull();
+  });
+
+  it("ignores a late bot comment that names another commit by its short SHA", async () => {
+    const head = "a".repeat(40);
+    const botRepo = {
+      ...repo,
+      review: {
+        kind: "repo-bot" as const,
+        check: "Claude Code Review",
+        verdict: "comment" as const,
+        actor: "claude[bot]",
+      },
+    };
+    const { gql } = stub({
+      prPages: [
+        prPage([
+          pull(10, {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    oid: head,
+                    committedDate: "2026-01-01T10:00:00Z",
+                    statusCheckRollup: { state: "SUCCESS", contexts: { nodes: [] } },
+                  },
+                },
+              ],
+            },
+            comments: {
+              nodes: [
+                {
+                  author: { login: "claude[bot]" },
+                  createdAt: "2026-01-01T10:05:00Z",
+                  body: "Approved for bbbbbbb",
+                },
+              ],
+            },
+          }),
+        ]),
+      ],
+    });
+    await collectGithub(botRepo, store, gql, NOW);
+    expect(prs()[0]?.repoBotReview ?? null).toBeNull();
+  });
+
   it("accepts a clean configured bot approval comment on the current head", async () => {
     const head = "a".repeat(40);
     const botRepo = {
@@ -1930,6 +2116,174 @@ describe("collectGithub pull requests", () => {
       actor: "claude[bot]",
       sha: head,
       verdict: "approved",
+    });
+  });
+
+  it("carries the bot's PR comment for a check-verdict repo, so the author can read what to change", async () => {
+    const head = "a".repeat(40);
+    const botRepo = {
+      ...repo,
+      review: { kind: "repo-bot" as const, check: "Claude Code Review", verdict: "check" as const },
+    };
+    const { gql } = stub({
+      prPages: [
+        prPage([
+          pull(10, {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    oid: head,
+                    statusCheckRollup: {
+                      state: "FAILURE",
+                      contexts: { nodes: [checkRun("Claude Code Review", "FAILURE")] },
+                    },
+                  },
+                },
+              ],
+            },
+            comments: {
+              nodes: [
+                { author: { login: "person" }, body: `${head} please look` },
+                {
+                  author: { login: "github-actions" },
+                  body: `Review of ${head}\n1. Guard the empty list in app/a.py`,
+                },
+              ],
+            },
+          }),
+        ]),
+      ],
+    });
+    await collectGithub(botRepo, store, gql, NOW);
+    expect(prs()[0]?.repoBotReview).toMatchObject({
+      sha: head,
+      verdict: "changes",
+      findings: [
+        {
+          summary: "The repository bot requested changes.",
+          scenario: `Review of ${head}\n1. Guard the empty list in app/a.py`,
+          fix: `Review of ${head}\n1. Guard the empty list in app/a.py`,
+        },
+      ],
+    });
+  });
+
+  it("sends the check bot's findings, not a newer comment from another bot", async () => {
+    const head = "a".repeat(40);
+    const botRepo = {
+      ...repo,
+      review: { kind: "repo-bot" as const, check: "Claude Code Review", verdict: "check" as const },
+    };
+    const findings = `Review of ${head}\n1. Guard the empty list in app/a.py`;
+    const { gql } = stub({
+      prPages: [
+        prPage([
+          pull(10, {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    oid: head,
+                    statusCheckRollup: {
+                      state: "FAILURE",
+                      contexts: { nodes: [checkRun("Claude Code Review", "FAILURE")] },
+                    },
+                  },
+                },
+              ],
+            },
+            comments: {
+              nodes: [
+                { author: { login: "github-actions" }, body: findings },
+                { author: { login: "dependabot[bot]" }, body: `Bumped a dependency (${head})` },
+              ],
+            },
+          }),
+        ]),
+      ],
+    });
+    await collectGithub(botRepo, store, gql, NOW);
+    expect(prs()[0]?.repoBotReview).toMatchObject({
+      actor: "github-actions",
+      findings: [{ scenario: findings, fix: findings }],
+    });
+  });
+
+  describe("a check-verdict bot's PR comment", () => {
+    const head = "a".repeat(40);
+    const collectWith = async (
+      review: { actor?: string },
+      comments: { login: string; body: string }[],
+    ) => {
+      const botRepo = {
+        ...repo,
+        review: {
+          kind: "repo-bot" as const,
+          check: "Claude Code Review",
+          verdict: "check" as const,
+          ...review,
+        },
+      };
+      const { gql } = stub({
+        prPages: [
+          prPage([
+            pull(10, {
+              commits: {
+                nodes: [
+                  {
+                    commit: {
+                      oid: head,
+                      statusCheckRollup: {
+                        state: "FAILURE",
+                        contexts: { nodes: [checkRun("Claude Code Review", "FAILURE")] },
+                      },
+                    },
+                  },
+                ],
+              },
+              comments: {
+                nodes: comments.map((c) => ({ author: { login: c.login }, body: c.body })),
+              },
+            }),
+          ]),
+        ],
+      });
+      await collectGithub(botRepo, store, gql, NOW);
+      return prs()[0]?.repoBotReview;
+    };
+
+    it("reads Actions' comment under either spelling of its login", async () => {
+      for (const login of ["github-actions", "github-actions[bot]"]) {
+        const found = await collectWith({}, [{ login, body: `${head}\n1. Fix a.py` }]);
+        expect(found?.findings[0]?.fix).toBe(`${head}\n1. Fix a.py`);
+      }
+    });
+
+    it("reads a configured custom actor such as claude[bot], and ignores Actions then", async () => {
+      const found = await collectWith({ actor: "claude[bot]" }, [
+        { login: "claude[bot]", body: `${head}\n1. Fix a.py` },
+        { login: "github-actions[bot]", body: `${head} newer` },
+      ]);
+      expect(found).toMatchObject({
+        actor: "claude[bot]",
+        findings: [{ fix: `${head}\n1. Fix a.py` }],
+      });
+    });
+
+    it("keeps a finding that starts past the first 2000 characters", async () => {
+      const body = `${head}\n1. ${"x".repeat(2500)}\n2. LATE-FINDING in b.py`;
+      const found = await collectWith({}, [{ login: "github-actions", body }]);
+      const text = fixText({
+        retro: "RETRO-1",
+        sha: head,
+        findings: (found?.findings ?? []).map((f) => ({
+          ...f,
+          severity: "Important" as const,
+          category: "spec" as const,
+        })),
+      });
+      expect(text).toContain("LATE-FINDING in b.py");
     });
   });
 
@@ -2027,7 +2381,7 @@ describe("collectGithub pull requests", () => {
     await collectGithub(repo, store, gql, NOW);
     const q = calls.find((c) => c.q.includes("pullRequests("))?.q ?? "";
     expect(q).toMatch(/\bmergeable\b/);
-    expect(q).toMatch(/commit \{ oid statusCheckRollup/);
+    expect(q).toMatch(/commit \{ oid committedDate statusCheckRollup/);
   });
 
   it("CI is the failing check, not mc/review, and the check is stored whole", async () => {
@@ -2144,10 +2498,10 @@ describe("collectGithub pull requests", () => {
       rules: { nodes: [] },
     });
 
-    it("a failing check that branch protection does not require leaves CI passing", async () => {
+    it("a failing check that branch protection does not require still fails CI", async () => {
       const { gql } = stub({ prPages: [red()], protection: rule("lint", "mc/review") });
       await collectGithub(repo, store, gql, NOW);
-      expect(prs()[0]?.ci).toBe("passing");
+      expect(prs()[0]?.ci).toBe("failing");
       expect(ciDeciders(store, repo)).toEqual({ names: ["lint"], source: "protection" });
       expect(ciDecidedByText(ciDeciders(store, repo))).toBe("branch protection requires lint");
     });
@@ -2173,7 +2527,7 @@ describe("collectGithub pull requests", () => {
         },
       });
       await collectGithub(botRepo, store, gql, NOW);
-      expect(prs()[0]?.ci).toBe("passing");
+      expect(prs()[0]?.ci).toBe("failing");
       expect(ciDeciders(store, botRepo)).toEqual({ names: ["lint"], source: "protection" });
     });
 
@@ -2182,13 +2536,45 @@ describe("collectGithub pull requests", () => {
         ...repo,
         review: { kind: "repo-bot" as const, check: "review", verdict: "check" as const },
       };
-      const { gql } = stub({ prPages: [red()], protection: rule("review") });
+      const green = prPage([
+        pull(1, {
+          commits: heads("FAILURE", checkRun("lint", "SUCCESS"), checkRun("review", "FAILURE")),
+        }),
+      ]);
+      const { gql } = stub({ prPages: [green], protection: rule("review") });
       await collectGithub(botRepo, store, gql, NOW);
       expect(prs()[0]?.ci).toBe("passing");
       expect(ciDeciders(store, botRepo)).toEqual({ names: [], source: "protection" });
       expect(ciDecidedByText(ciDeciders(store, botRepo))).toBe(
         "branch protection requires only review checks",
       );
+    });
+
+    it("a protection that requires only the review bot still fails CI on another failing check", async () => {
+      const botRepo = {
+        ...repo,
+        review: { kind: "repo-bot" as const, check: "review", verdict: "check" as const },
+      };
+      const page = prPage([
+        pull(1, {
+          commits: heads("FAILURE", checkRun("review", "SUCCESS"), checkRun("frontend", "FAILURE")),
+        }),
+      ]);
+      const { gql } = stub({ prPages: [page], protection: rule("review") });
+      await collectGithub(botRepo, store, gql, NOW);
+      expect(prs()[0]?.ci).toBe("failing");
+      const failing: PrCheck = {
+        name: "frontend",
+        kind: "check",
+        state: "failing",
+        conclusion: "FAILURE",
+        attempt: null,
+        url: null,
+      };
+      expect(prCiVerdict(botRepo, ciDeciders(store, botRepo), [failing])).toMatchObject({
+        ci: "failing",
+        failing: ["frontend"],
+      });
     });
 
     it("with no protection, every check decides, as before", async () => {
@@ -2533,12 +2919,45 @@ describe("sweepPullRequests", () => {
     );
   });
 
-  it("does not observe ops signals for an unselected repo", async () => {
-    const { gql, calls } = stub({ prPages: [prPage([pull(7)])] });
+  it("records main's CI for an unselected repo but raises no ops signal there", async () => {
+    const response = prPage([pull(7)]);
+    const red = {
+      repository: {
+        ...response.repository,
+        defaultBranchRef: { target: { oid: "red-sha", statusCheckRollup: { state: "FAILURE" } } },
+      },
+    };
+    const green = {
+      repository: {
+        ...response.repository,
+        defaultBranchRef: { target: { oid: "green-sha", statusCheckRollup: { state: "SUCCESS" } } },
+      },
+    };
+    const { gql, calls } = stub({ prPages: [red, red, green] });
     await sweepPullRequests(repo, store, gql, NOW);
-    expect(calls[0]?.q).not.toContain("defaultBranchRef");
+    expect(calls[0]?.q).toContain("defaultBranchRef");
     expect(store.getSetting(`flight.signals:${repo.id}`)).toBeNull();
-    expect(store.getSetting(`${FLIGHT_MAIN_SETTING}:${repo.id}`)).toBeNull();
+    expect(JSON.parse(store.getSetting(`${FLIGHT_MAIN_SETTING}:${repo.id}`) ?? "null")).toEqual({
+      sha: "red-sha",
+      ci: "failing",
+      at: NOW,
+      episode: "red-sha",
+      checks: [],
+    });
+    // the poll reads main too, and a green reading ends the episode
+    await collectGithub(repo, store, gql, NOW + 1);
+    expect(
+      calls.filter((c) => c.q.includes("query PullRequests") && c.q.includes("statusCheckRollup")),
+    ).toHaveLength(2);
+    await sweepPullRequests(repo, store, gql, NOW + 2);
+    expect(JSON.parse(store.getSetting(`${FLIGHT_MAIN_SETTING}:${repo.id}`) ?? "null")).toEqual({
+      sha: "green-sha",
+      ci: "passing",
+      at: NOW + 2,
+      episode: null,
+      checks: [],
+    });
+    expect(store.getSetting(`flight.signals:${repo.id}`)).toBeNull();
   });
 
   const sweepStatus = () => store.status().find((s) => s.collector === "github:shop-app:prs");

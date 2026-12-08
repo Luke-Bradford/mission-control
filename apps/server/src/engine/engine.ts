@@ -137,6 +137,7 @@ import {
   readyMarkedText,
   reconcile,
   rejoinSeat,
+  repoBotReadySha,
   rerunFailedKey,
   reviewCarriedText,
   reviewDroppedText,
@@ -1527,7 +1528,7 @@ export function createEngine(deps: EngineDeps): Engine {
   ]);
 
   /** RETRO's latest reported findings as the author's fix list, else FLIGHT's own request. */
-  function reworkFindings(runId: string, reason: string): string {
+  function reworkFindings(runId: string, reason: string, repoBot: boolean): string {
     const review = store
       .reviewsOfRun(runId)
       .filter((r) => r.state === "reported")
@@ -1541,6 +1542,7 @@ export function createEngine(deps: EngineDeps): Engine {
           sha: review.sha,
           findings,
           reportPermalink: store.qaReportForReview(review.id)?.permalink,
+          ...(repoBot ? { repoBot: true } : {}),
         })
       : `FLIGHT requests rework: ${reason}`;
   }
@@ -1808,7 +1810,10 @@ export function createEngine(deps: EngineDeps): Engine {
       const current = store.run(run.id);
       if (current === null || flightHeld(current, "merge")) return;
       const snap = snapshot(current, cur, now(), hardRulesSet.get(run.repoId) === true);
-      if (snap === null || !gateView(snap, cur).passes) return;
+      // A repo bot cannot review a draft, so its green-CI ready step comes before any verdict
+      const botReady =
+        a.kind === "mark-ready" && snap !== null && repoBotReadySha(snap, cur) !== null;
+      if (!botReady && (snap === null || !gateView(snap, cur).passes)) return;
     }
     switch (a.kind) {
       case "push": {
@@ -2102,7 +2107,15 @@ export function createEngine(deps: EngineDeps): Engine {
           )?.url;
           const changes: ReviewFinding[] =
             detail.length > 0
-              ? detail.map((finding) => ({ ...finding, severity: "Important", category: "spec" }))
+              ? detail.map((finding) => ({
+                  ...finding,
+                  // the check's log stays as a fallback to the bot's own text
+                  scenario: checkUrl
+                    ? `${finding.scenario}\nBot check: ${checkUrl}`
+                    : finding.scenario,
+                  severity: "Important",
+                  category: "spec",
+                }))
               : [
                   {
                     severity: "Important",
@@ -2824,7 +2837,9 @@ export function createEngine(deps: EngineDeps): Engine {
             review.state === "reported",
         )
         .at(-1);
-      if (verdict !== "pending" && recorded !== undefined && recorded.blocking !== blocking)
+      // a long bot review is recorded as several findings, so blocking counts findings: compare
+      // whether each blocks, not the counts
+      if (verdict !== "pending" && recorded !== undefined && recorded.blocking > 0 !== blocking > 0)
         store.setReviewState(recorded.id, ["reported"], "superseded", { at });
     }
     const snap = snapshot(run, input, at, mergeAllowed);
@@ -3692,7 +3707,11 @@ export function createEngine(deps: EngineDeps): Engine {
                 ...loop.flightReworks,
                 [pushed.sha]: (loop.flightReworks?.[pushed.sha] ?? 0) + 1,
               };
-            const findings = reworkFindings(run.id, loop.hold?.reason ?? "");
+            const findings = reworkFindings(
+              run.id,
+              loop.hold?.reason ?? "",
+              config.repos.find((r) => r.id === run.repoId)?.review !== undefined,
+            );
             const message =
               opts.note === undefined ? findings : `${findings}\n\nFLIGHT fix list: ${opts.note}`;
             // a run set aside is woken first; its seat on another run (a 409) queues the rework

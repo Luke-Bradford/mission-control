@@ -58,6 +58,11 @@ const SUBMIT_CHECK_MS = 3000;
 /** How many more Enters a message still on the prompt line gets before FLIGHT hears of it. */
 const SUBMIT_RETRIES = 3;
 /**
+ * The later looks at a prompt last seen empty, in gaps (#2532): Claude can draw the hub's line well
+ * after the send (a recap line above it), so an empty prompt is looked at for about three minutes.
+ */
+const SUBMIT_LATE_GAPS = [10, 20, 30];
+/**
  * A single line longer than this is written to a message file like a multi-line one: Claude can
  * show a long paste as `[Pasted text …]`, and the hub could no longer tell its own line on the prompt.
  */
@@ -95,22 +100,27 @@ const TRUST_KEY_GAP_MS = 500;
 const CLAUDE_PROMPT = /\? for shortcuts|^\s*[│|]?\s*❯(?!\s*(?:\d+\.\s+)?(?:Yes|No)\b)/m;
 /** What Claude shows while a turn runs (its spinner line), tools included. */
 const CLAUDE_BUSY = /esc to interrupt/i;
+/** A shell's prompt line: it ends in `$`, `%`, `#` or `❯` after a space (or is just that). */
+const SHELL_PROMPT_END = /(^|\s)[$%#❯]$/;
 /**
- * Whether the screen's last lines are a live Claude's: its shortcuts hint, its spinner line, or its
- * `❯` box between rules. A shell's own `❯` prompt is no Claude, and a finished Claude's frame left
- * above the shell's prompt is not in the last lines.
+ * Whether the screen's bottom is a live Claude's: its shortcuts hint or spinner line on the last
+ * line, or its `❯` box with its lower rule up to three footer lines (a wrapped footer is two) above
+ * the end, none of them a shell's prompt. An exited Claude's frame left above the shell's prompt is
+ * not one (#2456: that frame, read as a live Claude, kept the seat on the keeper).
  */
 export function claudeShownOnScreen(screen: string): boolean {
-  const tail = screen
+  const lines = screen
     .split("\n")
     .map((l) => l.trimEnd())
-    .filter((l) => l.trim() !== "")
-    .slice(-4)
-    .join("\n");
+    .filter((l) => l.trim() !== "");
+  const last = lines.at(-1) ?? "";
+  if (/\? for shortcuts/.test(last) || CLAUDE_BUSY.test(last)) return true;
+  const tail = lines.slice(-5);
+  const rule = tail.findLastIndex((l) => /─{8,}/.test(l));
   return (
-    /\? for shortcuts/.test(tail) ||
-    CLAUDE_BUSY.test(tail) ||
-    (/─{8,}/.test(tail) && /^\s*[│|]?\s*❯/m.test(tail))
+    rule > 0 &&
+    /^\s*[│|]?\s*❯/.test(tail[rule - 1] ?? "") &&
+    !tail.slice(rule + 1).some((l) => SHELL_PROMPT_END.test(l.trim()))
   );
 }
 
@@ -163,6 +173,8 @@ export type HubStopPhase = "stopping" | "stopped" | "failed";
 const hubStopListeners = new Set<(stop: HubStop, phase: HubStopPhase) => void>();
 /** The runs' Claudes being stopped now, as `runId:pid`: a session that finds one gone waits for the stop's word. */
 const stopsUnderway = new Set<string>();
+/** The latest stop the hub began of any Claude of a run: a run can hold a second Claude cmux does not list (#2441). */
+const lastRunStop = new Map<string, HubStop>();
 
 /** Hears every stop the hub makes of a run's Claude; the answer stops hearing. */
 export function onHubStop(fn: (stop: HubStop, phase: HubStopPhase) => void): () => void {
@@ -173,6 +185,10 @@ export function onHubStop(fn: (stop: HubStop, phase: HubStopPhase) => void): () 
 }
 
 function tellHubStop(stop: HubStop, phase: HubStopPhase): void {
+  if (phase === "stopping") lastRunStop.set(stop.runId, stop);
+  // a stop that outlived every signal stopped nothing: a later exit of the run is not its doing
+  else if (phase === "failed" && lastRunStop.get(stop.runId) === stop)
+    lastRunStop.delete(stop.runId);
   for (const fn of [...hubStopListeners]) {
     try {
       fn(stop, phase);
@@ -771,6 +787,8 @@ export interface CmuxSessionInput {
   save?: (state: CmuxSaved | null) => void;
   /** Keeps a stop the hub is making of the run's Claude outside this session (null: it failed), for a restarted hub. */
   keepHubStop?: (stop: HubStop | null) => void;
+  /** Forgets a kept stop that failed, only if it is still the one kept (a newer stop stays). */
+  dropHubStop?: (stop: HubStop) => void;
   log?: (m: string) => void;
   /** A resume: how far Claude's transcript (the same file, `--resume`) was read, so it is not copied again. */
   source?: { path: string; lines: number } | null;
@@ -819,6 +837,7 @@ function createCmuxDriver(
   let alive = true;
   let finished = false;
   let detached = false;
+  const createdAt = Date.now();
   let closing = false;
   /** This session's close() is stopping the run's Claude in the seat's workspace (#2441). */
   let closingOwn = false;
@@ -858,6 +877,8 @@ function createCmuxDriver(
   let timer: NodeJS.Timeout | undefined;
   let polling = false;
   let sentAt: number | null = null;
+  /** How many messages the hub has typed: a watch on one ends once another is typed. */
+  let typed = 0;
   let grew = false;
   /** How many polls since the last message sent saw the transcript grow, and how many in a row did not. */
   let growth = 0;
@@ -922,6 +943,12 @@ function createCmuxDriver(
     pid !== null &&
     stop.pid === pid &&
     (stop.pidStart === undefined || pidStart === null || stop.pidStart === pidStart);
+  /**
+   * Whether a persisted stop ends this run's Claude: its own, or any other Claude of the run the hub
+   * stopped after this one started. A stop of an earlier Claude (before a resume) does not.
+   */
+  const savedStopApplies = (stop: Pick<HubStop, "pid" | "pidStart" | "at">) =>
+    ownSavedStop(stop) || (pidStart !== null && stop.at >= pidStart);
   // A live stop already proved its target by cmux's session record or its start time. A second
   // driver can have a stale start time for that same pid, so it must still take the stop's word.
   const ownLiveStop = (stop: Pick<HubStop, "pid">) => pid !== null && stop.pid === pid;
@@ -935,7 +962,13 @@ function createCmuxDriver(
       if (phase !== "stopped") i.keepHubStop?.(phase === "stopping" ? stop : null);
       return;
     }
-    if (!ownLiveStop(stop)) return;
+    if (!ownLiveStop(stop)) {
+      // the run's other Claude (one cmux does not list): kept for a restarted hub, whose session
+      // for this run's Claude ends the run as this stop
+      if (phase === "stopping") i.keepHubStop?.(stop);
+      else if (phase === "failed") i.dropHubStop?.(stop);
+      return;
+    }
     // a close under way keeps its normal exit; another caller's stop is still kept for a restart
     if (phase === "stopped") {
       if (!closing) void stoppedByHub(stop, "the hub's stop found it gone");
@@ -1011,8 +1044,12 @@ function createCmuxDriver(
     if (closing) return;
     // the hub is stopping it from another session or the supervisor: that stop's word ends the run
     if (pid !== null && stopsUnderway.has(`${i.runId}:${pid}`)) return;
+    // the hub stopped another Claude of this run since this session began (one cmux does not list,
+    // or an earlier pid): this exit is that stop's, not a crash
+    const runStop = i.runId === undefined ? undefined : lastRunStop.get(i.runId);
+    if (runStop !== undefined && runStop.at >= createdAt) return stoppedByHub(runStop, found);
     // an earlier hub stopped it, and went down before the run ended
-    if (mode.kind === "attach" && mode.hubStop !== undefined && ownSavedStop(mode.hubStop))
+    if (mode.kind === "attach" && mode.hubStop !== undefined && savedStopApplies(mode.hubStop))
       return stoppedByHub(mode.hubStop, found);
     // the seat's shell stays: what Claude printed last says why it quit
     let tail: string[] = [];
@@ -1673,6 +1710,7 @@ function createCmuxDriver(
         queue.shift();
         next.typed?.(true);
         sentAt = Date.now();
+        typed++;
         growth = 0;
         quiet = 0;
         await submitted(next.text);
@@ -1686,17 +1724,41 @@ function createCmuxDriver(
    * An open dialog gets no Enter. It is looked at once more a gap later: gone with the line still on
    * the prompt (Claude's start-up shows one briefly), the retries go on; still open, the line
    * was taken and the dialog path answers it; the line still on the prompt, FLIGHT is told. A
-   * screen that cannot be read, or a collapsed paste, is looked at again but gets no Enter. Not seen gone by the last look, it is logged and FLIGHT is
-   * told. Every other early end is logged too, so a stuck seat is never silent.
+   * screen that cannot be read, or a collapsed paste, is looked at again but gets no Enter. A prompt
+   * that does not show the line is no proof it was taken: Claude can draw it late, under its start-up
+   * screen or a recap line (#2532). The watch looks on, apart from the queue, for a few minutes, and
+   * ends early only on two such looks in a row with Claude's transcript grown since the send, or once
+   * the hub has typed another message (which it types only onto an empty prompt). The line still
+   * there at the last look or after every Enter, or never seen taken, is logged and FLIGHT is told.
+   * Every end is logged, so a stuck seat is never silent.
    */
-  async function submitted(text: string): Promise<void> {
+  async function submitted(
+    text: string,
+    from = 0,
+    enters = 0,
+    mine = typed,
+    held = true,
+    before: ReturnType<typeof promptState> = "unknown",
+  ): Promise<void> {
     const gap = i.submitCheckMs ?? SUBMIT_CHECK_MS;
     const who = `${i.name}: run ${i.runId ?? "unknown"}`;
-    let last: "ours" | "unknown" = "unknown";
-    for (let tries = 0; tries <= SUBMIT_RETRIES; tries++) {
-      await sleep(gap);
+    const looks = [
+      ...Array.from({ length: SUBMIT_RETRIES + 1 }, () => gap),
+      ...SUBMIT_LATE_GAPS.map((n) => n * gap),
+    ];
+    let last = before;
+    for (let n = from; n < looks.length; n++) {
+      // a long wait wakes for a close
+      for (let t = 0; t < (looks[n] as number) && alive && !closing; t += gap)
+        await sleep(Math.min(gap, (looks[n] as number) - t));
       if (!alive || closing) {
         log(`${who}: the watch on the hub's message ended: the session is closing or ended`);
+        return;
+      }
+      if (typed !== mine) {
+        log(
+          `${who}: the watch on the hub's message ended: the hub has typed another message since`,
+        );
         return;
       }
       let seen: ReturnType<typeof promptState>;
@@ -1725,13 +1787,32 @@ function createCmuxDriver(
         );
         seen = "unknown";
       }
+      const goneBefore = last === "other";
+      last = seen;
       if (seen === "other") {
-        log(`${who}: the watch on the hub's message ended: the prompt no longer shows it`);
+        // taken: gone on two looks in a row, and Claude's transcript has grown since the send
+        if (goneBefore && growth > 0) {
+          log(`${who}: the watch on the hub's message ended: the prompt no longer shows it`);
+          return;
+        }
+        // the looks go on apart, so the next queued message is not held
+        if (held) {
+          void submitted(text, n + 1, enters, mine, false, "other");
+          return;
+        }
+        continue;
+      }
+      if (seen === "unknown") continue;
+      // an Enter with no look after it proves nothing: the last look, or the last Enter spent, tells FLIGHT
+      if (enters === SUBMIT_RETRIES || n === looks.length - 1) {
+        log(
+          `${who}: the hub's message is still unsent on the prompt line after ${enters + 1} Enters`,
+        );
+        i.unsent?.(text);
         return;
       }
-      last = seen;
-      if (seen === "unknown" || tries === SUBMIT_RETRIES) continue;
       log(`${i.name}: the message is still on the prompt line; pressing Enter again`);
+      enters++;
       try {
         await i.cmux.sendKey(workspace, "enter");
       } catch (e) {
@@ -1739,9 +1820,9 @@ function createCmuxDriver(
       }
     }
     log(
-      last === "ours"
-        ? `${i.name}: run ${i.runId ?? "unknown"}: the hub's message is still unsent on the prompt line after ${SUBMIT_RETRIES + 1} Enters`
-        : `${i.name}: run ${i.runId ?? "unknown"}: the hub could not see the prompt take its message`,
+      last === "other"
+        ? `${who}: the prompt no longer shows the hub's message, but Claude's transcript has nothing since it was typed`
+        : `${who}: the hub could not see the prompt take its message`,
     );
     i.unsent?.(text);
   }
@@ -1875,7 +1956,13 @@ function createCmuxDriver(
     attach() {
       resolveReady();
       // an earlier hub stopped this Claude and went down before the run ended: it ends as that stop
-      if (mode.kind === "attach" && mode.hubStop !== undefined && pid !== null && !pidAlive(pid))
+      if (
+        mode.kind === "attach" &&
+        mode.hubStop !== undefined &&
+        pid !== null &&
+        !pidAlive(pid) &&
+        savedStopApplies(mode.hubStop)
+      )
         return void stoppedByHub(mode.hubStop, `its process ${pid} is gone`);
       void poll();
     },
@@ -1916,8 +2003,14 @@ export function startCmuxSession(i: CmuxSessionInput): CrewSession {
           command: quote(script),
         }));
       i.save?.({ workspace, pid: null, sessionId: i.cliSessionId });
-      if (i.seatWorkspace !== undefined)
-        await i.cmux.send(workspace, `cd ${quote(i.cwd)} && ${quote(script)}`);
+      if (i.seatWorkspace !== undefined) {
+        // forced: no Claude of the hub's runs here, so text the last one left in its box is not someone typing
+        const sent = await i.cmux.send(workspace, `cd ${quote(i.cwd)} && ${quote(script)}`, true);
+        if (sent === "busy")
+          throw new Error(
+            "cmux refused the launch line: the seat's workspace has a dialog open or a draft typed",
+          );
+      }
       core.begin(workspace);
     } catch (e) {
       i.log?.(`${i.name}: could not open a cmux workspace: ${e instanceof Error ? e.message : e}`);

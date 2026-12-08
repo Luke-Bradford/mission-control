@@ -26,6 +26,7 @@ import {
   DEFAULT_SEAT_COMMANDS,
   type EvidencePage,
   HUB_DEFAULT_REASON,
+  MC_TOOLS_NOT_LOADED,
   NEW_LOOP,
   NOT_ASIDE,
   type Profile,
@@ -53,6 +54,8 @@ import { externalReviewKey } from "../src/review/external.ts";
 import { reviewBrief, watchBrief } from "../src/runtime/brief.ts";
 import { codexPnpmStoreDir } from "../src/runtime/checkouts.ts";
 import { instructionEnvelope } from "../src/runtime/instruction-context.ts";
+import type { SessionEvent } from "../src/runtime/session.ts";
+import * as sessionDriver from "../src/runtime/session.ts";
 import { clonePeers, type SupervisorEvent } from "../src/runtime/supervisor.ts";
 import { crewTokenPath } from "../src/store/crew-paths.ts";
 import { codexSupervisor } from "./codex-supervisor-harness.ts";
@@ -789,6 +792,65 @@ describe("startReview", () => {
     );
     expect(existsSync(worktrees) ? readdirSync(worktrees).sort() : []).toEqual(before);
     expect(store.runs("retro", 1)).toEqual([]);
+  });
+
+  it("a review run that loses mc is queued again once; a second loss fails the review", async () => {
+    type Listener = (event: SessionEvent) => void;
+    const sessions: Set<Listener>[] = [];
+    const launch = vi.spyOn(sessionDriver, "startSession").mockImplementation(() => {
+      const listeners = new Set<Listener>();
+      sessions.push(listeners);
+      let alive = true;
+      return {
+        send: () => {},
+        control: async () => ({}),
+        close: async () => {
+          alive = false;
+          for (const l of [...listeners]) l({ kind: "exit", code: 0, signal: null });
+          return 0;
+        },
+        detach: () => {},
+        on: (l: Listener) => {
+          listeners.add(l);
+          return () => {
+            listeners.delete(l);
+          };
+        },
+        pid: undefined,
+        get alive() {
+          return alive;
+        },
+        ready: Promise.resolve(),
+        lines: 0,
+        closeSent: Promise.resolve(),
+      } as sessionDriver.CrewSession;
+    });
+    const lose = (n: number) => {
+      for (const l of [...(sessions[n] ?? [])]) l({ kind: "mcp-load-failed", servers: ["mc"] });
+    };
+    const r = reviewOfPush();
+    const { sup } = make({ scratchRetro: true });
+    sup.start();
+    try {
+      const first = await sup.startReview("retro", r.reviewId);
+      lose(0);
+      await until(() => expect(store.review(r.reviewId)?.state).toBe("queued"));
+      expect(store.run(first.runId)?.noReport?.error).toBe(MC_TOOLS_NOT_LOADED);
+      await until(() => expect(seatState("retro")).toBe("idle"));
+      store.setReviewState(r.reviewId, ["queued"], "starting", { at: 5 });
+      // the hub's start reconciles the seeded author run away; the review still needs it
+      (store as unknown as { db: { prepare(sql: string): { run(...a: unknown[]): void } } }).db
+        .prepare("UPDATE runs SET ended_at = NULL WHERE id = ?")
+        .run(r.author.id);
+      await sup.startReview("retro", r.reviewId);
+      lose(1);
+      await until(() => expect(store.review(r.reviewId)?.state).toBe("failed"));
+      expect(store.review(r.reviewId)?.failure).toBe(MC_TOOLS_NOT_LOADED);
+      await until(() => expect(seatState("retro")).toBe("idle"));
+    } finally {
+      await sup.stopAll();
+      launch.mockRestore();
+    }
   });
 
   async function started() {
@@ -2063,6 +2125,25 @@ describe("a run set aside in review", () => {
     await until(() => expect(seatState("guido-1")).toBe("running"));
     expect(store.seatSession("guido-1")?.runId).toBe(runId);
     expect(sup.seatFacts("guido-1")).not.toBeNull();
+  });
+
+  it("a working run its process left unended and off the seat is found by branch and woken back onto it", async () => {
+    const { sup, runId } = await idleRun();
+    store.setRunLoop(runId, NEW_LOOP);
+    expect(await sup.setAside(runId)).toEqual({ worktree: wt() });
+    expect(store.run(runId)).toMatchObject({ endedAt: null, loop: { phase: "working" } });
+    expect(store.seatSession("guido-1")?.runId).toBeNull();
+
+    // what resume_seat does for it: find the worktree by branch, mark it to wake, wake it
+    expect(await sup.strandedWorktree?.(runId)).toBe(wt());
+    store.setRunLoop(runId, {
+      ...NEW_LOOP,
+      hold: { kind: null, reason: null, ended: false, worktree: wt(), wake: true },
+    });
+    await sup.wakeRun(runId);
+
+    expect(store.seatSession("guido-1")).toMatchObject({ runId, worktree: wt() });
+    expect(store.run(runId)).toMatchObject({ endedAt: null });
   });
 
   it("wakeRun keeps the crash that the seat was in as an Activity row", async () => {

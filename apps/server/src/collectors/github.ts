@@ -11,6 +11,8 @@ import {
   controllerCheckOf,
   type DefectRefs,
   type Escalation,
+  FINDING_FIX_MAX,
+  FINDING_SCENARIO_MAX,
   type GithubRateLimit,
   githubCollector,
   inferTicket,
@@ -46,7 +48,7 @@ import {
   type TitleMarker,
 } from "@mc/core";
 import type { CcConfig } from "../config.ts";
-import { observeFlightChecks, observeFlightMain } from "../flight/signals.ts";
+import { observeFlightChecks, observeFlightMain, recordMain } from "../flight/signals.ts";
 import { singleSelectField } from "../github/fields.ts";
 import { parseJson, rethrowJson } from "../json.ts";
 import { prototypeLinkProblem } from "../repo/prototype-links.ts";
@@ -234,9 +236,9 @@ const PR_FIELDS = `
         author { login }
         assignees(first: 10) { nodes { login } }
         closingIssuesReferences(first: 100) { nodes { number repository { nameWithOwner } } }
-        comments(first: 100) { nodes { author { login } body url } }
+        comments(first: 100) { nodes { author { login } body url createdAt } }
         reviews(first: ${PR_REVIEWS_MAX}) { nodes { author { login } state body url commit { oid } comments(first: ${PR_REVIEW_COMMENTS_MAX}) { nodes { path line body url } } } }
-        commits(last: 1) { nodes { commit { oid ${CHECK_CONTEXTS} } } }
+        commits(last: 1) { nodes { commit { oid committedDate ${CHECK_CONTEXTS} } } }
       `;
 
 /** A repo's milestones: due date, state and issue counts. Read-only; page 1 holds the newest 50. */
@@ -258,12 +260,12 @@ const MAIN_SELECTION = `defaultBranchRef {
       target { ... on Commit { oid committedDate statusCheckRollup { state contexts(first: ${PR_CHECKS_MAX}) { nodes { ... on CheckRun { name conclusion detailsUrl } ... on StatusContext { context state targetUrl } } } } } }
     }`;
 const prsQuery = (
-  observe: boolean,
+  main: boolean,
   size: number,
 ) => `query PullRequests($owner: String!, $name: String!, $after: String) {
   ${RATE_LIMIT_SELECTION}
   repository(owner: $owner, name: $name) {
-    ${observe ? MAIN_SELECTION : ""}
+    ${main ? MAIN_SELECTION : ""}
     pullRequests(first: ${size}, after: $after, orderBy: {field: UPDATED_AT, direction: DESC}) {
       pageInfo { hasNextPage endCursor }
       nodes {${PR_FIELDS}}
@@ -1244,10 +1246,89 @@ function repoBotReview(
   return { actor: policy.actor, sha: headSha, verdict, findings };
 }
 
+/** True when every commit reference in the text (7 to 40 hex digits) is the head, in full or abbreviated. */
+function namesOnlyCommit(body: string, headSha: string): boolean {
+  const head = headSha.toLowerCase();
+  const refs = body.toLowerCase().match(/\b[0-9a-f]{7,40}\b/g) ?? [];
+  return refs.every((ref) => head.startsWith(ref));
+}
+
+/** Who posts a check-verdict bot's findings when the policy names no actor: Actions workflows. */
+const DEFAULT_CHECK_BOT_ACTOR = "github-actions";
+
+/** GraphQL names an App's login "claude" where REST says "claude[bot]": compare without the suffix. */
+const botName = (login: string): string => login.replace(/\[bot\]$/, "");
+
+/** Most findings one bot comment is stored as; fixText trims the list to its own budget. */
+const BOT_COMMENT_CHUNKS_MAX = 8;
+
+/** A long bot comment cut into pieces that each fit a finding's fix field, at line breaks where it can. */
+function chunkComment(body: string): string[] {
+  const chunks: string[] = [];
+  let rest = body;
+  while (rest.length > FINDING_FIX_MAX && chunks.length < BOT_COMMENT_CHUNKS_MAX - 1) {
+    const at = rest.lastIndexOf("\n", FINDING_FIX_MAX);
+    const cut = at > FINDING_FIX_MAX / 2 ? at : FINDING_FIX_MAX;
+    chunks.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  chunks.push(rest.slice(0, FINDING_FIX_MAX));
+  return chunks.filter((chunk) => chunk !== "");
+}
+
+/**
+ * For a repo whose bot is judged by its check (not by a review or comment from a named actor), the
+ * bot's newest PR comment on this head: the check only links an Actions log the author cannot open,
+ * and the findings are in the comment. A comment counts for the head when it names it, or was
+ * posted after the head commit and names no other commit.
+ */
+function checkBotComment(
+  repo: CcConfig["repos"][number],
+  n: Record<string, unknown>,
+  headSha: string | null,
+  headCommittedAt: number | null,
+): PullRequestView["repoBotReview"] {
+  const policy = repo.review;
+  if (policy === undefined || policy.verdict === "comment" || headSha === null) return null;
+  const comments = path(n, "comments", "nodes");
+  if (!Array.isArray(comments)) return null;
+  const actor = policy.actor ?? DEFAULT_CHECK_BOT_ACTOR;
+  const comment = comments.findLast((candidate) => {
+    if (
+      !isObj(candidate) ||
+      botName(str(path(candidate, "author", "login"), "")) !== botName(actor)
+    )
+      return false;
+    const body = str(candidate.body, "").trim();
+    if (body === "") return false;
+    return (
+      body.includes(headSha) ||
+      (headCommittedAt !== null &&
+        namesOnlyCommit(body, headSha) &&
+        Date.parse(str(candidate.createdAt, "")) >= headCommittedAt)
+    );
+  });
+  if (!isObj(comment)) return null;
+  const body = str(comment.body, "").trim();
+  return {
+    actor,
+    sha: headSha,
+    verdict: "changes",
+    findings: chunkComment(body).map((chunk, k, all) => ({
+      file: ".github/pull-request",
+      line: 0,
+      summary: `The repository bot requested changes${all.length > 1 ? ` (part ${k + 1} of ${all.length})` : ""}.`,
+      scenario: chunk.slice(0, FINDING_SCENARIO_MAX),
+      fix: chunk,
+    })),
+  };
+}
+
 function repoBotComment(
   repo: CcConfig["repos"][number],
   n: Record<string, unknown>,
   headSha: string | null,
+  headCommittedAt: number | null,
 ): PullRequestView["repoBotReview"] {
   const policy = repo.review;
   if (policy?.verdict !== "comment" || headSha === null) return null;
@@ -1256,8 +1337,15 @@ function repoBotComment(
   const comment = comments.findLast((candidate) => {
     if (!isObj(candidate) || str(path(candidate, "author", "login"), "") !== policy.actor)
       return false;
+    const body = str(candidate.body, "");
+    if (commentVerdict(body) === null) return false;
+    // Some bots never write the SHA: a comment posted after the head commit still counts for it,
+    // unless it names another commit.
     return (
-      str(candidate.body, "").includes(headSha) && commentVerdict(str(candidate.body, "")) !== null
+      body.includes(headSha) ||
+      (headCommittedAt !== null &&
+        namesOnlyCommit(body, headSha) &&
+        Date.parse(str(candidate.createdAt, "")) >= headCommittedAt)
     );
   });
   if (!isObj(comment)) return null;
@@ -1384,7 +1472,8 @@ export function ciDecidedByText(d: CiDeciders): string {
 
 /**
  * The CI verdict of a PR head's checks as the deciders judge it. The repo's review bot is its own
- * gate, so its check never decides CI; with no deciding check left, reported checks pass.
+ * gate, so its check never decides CI. With no deciding check left, reported checks pass unless one
+ * of them is failing: a failing check of any name fails CI.
  */
 export function prCiVerdict(
   repo: CcConfig["repos"][number],
@@ -1395,8 +1484,10 @@ export function prCiVerdict(
     repo.review === undefined ? checks : checks.filter((c) => c.name !== repo.review?.check);
   const names = deciders.names.filter((c) => c !== repo.review?.check);
   if (deciders.source !== "every" && names.length === 0) {
-    const reported = own.some((c) => c.name !== REVIEW_STATUS_CONTEXT);
-    return { ci: reported ? "passing" : null, failing: [], pending: [], missing: [] };
+    const reported = own.filter((c) => c.name !== REVIEW_STATUS_CONTEXT);
+    const failing = [...new Set(reported.filter((c) => c.state === "failing").map((c) => c.name))];
+    const ci = failing.length > 0 ? "failing" : reported.length > 0 ? "passing" : null;
+    return { ci, failing, pending: [], missing: [] };
   }
   return ciVerdict(own, names);
 }
@@ -1424,6 +1515,8 @@ function mapPr(
   const last = Array.isArray(rollup) ? rollup[0] : undefined;
   const headOid = path(last, "commit", "oid");
   const headSha = typeof headOid === "string" && headOid !== "" ? headOid : null;
+  const committed = Date.parse(str(path(last, "commit", "committedDate"), ""));
+  const headCommittedAt = Number.isNaN(committed) ? null : committed;
   const checks = parseChecks(path(last, "commit", "statusCheckRollup"));
   return {
     repoId: repo.id,
@@ -1448,7 +1541,10 @@ function mapPr(
     mergedAt: typeof n.mergedAt === "string" ? ms(n.mergedAt) : null,
     mergeCommitSha: str(path(n, "mergeCommit", "oid"), "") || null,
     headSha,
-    repoBotReview: repoBotReview(repo, n, headSha) ?? repoBotComment(repo, n, headSha),
+    repoBotReview:
+      repoBotReview(repo, n, headSha) ??
+      repoBotComment(repo, n, headSha, headCommittedAt) ??
+      checkBotComment(repo, n, headSha, headCommittedAt),
     mergeable: lookup(MERGEABLE, n.mergeable),
     isCrossRepository: typeof n.isCrossRepository === "boolean" ? n.isCrossRepository : null,
     author: str(path(n, "author", "login"), "") || null,
@@ -1540,7 +1636,7 @@ async function fetchPrs(
     let data: unknown;
     for (;;) {
       try {
-        data = await call(gql, prsQuery(observe && p === 0, pageSize), { owner, name, after });
+        data = await call(gql, prsQuery(p === 0, pageSize), { owner, name, after });
         break;
       } catch (e) {
         // A 5xx on a page (too heavy to finish in time, as on a busy repo): read it again at half
@@ -1551,7 +1647,7 @@ async function fetchPrs(
         size = pageSize = Math.floor(pageSize / 2);
       }
     }
-    if (observe && p === 0) {
+    if (p === 0) {
       const head = path(data, "repository", "defaultBranchRef", "target");
       const sha = path(head, "oid");
       if (typeof sha === "string" && sha !== "") {
@@ -1626,7 +1722,7 @@ export async function sweepPullRequests(
     // GitHub returning no nodes at all is no data, not "no PRs": it must not wipe the rows until
     // the next poll. Nodes that are all older than the keep window do prune.
     if (nodes > 0) boards = store.sweepPullRequests(repo.id, prs, now);
-    if (main) observeFlightMain(store, repo.id, main);
+    if (main) (observe ? observeFlightMain : recordMain)(store, repo.id, main);
     store.setStatus(collector, true, null);
   } catch (e) {
     store.setStatus(collector, false, `${errMsg(e)} at ${new Date(now).toISOString()}`);
@@ -1787,7 +1883,7 @@ export async function collectGithub(
     if (store.upsertPullRequests(repo.id, read.prs, readAt)) {
       changes.boards = true;
     }
-    if (read.main) observeFlightMain(store, repo.id, read.main);
+    if (read.main) (observe ? observeFlightMain : recordMain)(store, repo.id, read.main);
   } catch (e) {
     // Keep the rows, but say they are the last good read.
     store.markPullRequestsStale(repo.id);

@@ -30,9 +30,13 @@ import {
   FLIGHT_NOTE_KEY,
   FLIGHT_OPERATOR_WAKE_GAP_MS,
   FLIGHT_QUESTION_REWAKE_MS,
+  FLIGHT_REVIEW_STALL_MS,
   FLIGHT_REWORK_UNSENT_MS,
   FLIGHT_ROTATIONS_MAX,
   FLIGHT_RUN_TOOLS_SETTING,
+  FLIGHT_STALL_RESTART_MS,
+  FLIGHT_STALL_RESTARTS_MAX,
+  FLIGHT_STALL_SETTING,
   FLIGHT_STARTS_MAX,
   FLIGHT_TICK_MS,
   FLIGHT_TOOLS,
@@ -40,6 +44,7 @@ import {
   type FlightState,
   flightDownText,
   flightRotationLoopText,
+  flightStallLoopText,
   flightStartFailedText,
   flightWakeId,
   freshStartLine,
@@ -72,7 +77,7 @@ import { operatorOnlyFacts, readFlightMode } from "./mode.ts";
 import { markRetrospectiveShown, prepareRetrospective, retrospectiveDue } from "./retrospective.ts";
 import { autoLiftRunaway } from "./runaway.ts";
 import { crewRepoIds, crewSeats } from "./seat.ts";
-import { idleSeatsOwed, markFlightSignalsShown, reworkOwed } from "./signals.ts";
+import { idleSeatsOwed, markFlightSignalsShown, reworkOwed, stalledPrs } from "./signals.ts";
 import {
   crewAreas,
   deliveredFacts,
@@ -211,6 +216,24 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
   /** Each run's context at its first turn, so the handover line is growth, not the start's size. */
   const firstContext = new BoundedMap<string, number>(FIRST_CONTEXT_MAX);
   let rotationRequested = false;
+  /** Restarts of a silent run in a row; the run last ended for it, to tell new output from old. */
+  interface Stalls {
+    count: number;
+    lastRunId: string | null;
+  }
+  /** Stored, so a hub restart keeps the count. */
+  const readStalls = (): Stalls => {
+    const kept = parseJson(store.getSetting(FLIGHT_STALL_SETTING), null) as {
+      count?: unknown;
+      lastRunId?: unknown;
+    } | null;
+    return {
+      count: typeof kept?.count === "number" && Number.isFinite(kept.count) ? kept.count : 0,
+      lastRunId: typeof kept?.lastRunId === "string" ? kept.lastRunId : null,
+    };
+  };
+  const writeStalls = (v: Stalls): void =>
+    store.setSetting(FLIGHT_STALL_SETTING, JSON.stringify(v));
   /** The failure in plain words for the operator's alert; the raw error stays in the hub log. */
   let lastReason: string | null = null;
   /**
@@ -675,6 +698,43 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
           t,
         );
       else clearDown(t);
+      // assistant output from a run after the one ended for silence means the restart worked; the
+      // startup input and turn-start frames set lastEventAt but are not output
+      let stalls = readStalls();
+      if (
+        (digest?.lastOutputAt ?? null) !== null &&
+        run.id !== stalls.lastRunId &&
+        stalls.count > 0
+      ) {
+        stalls = { count: 0, lastRunId: null };
+        writeStalls(stalls);
+      }
+      // the hub ends a hung run itself: nothing is waiting on the hung FLIGHT to triage it
+      if (facts.inTurn && t - output >= Math.max(FLIGHT_STALL_RESTART_MS, limit)) {
+        const tripped = stalls.count >= FLIGHT_STALL_RESTARTS_MAX;
+        log(
+          `flight watch: run #${run.seq} wrote nothing for ${Math.floor((t - output) / 60_000)} min in a turn; ending it${tripped ? "" : " to start FLIGHT afresh"}`,
+        );
+        if (tripped) {
+          clearDown(t);
+          store.raiseNote({
+            key: FLIGHT_NOTE_KEY,
+            kind: "blocked",
+            runId: null,
+            seatId: id,
+            repoId: found.session.repoId,
+            text: flightStallLoopText(stalls.count),
+            at: t,
+          });
+          writeStalls({ count: 0, lastRunId: null });
+          bus.emit("attention");
+        } else {
+          writeStalls({ count: stalls.count + 1, lastRunId: run.id });
+          rotating = true;
+        }
+        await supervisor.endRunByEngine(run.id);
+        return;
+      }
     }
     if (runId == null || facts === null || facts.inTurn) return;
     if (facts.rateLimitedUntil !== null && facts.rateLimitedUntil > t) return;
@@ -759,6 +819,14 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
     // a blocking review whose rework has not gone is looked at again when its 10 minutes are up
     for (const { at } of reworkOwed(store, crewRepoIds(config), t - FLIGHT_REWORK_UNSENT_MS, t))
       if (t - at < FLIGHT_REWORK_UNSENT_MS) later(at + FLIGHT_REWORK_UNSENT_MS - t);
+    // a run's PR that may be stalled is looked at again when its 30 or 60 minutes are up (#2503)
+    for (const { at, limit } of stalledPrs(
+      store,
+      crewRepoIds(config),
+      t - 2 * FLIGHT_REVIEW_STALL_MS,
+      t,
+    ))
+      if (t - at < limit) later(at + limit - t);
     // a held Update is looked at again when its 5 minutes are up
     const heldUpdate = store.notes().find((x) => x.key === HUB_UPDATE_HELD_KEY);
     const heldSince = heldUpdate === undefined ? null : heldUpdateSince(store, heldUpdate);

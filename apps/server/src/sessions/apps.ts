@@ -1,5 +1,10 @@
 /** Keeps a live seat's development app in panes of that seat's cmux workspace. */
-import { renderAppPorts, SESSION_APP_HEALTH_STATUS_KEY, SESSION_APP_STATUS_KEY } from "@mc/core";
+import {
+  PNPM_STORE_ENV,
+  renderAppPorts,
+  SESSION_APP_HEALTH_STATUS_KEY,
+  SESSION_APP_STATUS_KEY,
+} from "@mc/core";
 import type { Cmux } from "../runtime/cmux.ts";
 import { probeLocal } from "./sessions.ts";
 
@@ -15,15 +20,17 @@ const BACKEND_OFFSET = PORT_BLOCK - 1;
 export const CREW_APP_DEFAULTS: Readonly<Record<string, readonly CrewAppCommand[]>> = {
   "autonomy-engine": [
     {
-      // vite.config.ts sends /api and /health to SERVER_PORT; it retries until the server is up
+      // vite.config.ts sends /api and /health to SERVER_PORT; it retries until the server is up.
+      // The server pane owns the one install: this pane waits for it, and pnpm's own pre-run
+      // dependency check is off so it never starts a second install
       command:
-        "cd studio && SERVER_PORT=$BACKEND_PORT pnpm --filter @autonomy-studio/web exec vite --host 127.0.0.1 --port $PORT --strictPort",
+        "cd studio && until [ -e node_modules/.mc-installed-$MC_APP_START ]; do sleep 2; done && pnpm_config_verify_deps_before_run=false SERVER_PORT=$BACKEND_PORT pnpm --filter @autonomy-studio/web exec vite --host 127.0.0.1 --port $PORT --strictPort",
       url: "http://127.0.0.1:$PORT",
     },
     {
       // the server needs shared built first, as studio's own dev script does
       command:
-        "cd studio && pnpm install --frozen-lockfile && pnpm --filter @autonomy-studio/shared build && PORT=$BACKEND_PORT pnpm --filter @autonomy-studio/server dev",
+        "cd studio && rm -f node_modules/.mc-installed-* && pnpm install --frozen-lockfile && touch node_modules/.mc-installed-$MC_APP_START && pnpm --filter @autonomy-studio/shared build && PORT=$BACKEND_PORT pnpm --filter @autonomy-studio/server dev",
       url: "http://127.0.0.1:$BACKEND_PORT/health",
     },
   ],
@@ -65,6 +72,8 @@ interface CrewAppsDeps {
   >;
   repos(): readonly CrewAppRepo[];
   seats(): readonly CrewAppSeat[];
+  /** The crew's shared pnpm store; the panes' installs use it instead of one per worktree. */
+  pnpmStoreDir?: string;
   now?(): number;
   probe?(url: string): Promise<boolean>;
   log?(message: string): void;
@@ -86,6 +95,32 @@ export interface CrewApps {
     running: boolean;
     apps: { url: string; answers: boolean | null }[];
   }[];
+  /** The live panel ids the workspace reconciler is allowed to retain. */
+  layout(): CrewAppLayout[];
+}
+export interface CrewAppLayout {
+  seatId: string;
+  runId: string | undefined;
+  workspace: string;
+  worktree: string;
+  panes: string[];
+  urls: string[];
+}
+
+/** Keeps only app surfaces that still belong to the seat's current run and worktree. */
+export function liveCmuxAppLayout(
+  liveRuns: readonly { seatId: string; runId: string; worktree: string | null }[],
+  apps: readonly CrewAppLayout[],
+): Record<string, { panes: string[]; urls: string[] }> {
+  const current = new Map(liveRuns.map((run) => [run.seatId, run]));
+  return Object.fromEntries(
+    apps.flatMap((app) => {
+      const live = current.get(app.seatId);
+      if (live === undefined || live.runId !== app.runId || live.worktree !== app.worktree)
+        return [];
+      return [[app.seatId, { panes: app.panes, urls: app.urls }]];
+    }),
+  );
 }
 /** The id of the seat's own cmux workspace (named `<seat> · …`), or null when none is open. */
 export async function seatWorkspace(
@@ -96,13 +131,26 @@ export async function seatWorkspace(
   return (await cmux.workspaces()).some((entry) => entry.id === workspace) ? workspace : null;
 }
 const quote = (value: string) => `'${value.replaceAll("'", "'\\\"'\\\"'")}'`;
-export function appCommand(repo: string, command: string, port: number, backendPort: number) {
+const SHELL_SAFE = /^[\w@%+=:,./-]+$/;
+export function appCommand(
+  repo: string,
+  command: string,
+  port: number,
+  backendPort: number,
+  pnpmStoreDir?: string,
+  startId?: string,
+) {
   const rendered = renderAppPorts(command, port, backendPort);
   const proxy =
     repo.toLowerCase() === "ebull" && /cd frontend &&/.test(rendered)
       ? ` VITE_API_PROXY_TARGET=http://127.0.0.1:${backendPort}`
       : "";
-  return `exec env PORT=${port} BACKEND_PORT=${backendPort}${proxy} sh -lc ${quote(rendered)}`;
+  // the crew's shared store, so a new worktree downloads nothing the store already holds
+  const store =
+    pnpmStoreDir === undefined
+      ? ""
+      : ` ${PNPM_STORE_ENV}=${SHELL_SAFE.test(pnpmStoreDir) ? pnpmStoreDir : quote(pnpmStoreDir)}`;
+  return `exec env PORT=${port} BACKEND_PORT=${backendPort}${store}${proxy}${startId === undefined ? "" : ` MC_APP_START=${startId}`} sh -lc ${quote(rendered)}`;
 }
 export function createCrewApps(deps: CrewAppsDeps): CrewApps {
   const now = deps.now ?? Date.now;
@@ -120,6 +168,17 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
       restartedAt?: number;
     }
   >();
+  /** A pane becomes visible before a start finishes. Reconciliation must retain it meanwhile. */
+  const starting = new Map<
+    string,
+    {
+      runId: string;
+      workspace: string;
+      worktree: string;
+      apps: { pane: string; url: string; answers: boolean | null }[];
+    }
+  >();
+  let startCount = 0;
   const repoOf = (id: string) => deps.repos().find((repo) => repo.id === id);
   const seatOf = (id: string) => deps.seats().find((seat) => seat.id === id);
   const reservedPorts = new Map<string, number>();
@@ -265,7 +324,7 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
     save();
     deps.log?.(`Stopped ${seatId}'s ${app.repo.id} app panes.`);
   };
-  const start = async (seatId: string, restartedAt?: number) => {
+  const startNow = async (seatId: string, restartedAt?: number) => {
     const seat = seatOf(seatId);
     if (!seat) throw new CrewAppError("No live cmux workspace for this seat.");
     const workspace = await seatWorkspace(deps.cmux, seat.workspace);
@@ -278,7 +337,10 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
     if (running.has(seatId)) await close(seatId);
     const startPort = portStart(seat.id);
     const backendPort = startPort + BACKEND_OFFSET;
+    // names this start's install marker: a marker an earlier start left never lets a pane run early
+    const startId = `${now().toString(36)}-${(startCount++).toString(36)}`;
     const apps: { pane: string; url: string; answers: boolean | null }[] = [];
+    starting.set(seatId, { runId: seat.runId, workspace, worktree: seat.worktree, apps });
     // panes and both statuses are one start: any failure undoes all of it
     try {
       for (const [index, entry] of repo.commands.entries()) {
@@ -286,7 +348,7 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
         const pane = await deps.cmux.newPane(
           workspace,
           seat.worktree,
-          appCommand(repo.id, entry.command, port, backendPort),
+          appCommand(repo.id, entry.command, port, backendPort, deps.pnpmStoreDir, startId),
         );
         apps.push({ pane, url: renderAppPorts(entry.url, port, backendPort), answers: null });
       }
@@ -299,6 +361,7 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
       );
       await clearStatuses(workspace);
       reservedPorts.delete(seatId);
+      starting.delete(seatId);
       save();
       throw error;
     }
@@ -311,8 +374,18 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
       apps,
       restartedAt,
     });
+    starting.delete(seatId);
     save();
     deps.log?.(`Started ${seatId}'s ${repo.id} app panes.`);
+  };
+  /** One start at a time per seat: a second caller (a tick, a manual start) shares the first's result. */
+  const startsInFlight = new Map<string, Promise<void>>();
+  const start = (seatId: string, restartedAt?: number): Promise<void> => {
+    const inFlight = startsInFlight.get(seatId);
+    if (inFlight) return inFlight;
+    const next = startNow(seatId, restartedAt).finally(() => startsInFlight.delete(seatId));
+    startsInFlight.set(seatId, next);
+    return next;
   };
   const stop = async (seatId: string) => {
     await close(seatId);
@@ -381,7 +454,9 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
         if (!repoOf(seat.repoId)?.commands.length) continue;
         if (!running.has(seat.id) && !stopped.has(seat.id)) await tryStart(seat.id);
       }
-      for (const [seatId, app] of running) {
+      // a snapshot: a restart adds a new entry, which waits for the next tick
+      for (const [seatId, app] of [...running]) {
+        if (running.get(seatId) !== app) continue;
         const answers = await Promise.all(
           app.apps.map((entry) => probe(entry.url).catch(() => false)),
         );
@@ -406,11 +481,17 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
               .catch(() => false),
           ),
         );
-        if (
-          alive.every(Boolean) ||
-          (app.restartedAt !== undefined && now() - app.restartedAt < APP_RESTART_MS)
-        )
+        if (alive.every(Boolean)) continue;
+        // a dead pane's id may now name another pane (a terminal command's): close only the live ones
+        app.apps = app.apps.filter((_, index) => alive[index]);
+        // an app that dies again inside the window after its restart cannot run: leave it stopped
+        if (app.restartedAt !== undefined && now() - app.restartedAt < APP_RESTART_MS) {
+          deps.log?.(
+            `Not restarting ${seatId}'s ${app.repo.id} app panes: an app stopped again right after a restart. Start them from the app page once it can run.`,
+          );
+          await stop(seatId);
           continue;
+        }
         deps.log?.(`Restarting ${seatId}'s ${app.repo.id} app panes because an app stopped.`);
         // saved with the new panes, so a hub restart inside the window keeps the throttle
         await tryStart(seatId, now());
@@ -441,6 +522,16 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
           },
         ];
       });
+    },
+    layout() {
+      return [...running, ...starting].map(([seatId, app]) => ({
+        seatId,
+        runId: app.runId,
+        workspace: app.workspace,
+        worktree: app.worktree,
+        panes: app.apps.map((entry) => entry.pane),
+        urls: app.apps.map((entry) => entry.url),
+      }));
     },
   };
 }

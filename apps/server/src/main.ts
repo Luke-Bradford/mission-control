@@ -43,7 +43,9 @@ import { buildApp, crewGuardDeps } from "./api.ts";
 import { LocalNotifications } from "./attention/local-notifications.ts";
 import { releaseWaitingOperator } from "./attention/needs-you-actions.ts";
 import { buildAuditPack } from "./audit/pack.ts";
+import { fileAuditRepeats } from "./audit/repeats.ts";
 import { AUDIT_TICK_MS, auditTick } from "./audit/timer.ts";
+import { activeAway } from "./away.ts";
 import { routineBriefChoices } from "./brief/routine.ts";
 import { ChangeBus } from "./bus.ts";
 import { CliHold } from "./cli/update.ts";
@@ -104,8 +106,10 @@ import { hudShotStore } from "./flight/hud-store.ts";
 import { MergeConflicts } from "./flight/merge-conflicts.ts";
 import { deliversToFlight, readFlightMode } from "./flight/mode.ts";
 import { operatorCall } from "./flight/operator-call.ts";
+import { createPickRefill } from "./flight/pick-refill.ts";
 import { flightSeat } from "./flight/seat.ts";
 import { idleSeatWake, recordSeatCallForFlight } from "./flight/signals.ts";
+import { createHubSweep, SWEEP_EVERY_MS as HUB_SWEEP_EVERY_MS } from "./flight/sweep.ts";
 import { createCrewTidy } from "./flight/tidy.ts";
 import { createFlightTools } from "./flight/tools.ts";
 import { createFlightWatch } from "./flight/watch.ts";
@@ -125,6 +129,7 @@ import { McpCalls } from "./mcp/server.ts";
 import { RunTokens } from "./mcp/tokens.ts";
 import {
   createMcTools,
+  evidenceProblemText,
   KNOWN_SECRETS_TIMEOUT_MS,
   type McToolsDeps,
   prTextProblem,
@@ -133,8 +138,8 @@ import {
 import {
   controllerTokenForBoot,
   newOperatorToken,
+  operatorTokenForBoot,
   operatorTokenMatches,
-  writeOperatorToken,
 } from "./operator.ts";
 import { peerIsSeat } from "./peer-process.ts";
 import { createPrEvidence, evidenceReviewDeps } from "./pr-evidence/capture.ts";
@@ -171,16 +176,26 @@ import { clearLeftovers, closeFinishedPreviews, LEFTOVERS_EVERY_MS } from "./rep
 import { EVIDENCE_FOLDERS, keepOutOfSpotlight } from "./repo/no-index.ts";
 import { branchOwned, createExternalReviews, readExternalSubject } from "./review/external.ts";
 import { rotatingLog } from "./run/rotating-log.ts";
-import { CMUX_COMMAND, createCmux, createCmuxSessionsCache } from "./runtime/cmux.ts";
-import { cmuxSeatWorkspaceKey } from "./runtime/cmux-seat-workspaces.ts";
+import { sharedPnpmStoreDir } from "./runtime/checkouts.ts";
+import { CMUX_COMMAND, createCmux, createCmuxSessionsCache, readOnlyCmux } from "./runtime/cmux.ts";
+import {
+  cmuxSeatWorkspaceKey,
+  reconcileCmuxSeatWorkspaces,
+} from "./runtime/cmux-seat-workspaces.ts";
 import { startCodexDiscovery } from "./runtime/codex-discovery.ts";
 import { watchPreviewParent } from "./runtime/preview-parent.ts";
 import { installHubErrorHandlers } from "./runtime/process-errors.ts";
 import { restoreRuns } from "./runtime/restore.ts";
 import { createSupervisor, type Supervisor } from "./runtime/supervisor.ts";
+import { mayOpenBrowser } from "./runtime/test-floor.ts";
 import { endUnconfiguredRuns, UNCONFIGURED_RUN_REASON } from "./runtime/unconfigured-runs.ts";
 import { createScheduler, refreshOnSeatFree } from "./scheduler.ts";
-import { CREW_APP_DEFAULTS, CREW_APP_STATE_SETTING, createCrewApps } from "./sessions/apps.ts";
+import {
+  CREW_APP_DEFAULTS,
+  CREW_APP_STATE_SETTING,
+  createCrewApps,
+  liveCmuxAppLayout,
+} from "./sessions/apps.ts";
 import { createSessionChecks } from "./sessions/checks.ts";
 import { applyCmuxSessionEvent, startCmuxEvents } from "./sessions/events.ts";
 import { createBranchPrs } from "./sessions/pr.ts";
@@ -222,6 +237,8 @@ import {
 } from "./watchdog.ts";
 
 export const HOST = LOOPBACK_HOST;
+/** One sign-in tab per this long: a signed-out page cannot open a pile of tabs. */
+const SIGN_IN_TAB_MIN_GAP_MS = 10_000;
 /** `pnpm build` output of apps/web, served by this process. */
 const WEB_ROOT = fileURLToPath(new URL("../../web/dist", import.meta.url));
 
@@ -277,9 +294,32 @@ export async function main(): Promise<void> {
   const hubRoot = findHubRoot();
   mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
   chmodSync(dirname(dbPath), 0o700); // tighten a directory that already existed, too
-  const operatorToken = newOperatorToken(); // per boot; FLIGHT alone also receives it in memory
-  let bootstrapCapability: string | undefined = newOperatorToken();
-  writeOperatorToken(dirname(dbPath), operatorToken);
+  // Kept across restarts while the sign-in lasts, so an open tab stays signed in; FLIGHT alone also
+  // receives it in memory. A new token (first start, or lapsed) is the one case that opens a tab.
+  const { token: operatorToken, reused: signInKept } = operatorTokenForBoot(
+    dirname(dbPath),
+    Date.now(),
+  );
+  let bootstrapCapability: string | undefined; // set only when a sign-in tab is opened
+  /**
+   * Opens one tab on a fresh one-time sign-in link, replacing any earlier unused link. The bootstrap
+   * route still verifies the browser request and consumes the capability once. False when this hub
+   * must not open a browser, or opened one a moment ago.
+   */
+  let lastSignInTabAt = 0;
+  const openSignInTab = (): boolean => {
+    if (preview || !mayOpenBrowser()) return false;
+    const at = Date.now();
+    if (at - lastSignInTabAt < SIGN_IN_TAB_MIN_GAP_MS) return false;
+    lastSignInTabAt = at;
+    bootstrapCapability = newOperatorToken();
+    const operatorUrl = `http://${HOST}:${port}/?bootstrap=${encodeURIComponent(bootstrapCapability)}`;
+    process.stdout.write(`Open Mission Control: ${operatorUrl}\n`);
+    execFile("open", [operatorUrl], (error) => {
+      if (error) log(`could not open the operator sign-in tab: ${error.message}`);
+    });
+    return true;
+  };
   const controllerToken = controllerTokenForBoot(dirname(dbPath));
   const hubStartedAt = Date.now();
   markHubStarted(hubStartedAt);
@@ -751,11 +791,23 @@ export async function main(): Promise<void> {
         });
   // one `cmux sessions` reading for the whole hub: every seat's driver and the Sessions page share it
   const cmuxSessions = createCmuxSessionsCache();
+  let crewApps: ReturnType<typeof createCrewApps> | null = null;
+  const liveAppLayout = () =>
+    liveCmuxAppLayout(
+      store.liveSeatRuns().map(({ seatId, worktree, run }) => ({
+        seatId,
+        worktree,
+        runId: run.id,
+      })),
+      crewApps?.layout() ?? [],
+    );
   supervisor = createSupervisor({
     // every Claude seat runs as a cmux workspace the operator can see, type into and clear
-    cmuxCommand: [CMUX_COMMAND],
+    // a preview hub never touches the live cmux: no anchor, tab, seat workspace or close
+    ...(preview ? {} : { cmuxCommand: [CMUX_COMMAND] }),
     cmuxOptions: { sessions: cmuxSessions },
     hubUrl: `http://${HOST}:${port}`,
+    appLayout: liveAppLayout,
     auditPack: (seatId) =>
       buildAuditPack({ config, store, busy: supervisor.busy(), now: Date.now(), seatId }),
     flightEnvironment: async () => ({
@@ -769,9 +821,16 @@ export async function main(): Promise<void> {
     dbPath,
     rules: engineRules,
     login: () => hubLogin,
+    log: (line) => log(`crew: ${line}`),
     profiles,
     checks: checkRecorder,
     fetchTicket: async (repo, n) => fetchTicket(repo, n, makeGql(await githubToken())),
+    readCard: async (repoId, n) => {
+      const repo = config.repos.find((r) => r.id === repoId);
+      return repo === undefined
+        ? null
+        : fetchQueueCard(repo, n, makeGql(await githubToken()), Date.now());
+    },
     externalReviewSubject: async (repo, review) => {
       const subject = await readExternalSubject(
         gh,
@@ -879,7 +938,6 @@ export async function main(): Promise<void> {
       );
     });
   };
-  let crewApps: ReturnType<typeof createCrewApps> | null = null;
   let seatTerminal: SeatTerminal | null = null;
   const mcDeps: McToolsDeps = {
     crewApps: () => crewApps,
@@ -911,6 +969,49 @@ export async function main(): Promise<void> {
     onEvidence: (seatId, runId) => supervisor.emitEvidence(seatId, runId),
     onFindings: (seatId, runId) => supervisor.emitFindings(seatId, runId),
     onPlanned: (_s, runId) => supervisor.endRunByEngine(runId),
+    onAuditSaved: (report) => {
+      fileAuditRepeats(
+        {
+          config,
+          store,
+          gh,
+          cwd: crewDir(dbPath),
+          board: engineBoard,
+          canWrite: () =>
+            engine.status().on && !activeAway(store, Date.now(), config.operator.timezone),
+          textAllowed: async (text, repoGithub, issue) => {
+            const problem = prTextProblem(text, {
+              repo: repoGithub,
+              issue,
+              known: await readKnown(mcDeps, "external_review"),
+              label: "Audit ticket",
+            });
+            return problem === null ? null : evidenceProblemText(problem);
+          },
+          tellFlight: async (text) => {
+            const flight = flightSeat(config);
+            if (flight === null) return;
+            await sendComms(
+              {
+                store,
+                crew: () => agentIds(config),
+                knownSecrets: () => readKnown(mcDeps, "audit_repeat"),
+                now: Date.now,
+                notify: deliverComms,
+                senderKind: "hub",
+              },
+              COMMS_MC,
+              { to: flight.seat.id, label: "none", text },
+            );
+          },
+          now: Date.now,
+          log,
+        },
+        report,
+      ).catch((e: unknown) => {
+        log(`audit: filing repeats failed: ${e instanceof Error ? e.message : String(e)}`);
+      });
+    },
     onAudited: (_s, runId) => {
       supervisor.endRunByEngine(runId).catch((e: unknown) => {
         log(
@@ -1178,15 +1279,19 @@ export async function main(): Promise<void> {
     inClone: (checkout, fn) => supervisor.inClone(checkout, fn),
     isStarting: (path) => supervisor.isStartingWorktree(path),
     stopApp: (worktree) => crewApps?.stopWorktree(worktree) ?? Promise.resolve(),
+    attention: () => bus.emit("attention"),
   });
   // set once the app exists: `mc operator` calls its routes in process
   let hubApp: ReturnType<typeof buildApp> | null = null;
 
   // Every cmux workspace on this Mac (the Sessions page, and FLIGHT's cmux_sessions and cmux_send).
   // A preview hub reads them but never tells a session its app stopped.
-  const cmux = createCmux([CMUX_COMMAND], (m) => log(m), { sessions: cmuxSessions });
+  const liveCmux = createCmux([CMUX_COMMAND], (m) => log(m), { sessions: cmuxSessions });
+  // a preview hub reads the live cmux and refuses every change to it
+  const cmux = preview ? readOnlyCmux(liveCmux) : liveCmux;
   crewApps = createCrewApps({
     cmux,
+    pnpmStoreDir: config.crew === undefined ? undefined : sharedPnpmStoreDir(config.crew.worktrees),
     repos: () =>
       config.repos.flatMap((repo) => {
         const commands = repo.appCommands ?? CREW_APP_DEFAULTS[repo.id.toLowerCase()];
@@ -1212,6 +1317,34 @@ export async function main(): Promise<void> {
       get: () => store.getSetting(CREW_APP_STATE_SETTING),
       set: (value) => store.setSetting(CREW_APP_STATE_SETTING, value),
     },
+  });
+  /** Restored cmux panes receive new ids, so reconcile the hub's recorded layout on every boot and tick. */
+  const tidyCmuxWorkspaces = async () => {
+    if (preview || config.crew === undefined) return;
+    await liveCmux.ensure();
+    await reconcileCmuxSeatWorkspaces({
+      cmux: liveCmux,
+      store,
+      seats: config.crew.sessions.flatMap((session) => {
+        const repo = config.repos.find((candidate) => candidate.id === session.repoId);
+        return session.seats.map((seat) => ({
+          id: seat.id,
+          repo: repo?.github ?? session.repoId,
+          cwd: session.checkout,
+        }));
+      }),
+      hubUrl: `http://${HOST}:${port}`,
+      appLayout: liveAppLayout,
+    });
+  };
+  // App ownership ends with the run. Stop its panes first, then restore the one-pane layout now
+  // instead of waiting for the ten-minute safety sweep.
+  supervisor.on((event) => {
+    if (event.kind !== "run-ended" || preview) return;
+    void (async () => {
+      await crewApps?.tick();
+      await tidyCmuxWorkspaces();
+    })().catch((error) => log(`Cmux workspace tidy failed after run end: ${String(error)}`));
   });
   const terminalDir = terminalScratchDir(dbPath);
   seatTerminal = createSeatTerminal({
@@ -1283,7 +1416,7 @@ export async function main(): Promise<void> {
     repos: () => config.repos.map((repo) => ({ id: repo.id, github: repo.github })),
     prs: branchPrs,
     timeZone: () => config.operator.timezone,
-    tellApps: process.env.MC_NO_LOOP_WRITES !== "1",
+    tellApps: !preview,
     rolesDir: hubRoot === null ? undefined : join(hubRoot, ROLE_PROMPT_DIR),
     log: (m) => log(m),
   });
@@ -1302,20 +1435,23 @@ export async function main(): Promise<void> {
     costToday: (row) => row.spend?.today.costUsd ?? null,
     lastCheck: (row) => sessionChecks.lastResult(row.id),
     seatWaiting: (row) => workspaceWaitingText(store, seatIds(), row),
-    writes: process.env.MC_NO_LOOP_WRITES !== "1",
+    writes: !preview,
     log: (m) => log(m),
   });
-  const cmuxEvents = startCmuxEvents({
-    cmux,
-    cursorFile: join(dirname(dbPath), "cmux-events.cursor"),
-    onChange: (event) => {
-      cmuxSessions.changed();
-      if (event.kind === "session") return;
-      if (sessionSidebar !== null)
-        applyCmuxSessionEvent({ sessions, bus, sidebar: sessionSidebar });
-    },
-    log: (m) => log(m),
-  });
+  // a preview hub opens no cmux event stream: the Sessions page reads cmux on demand
+  const cmuxEvents = preview
+    ? { stop() {} }
+    : startCmuxEvents({
+        cmux,
+        cursorFile: join(dirname(dbPath), "cmux-events.cursor"),
+        onChange: (event) => {
+          cmuxSessions.changed();
+          if (event.kind === "session") return;
+          if (sessionSidebar !== null)
+            applyCmuxSessionEvent({ sessions, bus, sidebar: sessionSidebar });
+        },
+        log: (m) => log(m),
+      });
 
   // FLIGHT's mc tools: after the engine, which later tools wake.
   const flightTools = createFlightTools({
@@ -1387,6 +1523,23 @@ export async function main(): Promise<void> {
       }
     },
     clearStartupNotice: () => store.setSetting(HUB_WATCHDOG_RESTART_SETTING, ""),
+  });
+
+  const pickRefill = createPickRefill({
+    config,
+    store,
+    enabled: () => engineOn,
+    rules: engineRules,
+    fetchBody: async (repoId, issue) => {
+      const repo = config.repos.find((r) => r.id === repoId);
+      if (repo === undefined) return null;
+      return fetchTicket(repo, issue, makeGql(await githubToken()));
+    },
+    board: engineBoard,
+    hubLogin,
+    now: Date.now,
+    log: (line) => log(line),
+    attention: () => bus.emit("attention"),
   });
 
   // Update runs in this process's own checkout, and never on a preview server.
@@ -1500,6 +1653,7 @@ export async function main(): Promise<void> {
     operatorToken,
     controllerToken,
     seatPeer: peerIsSeat,
+    openSignInTab,
     consumeBootstrapCapability: (capability) => {
       if (bootstrapCapability === undefined) return false;
       if (!operatorTokenMatches(bootstrapCapability, capability)) return false;
@@ -1571,15 +1725,15 @@ export async function main(): Promise<void> {
   };
   if (previewParentTimer !== undefined) trackTimer(previewParentTimer);
   // a session that names its app is told when it stops answering, whether or not the page is open
-  if (process.env.MC_NO_LOOP_WRITES !== "1")
-    trackTimer(setInterval(() => void sessions.view(), SESSIONS_APP_WATCH_MS)).unref();
-  if (process.env.MC_NO_LOOP_WRITES !== "1") sessionSidebar.start();
+  if (!preview) trackTimer(setInterval(() => void sessions.view(), SESSIONS_APP_WATCH_MS)).unref();
+  if (!preview) sessionSidebar.start();
   sessionWatch.start();
   app.addHook("onClose", async () => sessionWatch.stop());
   // a preview hub never runs a repo's commands by itself
-  if (process.env.MC_NO_LOOP_WRITES !== "1") sessionChecks.start();
+  if (!preview) sessionChecks.start();
   app.addHook("onClose", async () => sessionChecks.stop());
-  if (process.env.MC_NO_LOOP_WRITES !== "1") {
+  if (!preview) {
+    void tidyCmuxWorkspaces().catch((error) => log(`Cmux workspace tidy failed: ${String(error)}`));
     void crewApps.tick().catch((error) => log(String(error)));
     void seatTerminal
       .tick(
@@ -1599,6 +1753,15 @@ export async function main(): Promise<void> {
           )
           .catch((error) => log(`Seat terminal tick failed: ${String(error)}`));
       }, 60_000),
+    ).unref();
+    trackTimer(
+      setInterval(
+        () =>
+          void tidyCmuxWorkspaces().catch((error) =>
+            log(`Cmux workspace tidy failed: ${String(error)}`),
+          ),
+        10 * 60_000,
+      ),
     ).unref();
   }
   app.addHook("onClose", async () => {
@@ -1626,6 +1789,7 @@ export async function main(): Promise<void> {
       stopFocusRetry();
       offInstructionNotices();
       flightWatch.stop();
+      pickRefill.stop();
       sessionWatch.stop();
       engine.stop();
       await scheduler.stop();
@@ -1659,10 +1823,8 @@ export async function main(): Promise<void> {
   watchdogTick();
   watchdogTimer = setInterval(watchdogTick, WATCHDOG_INTERVAL_MS);
   watchdogTimer.unref();
-  if (bootstrapCapability !== undefined)
-    process.stdout.write(
-      `Open Mission Control: http://${HOST}:${port}/?bootstrap=${encodeURIComponent(bootstrapCapability)}\n`,
-    );
+  // No valid sign-in (first start, or one that lapsed): open the one tab that signs the operator in.
+  if (!signInKept) openSignInTab();
   // External service tooling can identify this hub without inspecting a process command line.
   if (!preview) {
     const pidPath = join(dirname(dbPath), "server.pid");
@@ -1685,7 +1847,7 @@ export async function main(): Promise<void> {
   }
   scheduler.start();
   supervisor.start();
-  if (process.env.MC_NO_LOOP_WRITES !== "1")
+  if (!preview && process.env.MC_NO_LOOP_WRITES !== "1")
     await supervisor
       .reconcileCmuxWorkspaces?.()
       .catch((error) => log(`cmux seat workspace reconciliation failed: ${String(error)}`));
@@ -1741,6 +1903,24 @@ export async function main(): Promise<void> {
     trackTimer(setInterval(everyTenMinutes, TIDY_EVERY_MS)).unref();
     trackTimer(setInterval(quietly("sweep", tidy.sweep), SWEEP_EVERY_MS)).unref();
     trackTimer(setTimeout(quietly("sweep", tidy.sweep), TIDY_EVERY_MS)).unref();
+    // Each hour, one cheap pass for what the controller used to check by hand; FLIGHT is woken only for a finding.
+    const hubSweep = createHubSweep({
+      config,
+      store,
+      gh,
+      cwd: crewDir(dbPath),
+      branches: branchTidy,
+      worktrees: crewTidy,
+      attention: () => bus.emit("attention"),
+      log: (line) => log(line),
+    });
+    const hourly = () => {
+      hubSweep.run().catch((e: unknown) => {
+        log(`hub sweep failed: ${e instanceof Error ? e.message : String(e)}`);
+      });
+    };
+    trackTimer(setInterval(hourly, HUB_SWEEP_EVERY_MS)).unref();
+    trackTimer(setTimeout(hourly, 5 * 60_000)).unref();
   }
   // Local only: pictures, evidence and scratch of finished work are removed from the data folder.
   if (!preview) {
@@ -1860,6 +2040,7 @@ export async function main(): Promise<void> {
   trackTimer(setTimeout(() => void leftovers(), 5_000)).unref();
   crewReloader.start();
   flightWatch.start();
+  pickRefill.start();
   stopDiscovery = startCodexDiscovery({
     config,
     bus,

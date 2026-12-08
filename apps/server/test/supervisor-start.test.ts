@@ -98,7 +98,8 @@ import { TestLock } from "../src/guard/lock.ts";
 import { TRIM_ENTRY } from "../src/guard/trim.ts";
 import { RunTokens } from "../src/mcp/tokens.ts";
 import { createMcTools } from "../src/mcp/tools.ts";
-import { runPathGrants } from "../src/repo/path-grants.ts";
+import { clearDependencyStateCache } from "../src/queue/dependencies.ts";
+import { approvedPaths, runPathGrants } from "../src/repo/path-grants.ts";
 import { CLAUDE_MD_HEADING, ticketBrief } from "../src/runtime/brief.ts";
 import * as checkouts from "../src/runtime/checkouts.ts";
 import { CheckoutError, prepareCheckout, syncReusedWorktree } from "../src/runtime/checkouts.ts";
@@ -370,6 +371,26 @@ describe("startRun eligibility", () => {
     });
   });
 
+  it("7a: a Depends on issue with no board card is read from GitHub: closed starts, open refuses", async () => {
+    clearDependencyStateCache();
+    const read: number[] = [];
+    const fetchTicket =
+      (dep: "open" | "closed"): FetchTicket =>
+      async (_repo, n) => {
+        read.push(n);
+        return n === 77
+          ? { ...TICKET, state: dep, body: "" }
+          : { ...TICKET, labels: ["area:server"], body: "Depends on #77\n" };
+      };
+    await refused(422, waitsOnText("mc#42", ["mc#77"]), { fetchTicket: fetchTicket("open") });
+    expect(read).toContain(77);
+    clearDependencyStateCache();
+    const { sup } = make({ rules: withRules(), fetchTicket: fetchTicket("closed") });
+    sup.start();
+    await sup.startRun("guido-1", 42);
+    expect(read.filter((n) => n === 77)).toHaveLength(2);
+  });
+
   it("8: refuses a research ticket", async () => {
     await refused(422, researchText("mc#42"), {
       fetchTicket: ticketWith({ labels: ["area:server", "research"] }),
@@ -427,6 +448,24 @@ describe("startRun eligibility", () => {
       });
     });
 
+    it("does not refuse a nested protected file for a Codex seat", async () => {
+      approve(["apps/web/package.json"]);
+      const { sup, cfg } = make({
+        rules: withRules(),
+        fetchTicket: ticketWith({ body: "Paths: apps/web/package.json\n" }),
+      });
+      const account = cfg.accounts[0];
+      if (account) account.vendor = "codex";
+      sup.start();
+      // no codex CLI on CI, so the start may fail after the grant check; it must not fail at it
+      const err = await sup.startRun("guido-1", 42).then(
+        () => null,
+        (e: Error) => e,
+      );
+      expect(err?.message ?? "").not.toContain("cannot be granted");
+      expect(err?.message ?? "").not.toContain("FLIGHT has not approved");
+    });
+
     it("starts with FLIGHT's decision and holds the grant for that run only", async () => {
       approve();
       const { sup } = make({ rules: withRules(), fetchTicket: ticketWith({ body: BODY }) });
@@ -435,6 +474,20 @@ describe("startRun eligibility", () => {
       expect(runPathGrants(store, runId)).toEqual(["package.json"]);
       // the seat's next run, on a ticket with no Paths:, holds nothing
       expect(runPathGrants(store, "guido-1:another")).toEqual([]);
+    });
+
+    it("spends the approval on the run it starts, so a later start needs a new one", async () => {
+      approve();
+      const { sup } = make({ rules: withRules(), fetchTicket: ticketWith({ body: BODY }) });
+      sup.start();
+      expect(approvedPaths(store, "mc#42")).toEqual(["package.json"]);
+      const { runId } = await sup.startRun("guido-1", 42);
+      expect(runPathGrants(store, runId)).toEqual(["package.json"]);
+      expect(approvedPaths(store, "mc#42")).toEqual([]);
+      // the decision stays logged for audit
+      expect(store.flightDecisionsAbout("grant", "mc#42")).toHaveLength(1);
+      approve();
+      expect(approvedPaths(store, "mc#42")).toEqual(["package.json"]);
     });
 
     it("a decision for other paths, or another ticket, does not cover the start", async () => {
@@ -588,6 +641,31 @@ describe("startRun eligibility", () => {
   it("refuses a card that is not on the board", async () => {
     store.replaceBoard("mc", [boardCard(7)]);
     await refused(422, notOnBoardText("mc#42"));
+  });
+
+  it("starts on a card the cache lacks when the live read finds it, and stores it", async () => {
+    store.replaceBoard("mc", [boardCard(7)]);
+    const readCard = vi.fn(async () => boardCard(42));
+    const { sup } = make({ rules: withRules(), fetchTicket: ticketWith({}), readCard });
+    sup.start();
+    await sup.startRun("guido-1", 42);
+    expect(readCard).toHaveBeenCalledWith("mc", 42);
+    expect(store.boardItem("mc", 42)).not.toBeNull();
+    expect(store.boardItem("mc", 7)).not.toBeNull();
+  });
+
+  it("still refuses a card the live read does not find either", async () => {
+    store.replaceBoard("mc", [boardCard(7)]);
+    await refused(422, notOnBoardText("mc#42"), { readCard: async () => null });
+  });
+
+  it("refuses when the cache lacks the card and the live read fails", async () => {
+    store.replaceBoard("mc", [boardCard(7)]);
+    await refused(502, "could not read o/mc#42 from GitHub", {
+      readCard: async () => {
+        throw new Error("down");
+      },
+    });
   });
 
   it("refuses when the rules cannot be read", async () => {
@@ -1785,6 +1863,28 @@ describe("startRun", () => {
     const denied = argv.slice(argv.indexOf("--disallowedTools") + 1);
     expect(denied).toContain(
       `Edit(/${realpathSync(join(root, "mc-crew", "guido-1-42"))}/pyproject.toml)`,
+    );
+  });
+
+  it("a writer's brief has no repo-bot self-review on a repo without a review bot", async () => {
+    const plain = make({});
+    plain.sup.start();
+    await plain.sup.startRun("guido-1", 42);
+    await until(() => expect(userLines()).toHaveLength(1));
+    expect(userLines()[0]).not.toContain("BLOCKING or WARNING");
+  });
+
+  it("a repo-bot repo's writer brief asks for the self-review before the report", async () => {
+    const { sup } = make({
+      repo: { review: { kind: "repo-bot", check: "claude-review", verdict: "check" } },
+    });
+    sup.start();
+    await sup.startRun("guido-1", 42);
+    await until(() => expect(userLines()).toHaveLength(1));
+    const brief = userLines()[0] as string;
+    expect(brief).toContain("BLOCKING or WARNING");
+    expect(brief.indexOf("BLOCKING or WARNING")).toBeLessThan(
+      brief.indexOf("call mc report_evidence"),
     );
   });
 

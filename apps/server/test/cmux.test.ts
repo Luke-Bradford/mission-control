@@ -8,6 +8,7 @@ import {
   parseCmuxEvent,
   parseHookSessions,
   parseInbox,
+  parsePanels,
   parsePanes,
   parseStatuses,
   parseWindows,
@@ -120,6 +121,25 @@ describe("cmux parsers", () => {
       { workspaceId: "w", text: "hi", read: false },
       { workspaceId: "v", text: "old", read: true },
     ]);
+  });
+
+  it("reads list-panels' surfaces by ref, not by their uuid, with no url", () => {
+    const text = JSON.stringify({
+      surfaces: [
+        { id: "8a1b2c3d-0000-4000-8000-000000000001", ref: "surface:3", type: "terminal" },
+        { id: "9c2d3e4f-0000-4000-8000-000000000002", ref: "surface:4", type: "browser" },
+      ],
+    });
+    expect(parsePanels(text)).toEqual([
+      { id: "surface:3", type: "terminal", url: null },
+      { id: "surface:4", type: "browser", url: null },
+    ]);
+  });
+
+  it("still reads the older panels shape, with its url", () => {
+    expect(
+      parsePanels(JSON.stringify({ panels: [{ id: "p1", type: "browser", url: "http://x" }] })),
+    ).toEqual([{ id: "p1", type: "browser", url: "http://x" }]);
   });
 
   it("reads the windows cmux has open", () => {
@@ -434,6 +454,26 @@ describe("closing a workspace", () => {
   it("fails while cmux still lists it after the wait", async () => {
     const f = open(60_000, 300);
     await expect(f.cmux.close("old")).rejects.toThrow(/still lists workspace old/);
+  });
+});
+
+describe("send", () => {
+  let dir = "";
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "mc-cmux-send-"));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("passes --force before the text only when asked, and answers busy over a draft without it (#2526)", async () => {
+    const f = fakeCmux(dir, { draft: true });
+    await expect(f.cmux.send("ws-1", "hello")).resolves.toBe("busy");
+    await expect(f.cmux.send("ws-1", "hello", true)).resolves.toBe("sent");
+    const sends = f.log().filter((argv) => commandOf(argv) === "send");
+    const tails = sends.map((argv) => argv.slice(argv.indexOf("send")));
+    expect(tails).toEqual([
+      ["send", "--paste", "--workspace", "ws-1", "--", "hello"],
+      ["send", "--paste", "--workspace", "ws-1", "--force", "--", "hello"],
+    ]);
   });
 });
 

@@ -27,7 +27,7 @@
 // one after `--window`. `list-windows` names every window a workspace is in, the current one first.
 // `workspaces` rows may carry `cwd`, and `sessions` rows `cwd`: both are printed as given.
 // Switches a test sets: `down` (no socket until `open` is run), `denied` (access denied), `busy`
-// (`send` refuses: a dialog is open), `noForce` (close-workspace refuses --force), `noClose` (close-workspace
+// (`send` refuses: a dialog is open), `draft` (`send` refuses without --force: a draft is typed), `noForce` (close-workspace refuses --force), `noClose` (close-workspace
 // refuses, the workspace stays), `linger` (ms a closed workspace is still listed, as real cmux's can be
 // for a few seconds), `listWorkspacesFails` (workspace listing refuses), `sessionsFailUntil` (`sessions`
 // refuses until this epoch ms), `hideWorkspaces`
@@ -55,6 +55,8 @@ const READ_ONLY = new Set([
   "list-status",
   "list-windows",
   "list-panes",
+  "list-panels",
+  "browser url",
   "agent inbox",
   "workspace-group list",
 ]);
@@ -281,6 +283,7 @@ switch (cmd) {
   }
   case "send": {
     if (state.busy) fail("a question dialog is open; nothing sent");
+    if (state.draft && !rest.includes("--force")) fail("the prompt holds a draft; nothing sent");
     const text = rest.at(-1);
     state.sent ??= [];
     const workspace = flag("--workspace");
@@ -390,6 +393,23 @@ switch (cmd) {
   case "list-panes":
     ok(JSON.stringify({ panes: (state.paneIds ?? ["pane:1"]).map((id) => ({ id })) }));
     break;
+  case "list-panels":
+    ok(
+      JSON.stringify({
+        // the real shape: `surfaces`, a `ref` per row, and no url in the list
+        surfaces: (state.panels ?? [])
+          .filter((panel) => panel.workspace_id === flag("--workspace"))
+          .map((panel) => ({ ref: panel.id, type: panel.type ?? "terminal", title: "" })),
+      }),
+    );
+    break;
+  case "browser": {
+    if (rest[0] !== "url") fail(`unknown browser command ${rest[0]}`);
+    const panel = (state.panels ?? []).find((p) => p.id === flag("--surface"));
+    if (panel?.url === undefined) fail("not a browser surface");
+    ok(panel.url);
+    break;
+  }
   case "new-surface":
     state.panes ??= [];
     state.panes.push({ ws: flag("--workspace"), type: flag("--type"), pane: flag("--pane") });

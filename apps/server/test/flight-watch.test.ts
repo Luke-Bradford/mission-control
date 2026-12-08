@@ -37,7 +37,9 @@ import {
   FLIGHT_MODE_SETTING,
   FLIGHT_NOTE_KEY,
   FLIGHT_NOTE_SECTIONS,
+  FLIGHT_READY_STALL_MS,
   FLIGHT_RETROSPECTIVE_SETTING,
+  FLIGHT_REVIEW_STALL_MS,
   FLIGHT_REWORK_UNSENT_MS,
   FLIGHT_ROTATIONS_MAX,
   FLIGHT_RUN_TOOLS_SETTING,
@@ -45,6 +47,8 @@ import {
   FLIGHT_RUNAWAY_SETTING,
   FLIGHT_SIGNAL_KEEP_MS,
   FLIGHT_SIGNALS_SETTING,
+  FLIGHT_STALL_RESTART_MS,
+  FLIGHT_STALL_RESTARTS_MAX,
   FLIGHT_TICK_MS,
   FLIGHT_WAKE_HEAD,
   FLIGHT_WAKE_SETTING,
@@ -54,6 +58,7 @@ import {
   type FlightWake,
   FOR_THE_CONTROLLER,
   flightDownText,
+  flightStallLoopText,
   flightStartFailedText,
   GITHUB_RATE_SETTING,
   handoverKey,
@@ -65,6 +70,7 @@ import {
   questionAgainAsk,
   RULING_PARK,
   type Run,
+  type RunDigest,
   type SeatSessionRow,
   STUCK_PARK,
   wakeLine,
@@ -2610,6 +2616,114 @@ describe("the FLIGHT watcher", () => {
       facts = { inTurn: false, resumedAt: null, rateLimitedUntil: null };
       await watch.check();
       expect(down()).toEqual([]);
+    });
+
+    describe("a FLIGHT run silent in a turn for an hour", () => {
+      let recreate = false;
+      const startupDigest = {
+        toolCalls: 0,
+        turns: 0,
+        lastEventAt: null,
+        model: "opus",
+        contextTokens: null,
+        contextWindow: null,
+        liveTool: null,
+        tools: {},
+        subagents: [],
+        minuteTokens: [],
+        turnUsage: [],
+        background: [],
+        compactions: 0,
+      };
+      const silentHour = async (startup?: (at: number) => RunDigest) => {
+        const runId = store.seatSession("flight-1")?.runId ?? "r-flight";
+        store.upsertRun(run(runId, "flight-1", { startedAt: nowMs }));
+        // the startup input frame is on the digest; it is not output
+        store.setDigest(runId, startup?.(nowMs) ?? { ...startupDigest, lastEventAt: nowMs });
+        if (recreate) makeWatch();
+        facts = { inTurn: true, resumedAt: null, rateLimitedUntil: null };
+        nowMs += FLIGHT_STALL_RESTART_MS - MIN;
+        await watch.check();
+        nowMs += 2 * MIN;
+        await watch.check(); // ends the run
+        await watch.check(); // starts the fresh one
+      };
+
+      it("is ended and replaced by the hub, with no operator action", async () => {
+        live("flight-1", "r-flight");
+        await silentHour();
+        expect(endCalls).toEqual(["r-flight"]);
+        expect(startCalls).toHaveLength(1);
+        expect(notesOpen()).toEqual([]);
+      });
+
+      it("is not ended before the hour is up", async () => {
+        live("flight-1", "r-flight");
+        facts = { inTurn: true, resumedAt: null, rateLimitedUntil: null };
+        nowMs = T0 + FLIGHT_STALL_RESTART_MS - MIN;
+        await watch.check();
+        expect(endCalls).toEqual([]);
+      });
+
+      it("stops after two restarts with no output between, and raises one operator item", async () => {
+        live("flight-1", "r-flight");
+        for (let i = 0; i < FLIGHT_STALL_RESTARTS_MAX + 2; i++) await silentHour();
+        expect(startCalls).toHaveLength(FLIGHT_STALL_RESTARTS_MAX);
+        expect(notesOpen().map((n) => n.text)).toEqual([
+          flightStallLoopText(FLIGHT_STALL_RESTARTS_MAX),
+        ]);
+      });
+
+      it("is not reset by a Codex turn-start frame with no assistant item", async () => {
+        live("flight-1", "r-flight");
+        for (let i = 0; i < FLIGHT_STALL_RESTARTS_MAX + 2; i++) {
+          await silentHour((at) => {
+            const turnStart = JSON.stringify({
+              method: "turn/started",
+              timestamp: new Date(at).toISOString(),
+              params: { threadId: "t", turn: { id: "x" } },
+            });
+            return foldTranscript(null, [turnStart], at, "codex").digest;
+          });
+        }
+        expect(startCalls).toHaveLength(FLIGHT_STALL_RESTARTS_MAX);
+        expect(notesOpen()).toHaveLength(1);
+      });
+
+      it("keeps the count across a hub restart", async () => {
+        live("flight-1", "r-flight");
+        recreate = true;
+        for (let i = 0; i < FLIGHT_STALL_RESTARTS_MAX + 2; i++) await silentHour();
+        recreate = false;
+        expect(startCalls).toHaveLength(FLIGHT_STALL_RESTARTS_MAX);
+        expect(notesOpen()).toHaveLength(1);
+      });
+
+      it("counts again once a run has written output", async () => {
+        live("flight-1", "r-flight");
+        for (let i = 0; i < FLIGHT_STALL_RESTARTS_MAX; i++) await silentHour();
+        const runId = store.seatSession("flight-1")?.runId ?? "";
+        store.setDigest(runId, {
+          toolCalls: 1,
+          turns: 1,
+          lastEventAt: nowMs,
+          lastOutputAt: nowMs,
+          model: "opus",
+          contextTokens: 100,
+          contextWindow: null,
+          liveTool: null,
+          tools: {},
+          subagents: [],
+          minuteTokens: [],
+          turnUsage: [],
+          background: [],
+          compactions: 0,
+        });
+        await watch.check();
+        await silentHour();
+        expect(startCalls).toHaveLength(FLIGHT_STALL_RESTARTS_MAX + 1);
+        expect(notesOpen()).toEqual([]);
+      });
     });
 
     it("uses the last turn line rather than a transcript touch while FLIGHT is in a turn", async () => {
@@ -5483,6 +5597,59 @@ describe("a blocking review whose rework was never sent (#2357)", () => {
     await advanceTo(reportedAt + FLIGHT_REWORK_UNSENT_MS + step);
     expect(sendCalls).toHaveLength(1);
     expect(sendCalls[0]?.text).toContain(`guido-eb run r-eb (eb#5): review ${id} (round 1)`);
+  });
+});
+
+describe("a run's PR that stops moving (#2503)", () => {
+  /** Starts the watch idle, then puts a run in review on a PR between its ticks, and returns the clock helper. */
+  async function stalledRun(ci: "passing" | null) {
+    liveCrew();
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendCalls).toHaveLength(0);
+    const step = 10_000;
+    const advanceTo = async (at: number) => {
+      while (nowMs < at) {
+        nowMs += step;
+        await vi.advanceTimersByTimeAsync(step);
+      }
+    };
+    // between the watch's 5-minute ticks, so only the deadline's own timer is on time
+    await advanceTo(nowMs + 2 * MIN);
+    const sha = "e".repeat(40);
+    store.upsertRun(run("r-guido", "guido-1", { ticket: "mc#7" }));
+    store.setRunPush({ runId: "r-guido", sha, at: nowMs });
+    store.setRunLoop("r-guido", { ...NEW_LOOP, phase: "review", prNumber: 7 }, nowMs);
+    store.upsertPullRequests("mc", [stored(7, { headSha: sha, ci })], nowMs);
+    const at = nowMs;
+    if (ci === "passing")
+      store.addLoopEvent("r-guido:0:passed", "r-guido", `CI passed on ${sha.slice(0, 7)}`, at);
+    return { at, step, advanceTo };
+  }
+
+  it("wakes FLIGHT once at the ready deadline for a green draft", async () => {
+    const { at, step, advanceTo } = await stalledRun("passing");
+    await advanceTo(at + FLIGHT_READY_STALL_MS - step);
+    expect(sendCalls).toHaveLength(0);
+    await advanceTo(at + FLIGHT_READY_STALL_MS + step);
+    expect(sendCalls).toHaveLength(1);
+    expect(sendCalls[0]?.text).toContain("run r-guido: PR #7 (mc#7)");
+    expect(sendCalls[0]?.text).toContain("not marked it ready");
+    listener?.({ kind: "idle", seatId: "flight-1", runId: "r-flight", resumed: false });
+    await advanceTo(at + FLIGHT_READY_STALL_MS + 10 * MIN);
+    expect(sendCalls).toHaveLength(1);
+  });
+
+  it("wakes FLIGHT once at the review deadline for a run with no review", async () => {
+    const { at, step, advanceTo } = await stalledRun(null);
+    await advanceTo(at + FLIGHT_REVIEW_STALL_MS - step);
+    expect(sendCalls).toHaveLength(0);
+    await advanceTo(at + FLIGHT_REVIEW_STALL_MS + step);
+    expect(sendCalls).toHaveLength(1);
+    expect(sendCalls[0]?.text).toContain("no review started");
+    listener?.({ kind: "idle", seatId: "flight-1", runId: "r-flight", resumed: false });
+    await advanceTo(at + FLIGHT_REVIEW_STALL_MS + 10 * MIN);
+    expect(sendCalls).toHaveLength(1);
   });
 });
 

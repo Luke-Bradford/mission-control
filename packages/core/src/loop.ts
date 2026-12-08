@@ -61,13 +61,14 @@ export function checkState(checks: readonly PrCheck[], name: string): PrCheck["s
 
 /**
  * The CI verdict of a head's checks. `mc/review` is left out. With `required` set only those names
- * decide, and one not reported is missing; else every name does.
+ * decide pending and missing (one not reported is missing), but a failing check of any name fails
+ * CI; else every name decides.
  */
 export function ciVerdict(checks: readonly PrCheck[], required: readonly string[]): CiVerdict {
   const worst = worstStates(checks.filter((c) => c.name !== REVIEW_STATUS_CONTEXT));
   if (worst.size === 0) return { ci: null, failing: [], pending: [], missing: [] };
   const judged = required.length > 0 ? [...new Set(required)] : [...worst.keys()];
-  const failing = judged.filter((n) => worst.get(n) === "failing");
+  const failing = [...worst.keys()].filter((n) => worst.get(n) === "failing");
   const pending = judged.filter((n) => worst.get(n) === "pending");
   const missing = judged.filter((n) => !worst.has(n));
   const ci =
@@ -672,6 +673,10 @@ export const answeredLineText =
   "The operator answered your question. The answer is in your Comms inbox: read it and carry on with the ticket.";
 export const answerLineKey = (runId: string, questionId: number): string =>
   `answer:${runId}:${questionId}`;
+/** The line a run gets when FLIGHT wakes it after its process ended mid-build: nothing else is queued for it. */
+export const strandedWakeLineText =
+  "Your session ended before you were done. Your work is still in the worktree: check where you were and carry on with the ticket.";
+export const strandedWakeLineKey = (runId: string, at: number): string => `woke:${runId}:${at}`;
 export const wokenEventText = (call: string): string => `back to ${call} for rework`;
 export const wakeFailedText = (reason: string): string =>
   `could not go back to its seat: ${reason}`;
@@ -1086,10 +1091,27 @@ const nudges = (s: LoopSnapshot): number[] =>
   Object.entries(s.claimed).flatMap(([key, at]) =>
     key === nudgePrefix(s) || key.startsWith(`${nudgePrefix(s)}:`) ? [at] : [],
   );
-/** The nudges that count toward the silent park: those sent since the run's last hub tool call ended. */
-const countedNudges = (s: LoopSnapshot): number[] => {
-  const from = s.seat.lastTool?.endedAt ?? null;
-  return from === null ? nudges(s) : nudges(s).filter((at) => at > from);
+const toolReadyPrefix = (runId: string): string => `toolready:${runId}:`;
+const toolReadyKey = (runId: string, endedAt: number): string =>
+  `${toolReadyPrefix(runId)}${endedAt}`;
+/** The seat's last turn ended while its last hub tool call ran (Claude Code moved a long call to the background). */
+const turnEndedMidTool = (s: LoopSnapshot): boolean => {
+  const tool = s.seat.lastTool ?? null;
+  const turnEnded = s.seat.lastTurnEndedAt;
+  return (
+    tool !== null && turnEnded !== null && turnEnded >= tool.startedAt && turnEnded < tool.endedAt
+  );
+};
+/**
+ * When the hub last sent this evidence cycle's carry-on lines or a tool-ready line: the seat has
+ * stopped for good only once its turn ends after the latest of them.
+ */
+const lastNudgeLineAt = (s: LoopSnapshot): number | null => {
+  const ready = Object.entries(s.claimed).flatMap(([key, at]) =>
+    key.startsWith(toolReadyPrefix(s.runId)) ? [at] : [],
+  );
+  const all = [...nudges(s), ...ready];
+  return all.length === 0 ? null : Math.max(...all);
 };
 const nudgeKey = (s: LoopSnapshot): string => `${nudgePrefix(s)}:${nudges(s).length + 1}`;
 
@@ -1123,7 +1145,7 @@ function reviewView(s: LoopSnapshot, loop: RunLoop) {
 }
 
 /** A repository bot cannot review a draft, so green CI releases it before the bot's verdict. */
-function repoBotReadySha(s: LoopSnapshot, loop: RunLoop): string | null {
+export function repoBotReadySha(s: LoopSnapshot, loop: RunLoop): string | null {
   const P = s.pushed?.sha ?? null;
   return s.repoBotReview &&
     s.autoMerge === true &&
@@ -1629,15 +1651,15 @@ function stateStep(s: LoopSnapshot): Step {
     );
   }
   if (owesReport(s)) {
-    const tried = countedNudges(s);
-    const t = tried.length === 0 ? undefined : Math.max(...tried);
+    const t = lastNudgeLineAt(s);
     if (
-      tried.length >= NUDGE_TRIES &&
-      t !== undefined &&
+      nudges(s).length >= NUDGE_TRIES &&
+      t !== null &&
       seat.state === "idle" &&
       !seat.inTurn &&
-      // a seat waiting on its own hub tool call has not stopped
+      // a seat waiting on its own hub tool call has not stopped: its ready line comes first
       seat.toolBusy !== true &&
+      !turnEndedMidTool(s) &&
       !seat.openQuestion &&
       seat.lastTurnEndedAt !== null &&
       seat.lastTurnEndedAt > t
@@ -1946,6 +1968,7 @@ function dueLine(s: LoopSnapshot, loop: RunLoop): LoopAction | null {
         sha: rv.P,
         findings: rv.R.findings,
         reportPermalink: rv.cur.reportPermalink,
+        ...(s.repoBotReview ? { repoBot: true } : {}),
       }),
     };
   }
@@ -2045,18 +2068,17 @@ function dueLine(s: LoopSnapshot, loop: RunLoop): LoopAction | null {
     seat.state === "idle" &&
     !seat.inTurn &&
     !seat.openQuestion &&
-    seat.lastTurnEndedAt !== null &&
-    // the turn ended while the call ran (Claude Code moves a long call to the background)
-    seat.lastTurnEndedAt >= tool.startedAt &&
-    seat.lastTurnEndedAt < tool.endedAt
+    turnEndedMidTool(looped)
   ) {
-    const key = `toolready:${runId}:${tool.endedAt}`;
+    const key = toolReadyKey(runId, tool.endedAt);
     if (free(key)) {
       return { kind: "send", key, text: fillLoopText(TOOL_READY_TEXT, { ref: ticket.ref }) };
     }
   }
   if (
     owesReport(looped) &&
+    // at most NUDGE_TRIES carry-on lines per report count, long hub tool calls or not
+    nudges(looped).length < NUDGE_TRIES &&
     seat.state === "idle" &&
     !seat.openQuestion &&
     seat.lastTurnEndedAt !== null &&

@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SessionEvent } from "@mc/core";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CMUX_CLEAR_MARK, foldTranscript } from "../src/run/streamjson.ts";
 import {
   CMUX_DOWN_TEXT,
@@ -41,6 +41,7 @@ import {
   CMUX_STOPPED_BY_HUB,
   CMUX_TOOL_REFUSED_TEXT,
   CMUX_TRUST_QUIT,
+  claudeShownOnScreen,
   claudeTranscript,
   cmuxDialogId,
   cmuxDialogReason,
@@ -386,6 +387,32 @@ const trustScreen = (cursor: "no" | "yes", numbered = false) =>
     " Enter to confirm · Esc to cancel",
   ].join("\n");
 
+describe("claudeShownOnScreen", () => {
+  const rule = "─".repeat(60);
+  const frame = [rule, "❯ ", rule, "  ? for shortcuts"];
+  it("sees a live Claude's frame at the bottom of the screen", () => {
+    expect(claudeShownOnScreen(frame.join("\n"))).toBe(true);
+    expect(
+      claudeShownOnScreen([...frame.slice(0, 3), "  ⏵⏵ bypass permissions on"].join("\n")),
+    ).toBe(true);
+    expect(claudeShownOnScreen("✻ Working… (esc to interrupt)")).toBe(true);
+    // a footer that wraps over two lines is still Claude's
+    expect(
+      claudeShownOnScreen(
+        [...frame.slice(0, 3), "  ⏵⏵ bypass permissions", "  on (shift+tab to cycle)"].join("\n"),
+      ),
+    ).toBe(true);
+  });
+
+  it("does not take an exited Claude's frame, left above the shell's prompt, for a live one (#2456)", () => {
+    expect(claudeShownOnScreen([...frame, "guido-1-2438 $ "].join("\n"))).toBe(false);
+    expect(claudeShownOnScreen([...frame, "", "guido-1-2438 $ "].join("\n"))).toBe(false);
+    // a frame with no footer, the shell's prompt right under its lower rule
+    expect(claudeShownOnScreen([...frame.slice(0, 3), "guido-1-2438 $ "].join("\n"))).toBe(false);
+    expect(claudeShownOnScreen([...frame.slice(0, 3), "guido-1-2438 %"].join("\n"))).toBe(false);
+  });
+});
+
 describe("trustMenu", () => {
   it("knows where the cursor is on the trust prompt's menu", () => {
     expect(trustMenu(trustScreen("no"))).toEqual({ onYes: false, toYes: "down" });
@@ -530,6 +557,14 @@ describe("startCmuxSession", () => {
   });
 
   describe("a typed message whose Enter is lost (#2425)", () => {
+    /** Claude takes a line: it writes it to its transcript, as the real one does. */
+    function took(text: string) {
+      appendFileSync(
+        join(root, "11111111-1111-4111-8111-111111111111.jsonl"),
+        `${JSON.stringify({ type: "user", message: { content: text } })}\n`,
+      );
+    }
+
     /** Claude's prompt over the fake cmux: `enters` says which Enters it takes, the rest are dropped. */
     function promptCmux(enters: (n: number) => boolean) {
       const cmux = fake({ findWaitMs: 2000 });
@@ -545,6 +580,7 @@ describe("startCmuxSession", () => {
         shown.enters++;
         if (!enters(shown.enters) || shown.prompt === "") return;
         shown.submitted.push(shown.prompt);
+        took(shown.prompt);
         shown.prompt = "";
       };
       cmux.readScreen = async () =>
@@ -570,6 +606,148 @@ describe("startCmuxSession", () => {
       await new Promise((r) => setTimeout(r, 150));
       expect(shown.enters).toBe(2);
       expect(unsent).toEqual([]);
+      await h.session.close();
+    });
+
+    it("keeps watching a line drawn after the first look, under a recap line (#2532)", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const { cmux, shown } = promptCmux(() => false);
+      let reads = 0;
+      cmux.readScreen = async () => {
+        reads++;
+        // the first look finds the prompt empty; the hub's line is drawn after it
+        const line = reads === 1 ? "" : shown.prompt;
+        return `⏺ ready\n※ recap: the seat was idle\n${"─".repeat(40)}\n❯ ${line}\n${"─".repeat(40)}\n  ? for shortcuts\n`;
+      };
+      const logs: string[] = [];
+      const unsent: string[] = [];
+      const h = start({ cmux, log: (m) => logs.push(m), unsent: (t) => unsent.push(t) });
+      await h.session.ready;
+      h.session.send("Mission Control sent you a message. Read /tmp/m/4.md and act on it.");
+      await wait(() => unsent.length === 1);
+      // the paste's own Enter and three more: the first look saw nothing, where the base stopped
+      expect(shown.enters).toBe(4);
+      expect(logs.some((m) => m.includes("still unsent on the prompt line"))).toBe(true);
+      await h.session.close();
+    });
+
+    it("looks once more when the last look finds the prompt empty, and tells FLIGHT if the line is back (#2532)", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const { cmux, shown } = promptCmux(() => false);
+      let reads = 0;
+      cmux.readScreen = async () => {
+        reads++;
+        // looks 1-3 see the line; the last look (4th) sees an empty prompt; the line is drawn again after
+        const line = reads === 4 ? "" : shown.prompt;
+        return `⏺ ready\n※ recap: the seat was idle\n${"─".repeat(40)}\n❯ ${line}\n${"─".repeat(40)}\n  ? for shortcuts\n`;
+      };
+      const logs: string[] = [];
+      const unsent: string[] = [];
+      const h = start({ cmux, log: (m) => logs.push(m), unsent: (t) => unsent.push(t) });
+      await h.session.ready;
+      h.session.send("Mission Control sent you a message. Read /tmp/m/4.md and act on it.");
+      await wait(() => unsent.length === 1);
+      // the Enter limit holds: the paste's own Enter and three more, none for the extra look
+      expect(shown.enters).toBe(4);
+      expect(reads).toBe(5);
+      expect(logs.some((m) => m.includes("still unsent on the prompt line"))).toBe(true);
+      await h.session.close();
+    });
+
+    it("presses Enter on a line drawn after two empty looks, under a recap line, and tells FLIGHT if it stays (#2532)", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const { cmux, shown } = promptCmux(() => false);
+      let reads = 0;
+      cmux.readScreen = async () => {
+        reads++;
+        // two looks find the prompt empty; Claude draws the hub's line only after, a recap above it
+        const line = reads <= 2 ? "" : shown.prompt;
+        return `⏺ ready\n※ recap: the seat was idle\n${"─".repeat(40)}\n❯ ${line}\n${"─".repeat(40)}\n  ? for shortcuts\n`;
+      };
+      const logs: string[] = [];
+      const unsent: string[] = [];
+      const h = start({ cmux, log: (m) => logs.push(m), unsent: (t) => unsent.push(t) });
+      await h.session.ready;
+      h.session.send("Mission Control sent you a message. Read /tmp/m/4.md and act on it.");
+      await wait(() => unsent.length === 1, 5000);
+      // the paste's own Enter and three more
+      expect(shown.enters).toBe(4);
+      expect(logs.some((m) => m.includes("still unsent on the prompt line"))).toBe(true);
+      await h.session.close();
+    });
+
+    it("keeps looking a while at an empty prompt without telling FLIGHT, and lets the next message go (#2532)", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const { cmux, shown } = promptCmux(() => true);
+      const logs: string[] = [];
+      const unsent: string[] = [];
+      const h = start({ cmux, log: (m) => logs.push(m), unsent: (t) => unsent.push(t) });
+      await h.session.ready;
+      h.session.send("hub line one");
+      await wait(() => shown.submitted.length === 1);
+      // the watch on the first line looks on apart: the second goes as soon as the prompt is empty
+      h.session.send("hub line two");
+      await wait(() => shown.submitted.length === 2);
+      await wait(() => logs.some((m) => m.includes("prompt no longer shows it")), 5000);
+      expect(shown.submitted).toEqual(["hub line one", "hub line two"]);
+      expect(shown.enters).toBe(2);
+      expect(unsent).toEqual([]);
+      await h.session.close();
+    });
+
+    it("presses Enter on a run's first message drawn on the prompt only after Claude's start-up screen (#2532)", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const { cmux, shown } = promptCmux((n) => n > 1);
+      let reads = 0;
+      const read = cmux.readScreen;
+      cmux.readScreen = async (ws, n) => {
+        reads++;
+        // the first looks find Claude still drawing its start-up warnings: no prompt line yet
+        if (reads <= 2) return "✻ Welcome to Claude Code\n\n  Warning: settings changed\n";
+        return read(ws, n);
+      };
+      const logs: string[] = [];
+      const unsent: string[] = [];
+      const h = start({ cmux, log: (m) => logs.push(m), unsent: (t) => unsent.push(t) });
+      await h.session.ready;
+      h.session.send("Mission Control sent you a message. Read /tmp/m/1.md and act on it.");
+      await wait(() => shown.submitted.length === 1, 5000);
+      expect(shown.enters).toBe(2);
+      await wait(() => logs.some((m) => m.includes("prompt no longer shows it")), 5000);
+      expect(unsent).toEqual([]);
+      await h.session.close();
+    });
+
+    it("tells FLIGHT when the prompt never shows the line and Claude's transcript has nothing since (#2532)", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const { cmux, shown } = promptCmux(() => false);
+      const send = cmux.send;
+      cmux.send = async (ws, t) => {
+        const r = await send(ws, t);
+        // the screen never shows the line, and Claude never takes it
+        shown.prompt = "";
+        return r;
+      };
+      const logs: string[] = [];
+      const unsent: string[] = [];
+      const h = start({ cmux, log: (m) => logs.push(m), unsent: (t) => unsent.push(t) });
+      await h.session.ready;
+      h.session.send("hello there, a hub message");
+      await wait(() => unsent.length === 1, 5000);
+      expect(shown.enters).toBe(1);
+      expect(logs.some((m) => m.includes("transcript has nothing since it was typed"))).toBe(true);
       await h.session.close();
     });
 
@@ -777,7 +955,9 @@ describe("startCmuxSession", () => {
       const bSend = b.cmux.send;
       b.cmux.send = async (ws, t) => {
         const r = await bSend(ws, t);
+        // Claude takes the line without the fake's Enter
         b.shown.prompt = "";
+        took(t);
         return r;
       };
       const bLogs: string[] = [];
@@ -2423,6 +2603,45 @@ describe("with no cmux record of the session", () => {
     expect(h.saved.at(-1)).toBeNull();
   });
 
+  it("in the seat's workspace, the launch line is forced, and a busy answer fails the start at once (#2526)", async () => {
+    const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    patch((s) => {
+      s.autoClaude = false;
+      s.screen = PROMPT_SCREEN;
+      s.workspaces = [{ id: seat, ref: "workspace:1", name: "writer-1 · o/repo", cwd: root }];
+    });
+    const cmux = fake();
+    const forced: Array<boolean | undefined> = [];
+    cmux.send = async (_ws, _text, force) => {
+      forced.push(force);
+      return "busy";
+    };
+    const h = start({ cmux, seatWorkspace: seat });
+    const began = Date.now();
+    await wait(() => h.events.some((e) => e.kind === "exit"));
+    expect(Date.now() - began).toBeLessThan(5000);
+    expect(forced).toEqual([true]);
+    expect(h.events.find((e) => e.kind === "exit")).toMatchObject({
+      startFailed: true,
+      reason: expect.stringContaining("refused the launch line"),
+    });
+  });
+
+  it("in the seat's workspace, a draft left in the pane does not block the launch line (#2526)", async () => {
+    const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    patch((s) => {
+      s.autoClaude = false;
+      s.draft = true;
+      s.screen = PROMPT_SCREEN;
+      s.workspaces = [{ id: seat, ref: "workspace:1", name: "writer-1 · o/repo", cwd: root }];
+    });
+    const h = start({ claudeConfigDir: join(root, "config"), seatWorkspace: seat });
+    await wait(() => (state().sent ?? []).length > 0);
+    expect(state().sent[0].ws).toBe(seat);
+    expect(h.events.find((e) => e.kind === "exit")).toBeUndefined();
+    await h.session.close();
+  });
+
   it("a close does not report the Claude it stops as ended", async () => {
     const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
     patch((s) => {
@@ -2637,6 +2856,185 @@ describe("with no cmux record of the session", () => {
       await current.detach();
     }
   });
+
+  it("a stop of another Claude of this run, then this run's Claude gone, ends the run as the hub's stop (#2441)", async () => {
+    const { h, c, seat } = await seatRun();
+    // the run has a second Claude cmux does not list: the hub stops it, by its own pid
+    const other = sleeper();
+    try {
+      expect(
+        await stopSeatClaude(listing(other.pid as number, seat, "s-2"), seat, other.pid as number, {
+          graceMs: 100,
+          runId: "run-a",
+          sessionId: "s-2",
+          reason: "its session closed",
+        }),
+      ).toBe(true);
+      c.kill("SIGKILL");
+      await wait(() => h.events.some((e) => e.kind === "exit"));
+      expect(h.events.find((e) => e.kind === "exit")).toMatchObject({
+        reason: CMUX_STOPPED_BY_HUB,
+      });
+    } finally {
+      other.kill("SIGKILL");
+    }
+  });
+
+  it("a stop of another Claude of this run is kept, and a hub restarted after it ends the run as that stop (#2441)", async () => {
+    const kept: (HubStop | null)[] = [];
+    const { h, c, seat } = await seatRun({ keepHubStop: (s) => kept.push(s) });
+    const other = sleeper();
+    try {
+      await stopSeatClaude(listing(other.pid as number, seat, "s-2"), seat, other.pid as number, {
+        graceMs: 100,
+        runId: "run-a",
+        sessionId: "s-2",
+        reason: "its session closed",
+      });
+      expect(kept).toEqual([expect.objectContaining({ runId: "run-a", pid: other.pid })]);
+      const stop = kept[0] as HubStop;
+      // the hub goes down; the run's own Claude then disappears before the new hub looks
+      await h.session.detach();
+      const pid = c.pid as number;
+      // a fixed start long before the stop: the run's Claude began first
+      const pidStart = 1;
+      c.kill("SIGKILL");
+      await wait(() => gonePid(pid));
+      const again = attachCmuxSession({
+        cmux: fake(),
+        name: "writer-1 · repo#1",
+        cwd: root,
+        command: "claude",
+        args: [],
+        env: {},
+        dir: join(root, "again"),
+        transcriptPath: join(root, "again.jsonl"),
+        cliSessionId: h.sessionId,
+        runId: "run-a",
+        messageDir: join(root, "m"),
+        workspace: seat,
+        seatWorkspace: seat,
+        pid,
+        pidStart,
+        source: null,
+        pollMs: 20,
+        hubStop: stop,
+      });
+      const events: SessionEvent[] = [];
+      again.on((e) => events.push(e));
+      await wait(() => events.some((e) => e.kind === "exit"));
+      expect(events.find((e) => e.kind === "exit")).toMatchObject({
+        reason: CMUX_STOPPED_BY_HUB,
+        at: stop.at,
+      });
+    } finally {
+      other.kill("SIGKILL");
+    }
+  });
+
+  /**
+   * A cmux that lists `pid` as the run's own session in `ws`, so a stop of it is proved without ps,
+   * and swallows keys: the stop's only effect on the process is the signals it sends.
+   */
+  const listing = (pid: number, ws: string, sessionId: string): Cmux => ({
+    ...fake(),
+    agents: async () => [{ pid, sessionId, workspaceId: ws, lifecycle: "idle" }] as never,
+    sendKey: async () => {},
+    send: async () => "sent" as const,
+  });
+  /** Makes `pid` survive every signal a stop sends (signal 0 still tells it is alive). */
+  const surviveSignals = (pid: number) => {
+    const realKill = process.kill.bind(process);
+    return vi.spyOn(process, "kill").mockImplementation(((p: number, signal?: string | number) => {
+      if (p === pid && signal !== 0 && signal !== undefined) return true;
+      return realKill(p, signal as never);
+    }) as typeof process.kill);
+  };
+
+  it("a failed stop of another Claude is dropped, and a newer successful stop ends the run as the hub's stop at its time (#2441)", async () => {
+    const kept: (HubStop | null)[] = [];
+    const dropped: HubStop[] = [];
+    const { h, c, seat } = await seatRun({
+      keepHubStop: (s) => kept.push(s),
+      dropHubStop: (s) => dropped.push(s),
+    });
+    const stubborn = sleeper();
+    const other = sleeper();
+    const spy = surviveSignals(stubborn.pid as number);
+    try {
+      expect(
+        await stopSeatClaude(
+          listing(stubborn.pid as number, seat, "s-1"),
+          seat,
+          stubborn.pid as number,
+          {
+            graceMs: 50,
+            runId: "run-a",
+            sessionId: "s-1",
+            reason: "its session closed",
+          },
+        ),
+      ).toBe(false);
+      // the stop was saved as it began, and the failure drops that exact stop
+      expect(kept).toEqual([expect.objectContaining({ runId: "run-a", pid: stubborn.pid })]);
+      expect(dropped).toEqual([kept[0]]);
+      spy.mockRestore();
+      const before = Date.now();
+      expect(
+        await stopSeatClaude(listing(other.pid as number, seat, "s-2"), seat, other.pid as number, {
+          graceMs: 100,
+          runId: "run-a",
+          sessionId: "s-2",
+          reason: "its session closed",
+        }),
+      ).toBe(true);
+      // the newer stop is the one kept, and it is the one the run ends as
+      const newer = kept[1] as HubStop;
+      expect(newer).toMatchObject({ pid: other.pid });
+      expect(newer.at).toBeGreaterThanOrEqual(before);
+      expect(dropped).toHaveLength(1);
+      c.kill("SIGKILL");
+      await wait(() => h.events.some((e) => e.kind === "exit"));
+      expect(h.events.find((e) => e.kind === "exit")).toMatchObject({
+        reason: CMUX_STOPPED_BY_HUB,
+        at: newer.at,
+      });
+    } finally {
+      spy.mockRestore();
+      stubborn.kill("SIGKILL");
+      other.kill("SIGKILL");
+    }
+  }, 30_000);
+
+  it("with only a failed stop of another Claude, the run's own exit later is still a crash (#2441)", async () => {
+    const dropped: HubStop[] = [];
+    const { h, c, seat } = await seatRun({ dropHubStop: (s) => dropped.push(s) });
+    const stubborn = sleeper();
+    const spy = surviveSignals(stubborn.pid as number);
+    try {
+      expect(
+        await stopSeatClaude(
+          listing(stubborn.pid as number, seat, "s-1"),
+          seat,
+          stubborn.pid as number,
+          {
+            graceMs: 50,
+            runId: "run-a",
+            sessionId: "s-1",
+            reason: "its session closed",
+          },
+        ),
+      ).toBe(false);
+      expect(dropped).toHaveLength(1);
+      spy.mockRestore();
+      c.kill("SIGKILL");
+      await wait(() => h.events.some((e) => e.kind === "exit"));
+      expect(h.events.find((e) => e.kind === "exit")).toMatchObject({ reason: CMUX_ENDED });
+    } finally {
+      spy.mockRestore();
+      stubborn.kill("SIGKILL");
+    }
+  }, 30_000);
 
   it("a Claude another run's stop named is still a crash for this run (#2441)", async () => {
     const { h, c, seat } = await seatRun();

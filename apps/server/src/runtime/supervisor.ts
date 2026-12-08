@@ -43,11 +43,13 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 import {
   AWAY_QUOTA_REFUSED,
   adviceStepOf,
   auditStartRefusedText,
   BLOCKING_SEVERITIES,
+  type BoardItem,
   CANNOT_START,
   CMUX_NEEDS_INPUT_TEXT,
   CODEX_COMMAND,
@@ -98,6 +100,7 @@ import {
   loopStepSetting,
   loopStepSettingRefusedText,
   MC_TMP_DIR_NAME,
+  MC_TOOLS_NOT_LOADED,
   MCP_PATH,
   type McToolName,
   type ModelAdvice,
@@ -203,9 +206,14 @@ import { stageReviewMockups } from "../plans/assets.ts";
 import type { ReviewEvidenceDeps } from "../pr-evidence/capture.ts";
 import { stageReviewEvidence } from "../pr-evidence/review.ts";
 import type { ReviewPreviews } from "../preview/review.ts";
-import { waitReader } from "../queue/dependencies.ts";
+import { closedReader, waitReader } from "../queue/dependencies.ts";
 import { cleanText } from "../repo/clean.ts";
-import { approvedPaths, runPathGrants, setRunPathGrants } from "../repo/path-grants.ts";
+import {
+  approvedPaths,
+  claimApprovals,
+  runPathGrants,
+  setRunPathGrants,
+} from "../repo/path-grants.ts";
 import { type ExternalReviewSubject, isExternalReview } from "../review/external.ts";
 import { openOlderFindings } from "../review/older-findings.ts";
 import { SHUTDOWN_TIMEOUT_MS } from "../shutdown.ts";
@@ -281,6 +289,7 @@ import {
   writeCliCheckTask,
 } from "./cli-check.ts";
 import { type Cmux, CmuxError, type CmuxOptions, createCmux } from "./cmux.ts";
+import type { CmuxSeatAppLayout } from "./cmux-seat-workspaces.ts";
 import { cmuxSeatWorkspaceKey, reconcileCmuxSeatWorkspaces } from "./cmux-seat-workspaces.ts";
 import {
   answerCmuxDialog,
@@ -308,6 +317,7 @@ import {
   withKeeperFallback,
 } from "./cmux-session.ts";
 import { createCodexApprover } from "./codex-approval.ts";
+import { codexCmuxViewKey, endCodexCmuxView, startCodexCmuxView } from "./codex-cmux-view.ts";
 import { codexSeatConfig } from "./codex-floor.ts";
 import { attachCodexSession, CODEX_OUTBOX_FILE, startCodexSession } from "./codex-session.ts";
 import { probeCodexVersion } from "./codex-version.ts";
@@ -389,9 +399,22 @@ const RESUME_FAILED = "could not resume the session";
 /** A seat's Claude that outlived its run's folder: its run, pid and start time. */
 const keeperStreakKey = (seatId: string) => `cmux.keeperStreak:${seatId}`;
 const seatClaudeKey = (seatId: string) => `cmux.seatClaude:${seatId}`;
+/**
+ * A process command that runs Claude: the executable is `claude`, or `node` runs the package's
+ * script. A `claude` only in an argument (grep, npm view) is another program.
+ */
+const CLAUDE_PROCESS =
+  /^(?:\S*\/)?claude(?:\s|$)|^(?:\S*\/)?node\s+(?:--?\S+\s+)*\S*\/@anthropic-ai\/claude-code\/\S+(?:\s|$)/;
+/** `node <script>` where the script is a `claude` bin link: its real path says whose it is. */
+const CLAUDE_NODE_BIN = /^(?:\S*\/)?node\s+(?:--?\S+\s+)*(\S*\/claude)(?:\s|$)/;
 export const SEAT_WORKSPACE_BUSY = "a Claude still runs in the seat's workspace and would not stop";
 /** How long `stopAll` waits for a Stop's `close` line to reach its keeper's socket. */
 const CLOSE_SENT_WAIT_MS = 1000;
+/** A seat start slower than this, or one that stalls the event loop for LOOP_STALL_MS, is logged with its steps. */
+const START_SLOW_MS = 5000;
+/** How long a run is remembered as having listed its `mc` tools. */
+const MCP_LISTED_KEEP_MS = 10 * 60_000;
+const LOOP_STALL_MS = 1000;
 const RESUME_MODE_CHANGED = "could not resume: the seat's mode changed";
 /**
  * A resumed process that exits this soon after its spawn failed to resume. The real CLI prints
@@ -603,10 +626,14 @@ export interface SupervisorDeps {
   messageTypedWaitMs?: number;
   /** How long a cmux dialog stays open before FLIGHT is called about it (default 20 s). */
   cmuxDialogReportMs?: number;
+  /** How long an `mc` server may stay pending before its run counts as without tools (default 60 s). */
+  mcpPendingMs?: number;
   /** How cmux is started when it is not running (tests give a stand-in and a short wait). */
   cmuxOptions?: CmuxOptions;
   /** The browser surface shown in the Mission Control group anchor. */
   hubUrl?: string;
+  /** Live app panes and addresses, read inside cmux reconciliation's serialized tail. */
+  appLayout?: () => Readonly<Record<string, CmuxSeatAppLayout>>;
   /** Default "codex"; its version and app-server are run through the same binary. */
   codexCommand?: string;
   /** Defaults to ~/.codex/auth.json; tests supply an isolated fake login. */
@@ -617,6 +644,8 @@ export interface SupervisorDeps {
   /** The AUDIT seat's pack of the crew's record, as one JSON line (`audit/pack.ts`). */
   auditPack?: (seatId: string) => string;
   fetchTicket: (repo: CcConfig["repos"][number], n: number) => Promise<TicketView | null>;
+  /** The card as GitHub has it now. A start uses it when the cached board lacks the card (not yet polled). */
+  readCard?: (repoId: string, n: number) => Promise<BoardItem | null>;
   /** Fresh same-repository/default-branch provenance, only for a non-crew review subject. */
   externalReviewSubject?: (
     repo: CcConfig["repos"][number],
@@ -716,6 +745,10 @@ interface AccountTransfer {
   queued?: [string, string][];
 }
 
+/** A second `mc` load failure on one ticket within this window is the restart's, not a new first. */
+const MCP_PENDING_MS = 60_000;
+const MCP_LOAD_RETRY_WINDOW_MS = 10 * 60_000;
+
 export interface StartRunOptions {
   loop?: RunLoop;
   override?: ProfileOverride;
@@ -795,6 +828,8 @@ export interface Supervisor {
    * does not run crew (disabled, or without the crew lock).
    */
   endRunByEngine(runId: string, reason?: "superseded"): Promise<void>;
+  /** The run's CLI listed the hub's tools: its `mc` server loaded. */
+  mcpToolsListed?(runId: string): void;
   /**
    * Takes the run off its seat while it is in review: the process is closed, the worktree kept and
    * the seat left idle with no run; the run is not ended and no event is emitted. Null (nothing
@@ -1070,6 +1105,23 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
           log,
         });
   /**
+   * Whether `ps` names the pid's program a Claude. cmux may list a dead Claude's pid that the OS has
+   * since given to another program (#2508): that one counts as gone and is never signalled. A pid
+   * `ps` cannot read is not confirmed, so it is left alone too.
+   */
+  const isClaudePid = (pid: number): boolean => {
+    try {
+      const info = (deps.processStart ?? processInfo)(pid);
+      if (info === null) return false;
+      if (CLAUDE_PROCESS.test(info.command)) return true;
+      // an npm global install: `node /prefix/bin/claude`, a link into the package
+      const bin = CLAUDE_NODE_BIN.exec(info.command)?.[1];
+      return bin !== undefined && realpathSync(bin).includes("/@anthropic-ai/claude-code/");
+    } catch {
+      return false;
+    }
+  };
+  /**
    * Stops every live Claude cmux lists in a seat's own workspace; true once none runs there. False
    * when cmux cannot list them: the start waits rather than type into a Claude it cannot see. A
    * Claude whose saved pid is another open run's is never stopped (#2381): an earlier run's end
@@ -1083,7 +1135,10 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     let live: { pid: number; sessionId: string }[];
     try {
       live = ((await cmux?.agents()) ?? [])
-        .filter((a) => a.workspaceId === workspace && a.pid !== null && pidAlive(a.pid))
+        .filter(
+          (a) =>
+            a.workspaceId === workspace && a.pid !== null && pidAlive(a.pid) && isClaudePid(a.pid),
+        )
         .map((a) => ({ pid: a.pid as number, sessionId: a.sessionId }));
     } catch (e) {
       // nothing proves the shell free: a Claude no saved pid names may still run there
@@ -1283,8 +1338,15 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     store.setSetting(cmuxWorkspaceKey(runId), JSON.stringify(state));
     if (state.source !== undefined)
       store.setSetting(cmuxSourceKey(runId), JSON.stringify(state.source));
-    // a resume's new Claude: a kept stop of the run's earlier one no longer ends it
-    if (state.pid !== null && savedHubStop(runId)?.pid !== state.pid)
+    // a resume's new Claude: a kept stop of the run's earlier one (made before it started) no longer
+    // ends it; a stop of another Claude of the run made since stays, for a restart (#2441)
+    const kept = savedHubStop(runId);
+    if (
+      state.pid !== null &&
+      kept !== null &&
+      kept.pid !== state.pid &&
+      (state.pidStart === undefined || kept.at < state.pidStart)
+    )
       store.deleteSetting(cmuxHubStopKey(runId));
   }
   /**
@@ -1295,6 +1357,11 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     if (stop === null) store.deleteSetting(cmuxHubStopKey(runId));
     else if (store.run(runId)?.endedAt === null)
       store.setSetting(cmuxHubStopKey(runId), JSON.stringify(stop));
+  }
+  /** Forgets a kept stop that failed, unless a newer one has replaced it. */
+  function dropHubStop(runId: string, stop: HubStop): void {
+    const kept = savedHubStop(runId);
+    if (kept?.pid === stop.pid && kept.at === stop.at) store.deleteSetting(cmuxHubStopKey(runId));
   }
   /** A stop the hub made of an open run's Claude, kept until the run ends (#2441). */
   const savedHubStop = (runId: string): HubStop | null => {
@@ -1425,6 +1492,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         }));
       }),
       hubUrl: deps.hubUrl ?? "http://127.0.0.1",
+      appLayout: deps.appLayout,
     });
   }
 
@@ -1875,6 +1943,11 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         });
     }
     clearDialog(l);
+    const viewState = store.getSetting(codexCmuxViewKey(l.run.id));
+    if (viewState !== null) {
+      endCodexCmuxView(viewState, new Date(e.at ?? now()));
+      store.deleteSetting(codexCmuxViewKey(l.run.id));
+    }
     if (live.get(seatId) === l) live.delete(seatId);
     writeSeatSidebarStatus(seatId, "Idle");
     if (stopping && l.ending === null) {
@@ -2068,6 +2141,125 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     dialogTimers.set(runId, timer);
   }
 
+  /** Tickets whose run already lost its `mc` tools once: a second failure is FLIGHT's to read. */
+  const mcpLoadFailures = new Map<string, { n: number; at: number }>();
+  /** Runs whose `mc` was pending at init, until their CLI lists the tools. */
+  const mcpPending = new Map<string, ReturnType<typeof setTimeout>>();
+  /**
+   * Runs whose CLI already listed the tools, with when. Under load the hub can answer `tools/list`
+   * before it reads the init line that says `mc` is pending; that late init must arm no timer.
+   * Entries older than MCP_LISTED_KEEP_MS are dropped as new ones come in.
+   */
+  const mcpListed = new Map<string, number>();
+  function clearMcpPending(runId: string): void {
+    clearTimeout(mcpPending.get(runId));
+    mcpPending.delete(runId);
+  }
+  function mcpToolsListed(runId: string): void {
+    const at = now();
+    for (const [id, listedAt] of mcpListed) {
+      if (at - listedAt > MCP_LISTED_KEEP_MS) mcpListed.delete(id);
+    }
+    mcpListed.set(runId, at);
+    clearMcpPending(runId);
+  }
+
+  /**
+   * A run whose `mc` server failed to load cannot commit, test or report. End it with the named
+   * reason and start the ticket again once; the second failure leaves the seat in error and calls
+   * FLIGHT. The restart is the ordinary start, so its checks still apply.
+   */
+  async function mcpToolsNotLoaded(l: Live): Promise<void> {
+    const { info } = l;
+    const run = store.run(l.run.id) ?? l.run;
+    const seatId = info.seat.id;
+    if (runGone(run.id, seatId) || l.ending !== null) return;
+    const reviewId = run.reviewId ?? null;
+    const key = `${seatId}:${reviewId === null ? (run.ticket ?? run.id) : `review-${reviewId}`}`;
+    const prior = mcpLoadFailures.get(key);
+    const failures = prior !== undefined && now() - prior.at < MCP_LOAD_RETRY_WINDOW_MS ? 2 : 1;
+    mcpLoadFailures.set(key, { n: failures, at: now() });
+    clearMcpPending(run.id);
+    if (reviewId !== null) {
+      // a review starts again through the engine's own path: queued, then started once more
+      noteMissingReport(
+        info,
+        run,
+        { code: null, signal: null, lastStderr: null, error: MC_TOOLS_NOT_LOADED },
+        null,
+        now(),
+      );
+      await endRunByEngine(run.id);
+      const at = now();
+      if (failures === 1) {
+        store.setReviewState(reviewId, ["running", "starting"], "queued", { at });
+        bus.emit("attention");
+        return;
+      }
+      mcpLoadFailures.delete(key);
+      store.setReviewState(reviewId, ["running", "starting"], "failed", {
+        at,
+        failure: MC_TOOLS_NOT_LOADED,
+      });
+      recordSeatCall(store, info.repo.id, {
+        seat: seatId,
+        reason: `${MC_TOOLS_NOT_LOADED} (review run #${run.seq}, started again once)`,
+        ref: run.ticket,
+        at,
+      });
+      bus.emit("attention");
+      return;
+    }
+    const issue = run.ticket === null ? NaN : Number(run.ticket.split("#").pop());
+    const def = seatDef(info.seat);
+    // Only a fresh ticket run starts over cleanly. A review, a resumed or woken run holds loop
+    // state a new run would lose, and a scratch or watch seat has no ticket start.
+    const restartable =
+      Number.isInteger(issue) &&
+      run.reviewId == null &&
+      l.resumedAt === null &&
+      def.mode !== "scratch" &&
+      def.loop !== "watch" &&
+      def.loop !== "audit";
+    if (!restartable) {
+      setSeat(seatId, { state: "error", reason: MC_TOOLS_NOT_LOADED });
+      recordSeatCall(store, info.repo.id, {
+        seat: seatId,
+        reason: `${MC_TOOLS_NOT_LOADED} (run #${run.seq}); this kind of run is not started again automatically, and it is left as it is`,
+        ref: run.ticket,
+        at: now(),
+      });
+      bus.emit("attention");
+      return;
+    }
+    noteMissingReport(
+      info,
+      run,
+      { code: null, signal: null, lastStderr: null, error: MC_TOOLS_NOT_LOADED },
+      null,
+      now(),
+    );
+    await endRunByEngine(run.id);
+    let again = "";
+    if (failures === 1 && Number.isInteger(issue)) {
+      try {
+        await startRun(seatId, issue);
+        return;
+      } catch (err) {
+        again = `; starting it again failed: ${errText(err)}`;
+      }
+    }
+    mcpLoadFailures.delete(key);
+    setSeat(seatId, { state: "error", reason: MC_TOOLS_NOT_LOADED });
+    recordSeatCall(store, info.repo.id, {
+      seat: seatId,
+      reason: `${MC_TOOLS_NOT_LOADED} (run #${run.seq}, started again once)${again}`,
+      ref: run.ticket,
+      at: now(),
+    });
+    bus.emit("attention");
+  }
+
   function onEvent(l: Live, e: SessionEvent): void {
     switch (e.kind) {
       case "init":
@@ -2077,6 +2269,25 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
           store.upsertRun(l.run);
           setSeat(l.info.seat.id, { cliSessionId: e.sessionId });
         }
+        break;
+      case "mcp-load-pending": {
+        const runId = l.run.id;
+        if (mcpListed.has(runId)) break;
+        const timer = setTimeout(() => {
+          mcpPending.delete(runId);
+          void mcpToolsNotLoaded(l).catch((err: unknown) =>
+            log(`${l.info.seat.id}: could not handle pending mc tools: ${errText(err)}`),
+          );
+        }, deps.mcpPendingMs ?? MCP_PENDING_MS);
+        timer.unref?.();
+        clearTimeout(mcpPending.get(runId));
+        mcpPending.set(runId, timer);
+        break;
+      }
+      case "mcp-load-failed":
+        void mcpToolsNotLoaded(l).catch((err: unknown) =>
+          log(`${l.info.seat.id}: could not handle failed mc tools: ${errText(err)}`),
+        );
         break;
       case "needs-input":
         l.inTurn = true;
@@ -3078,6 +3289,31 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
             }
           },
         });
+        if (cmux !== null) {
+          void (async () => {
+            try {
+              await cmux.ensure();
+              await reconcileCmuxWorkspaces();
+              if (store.run(run.id)?.endedAt !== null) return;
+              const workspace = store.getSetting(cmuxSeatWorkspaceKey(info.seat.id));
+              if (workspace !== null) {
+                // This note remains in the seat panel after the run's private files are removed.
+                const viewDir = join(dirname(deps.dbPath), "cmux-views");
+                mkdirSync(viewDir, { recursive: true, mode: 0o700 });
+                const state = join(viewDir, `${run.id}.state`);
+                store.setSetting(codexCmuxViewKey(run.id), state);
+                await startCodexCmuxView({
+                  cmux,
+                  workspace,
+                  transcript: run.transcriptPath,
+                  state,
+                });
+              }
+            } catch (error) {
+              log(`${info.seat.id}: could not prepare its Codex cmux view: ${errText(error)}`);
+            }
+          })();
+        }
       } else {
         const skillsDir = crewSkillsDir(deps.dbPath, run.id);
         // a resume has no skills read; the folder the start built is still there
@@ -3163,6 +3399,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
               : { seatWorkspace: store.getSetting(cmuxSeatWorkspaceKey(info.seat.id)) as string }),
             save: (saved) => keepWorkspace(run.id, saved),
             keepHubStop: (stop) => keepHubStop(run.id, stop),
+            dropHubStop: (stop) => dropHubStop(run.id, stop),
             log,
             unsent: unsentToFlight(info.seat.id, run.id, run.ticket),
             ...(deps.cmuxSubmitCheckMs === undefined
@@ -3729,6 +3966,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
           ticket.bodyLength ?? ticket.body.length,
         ),
         branch: run.branch,
+        ...(info.repo.review !== undefined ? { repoBot: true } : {}),
         why,
         findings: openFindingLines(run.repoId, run.loop?.prNumber),
         decisions: store.answeredQuestionsOn(run.ticket, BRIEF_DECISIONS_MAX),
@@ -3757,6 +3995,17 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       .some((pr) => pr.branch === run.branch && pr.state === "merged");
   };
 
+  /** The run's branch when its PR merged, or closed on a closed ticket: it goes with the worktree. */
+  const branchToDrop = (run: Run): { deleteBranch: string } | Record<string, never> => {
+    if (run.reviewId != null || !run.ticket || !run.branch) return {};
+    const pr = store.pullRequestOfBranch(run.repoId, run.branch);
+    if (pr?.state === "merged") return { deleteBranch: run.branch };
+    const card = store.boardCardOf(run.ticket);
+    return pr?.state === "closed" && card?.repoId === run.repoId && card.closed
+      ? { deleteBranch: run.branch }
+      : {};
+  };
+
   /**
    * Removes a review run's scratch worktree once the run is over. Never throws: a failure is
    * logged and raised as the same blocked note the engine's end raises.
@@ -3774,7 +4023,10 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     const seatId = info.seat.id;
     try {
       await inClone(info.session.checkout, () =>
-        removeCheckout(info.session.checkout, worktree, { force: true }),
+        removeCheckout(info.session.checkout, worktree, {
+          force: true,
+          ...(ended ? branchToDrop(ended) : {}),
+        }),
       );
     } catch (e) {
       log(`${seatId}: could not remove ${worktree}: ${errText(e)}`);
@@ -4264,9 +4516,12 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     // the hub was stopping the run's Claude when it went down, and that Claude is gone: the run
     // ends as that stop, at its time, through a session over it (#2441)
     const stop = savedHubStop(runId);
+    const savedNow = stop === null ? null : savedWorkspace(runId);
     if (
       stop !== null &&
       !pidAlive(stop.pid) &&
+      // a stop of the run's other Claude says nothing of this one, which the checks below take over
+      (savedNow === null || savedNow.pid === null || savedNow.pid === stop.pid) &&
       cmux !== null &&
       run !== null &&
       row.cliSessionId !== null
@@ -4352,6 +4607,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       claudeConfigDir: claudeConfigDir(process.env),
       save: (state) => keepWorkspace(runId, state),
       keepHubStop: (stop) => keepHubStop(runId, stop),
+      dropHubStop: (stop) => dropHubStop(runId, stop),
       log,
       unsent: unsentToFlight(row.seatId, runId, run.ticket),
       ...(deps.cmuxSubmitCheckMs === undefined ? {} : { submitCheckMs: deps.cmuxSubmitCheckMs }),
@@ -4366,7 +4622,10 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       source: savedSource(runId) ?? saved.source ?? null,
       // the hub was stopping this Claude when it went down and it is not gone yet: when it goes, the run
       // ends as that stop, never as a crash (#2449)
-      ...(stop !== null && stop.pid === saved.pid ? { hubStop: stop } : {}),
+      ...(stop !== null &&
+      (stop.pid === saved.pid || (pidStart !== undefined && stop.at >= pidStart))
+        ? { hubStop: stop }
+        : {}),
     });
     return {
       kind: "attached",
@@ -4857,6 +5116,36 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     return moving;
   }
 
+  /**
+   * Times the steps of one seat start (GitHub reads, rules, worktree and docs, the claim) and the
+   * longest the event loop stood still meanwhile. A start that takes over START_SLOW_MS, or stalls
+   * the loop over LOOP_STALL_MS, writes one line to the log, so a slow hub names its cause.
+   */
+  function startTimings(seatId: string) {
+    const loop = monitorEventLoopDelay({ resolution: 10 });
+    loop.enable();
+    const began = performance.now();
+    let last = began;
+    const steps: string[] = [];
+    return {
+      step(name: string): void {
+        const at = performance.now();
+        steps.push(`${name} ${Math.round(at - last)}ms`);
+        last = at;
+      },
+      done(): void {
+        loop.disable();
+        const total = performance.now() - began;
+        const stall = loop.max / 1e6;
+        if (total >= START_SLOW_MS || stall >= LOOP_STALL_MS) {
+          log(
+            `${seatId}: start took ${Math.round(total)}ms (event loop stalled up to ${Math.round(stall)}ms): ${steps.join(", ")}`,
+          );
+        }
+      },
+    };
+  }
+
   async function startRun(seatId: string, issue: number, opts?: StartRunOptions) {
     const info = need(seatId);
     const unavailable = seatUnavailable(info.seat);
@@ -4915,10 +5204,12 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     }
     starting.add(seatId);
     let startedWorktree: string | null = null;
+    const timings = startTimings(seatId);
     try {
       let ticket: TicketView | null;
       try {
         ticket = await deps.fetchTicket(info.repo, issue);
+        timings.step("read the ticket");
       } catch (e) {
         throw new SupervisorError(502, `could not read ${info.repo.github}#${issue} from GitHub`, {
           cause: e,
@@ -4926,11 +5217,32 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       }
       if (ticket === null) throw new SupervisorError(404, "unknown issue");
       // Every way a run starts ends here: the one eligibility check, before a worktree or a claim.
-      const card = store.boardItem(info.repo.id, issue) ?? undefined;
+      let card = store.boardItem(info.repo.id, issue) ?? undefined;
+      if (card === undefined && deps.readCard !== undefined) {
+        // a card added since the last poll is on GitHub's board but not in the cache yet
+        try {
+          card = (await deps.readCard(info.repo.id, issue)) ?? undefined;
+        } catch (e) {
+          throw new SupervisorError(
+            502,
+            `could not read ${info.repo.github}#${issue} from GitHub`,
+            {
+              cause: e,
+            },
+          );
+        }
+        if (card !== undefined) {
+          store.replaceBoard(info.repo.id, [
+            ...store.board(info.repo.id).filter((i) => i.issueNumber !== issue),
+            card,
+          ]);
+        }
+      }
       if (card === undefined) throw new SupervisorError(422, notOnBoardText(ref));
       const rules = await deps.rules(info.repo.id);
       if (rules instanceof RepoRulesError) throw new SupervisorError(502, START_NO_RULES);
       const commands = await commandsOf(info.repo);
+      timings.step("rules and commands");
       const profiles = deps.profiles?.() ?? DEFAULT_PROFILES;
       const chosen = chooseRunProfile(
         profiles,
@@ -5005,17 +5317,23 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         lane: config.crew?.lane,
         laneDefault: config.crew?.laneDefault ?? false,
         body: ticket.body,
-        closed: (n) => store.boardItem(info.repo.id, n)?.closed,
+        closed: await closedReader(
+          (n) => store.boardItem(info.repo.id, n)?.closed,
+          info.repo,
+          deps.fetchTicket,
+          ticket.body,
+        ),
         waits: waitReader(store, info.repo.id)(card),
       });
       if (refusal !== null) throw new SupervisorError(422, refusal);
+      timings.step("eligibility checks");
       // Files the ticket lists outside the seat's area (or that a protected-file rule covers) are
       // written only on FLIGHT's logged approval; the run holds exactly those.
       const grants: string[] = [];
       if (def.mode === "writer" && !planner) {
         const extra = info.repo.protectedFiles ?? [];
         for (const p of pathsNeedingGrant(info.seat.area, ticketPathGrants(ticket.body), extra)) {
-          const why = pathGrantProblem(p, extra);
+          const why = pathGrantProblem(p, extra, isCodex(info));
           if (why !== null) throw new SupervisorError(422, grantUngrantableText(p, why));
           grants.push(p);
         }
@@ -5064,16 +5382,17 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
                   clearPending: (path) => store.clearCheckoutPending(path),
                 },
               });
+        timings.step("worktree");
         // still under the clone lock: the tidy never sees the gap before the run row exists
         if (!planner && !readOnly) {
           startedWorktree = c.path;
           startingWorktrees.add(c.path);
         }
-        return {
-          checkout: c,
-          repoDocs: await readDocs(info.session.checkout, c.baseSha, info.repo.id),
-          references: await repoReferenceIndex(info.session.checkout, c.baseSha),
-        };
+        const repoDocs = await readDocs(info.session.checkout, c.baseSha, info.repo.id);
+        timings.step("docs and skills");
+        const references = await repoReferenceIndex(info.session.checkout, c.baseSha);
+        timings.step("reference index");
+        return { checkout: c, repoDocs, references };
       });
       if (stopping) throw new SupervisorError(409, SHUTTING_DOWN);
       // A writer claims the ticket for this hub (another hub on the board skips an assigned card);
@@ -5088,6 +5407,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
           });
         }
       }
+      timings.step("claim");
       if (stopping) throw new SupervisorError(409, SHUTTING_DOWN);
 
       const on = await startedOn(info);
@@ -5250,6 +5570,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
           }
         }
         setRunPathGrants(store, runId, grants);
+        claimApprovals(store, ref, grants, runId);
         // the lines report_evidence will hold the seat to, as the ticket words them now
         if (def.loop === "build" && !readOnly)
           store.setRunDoneWhen(runId, doneWhenItems(ticket.body));
@@ -5336,6 +5657,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
           granted: grants,
           commands: def.mode === "writer" ? (commands.writer ?? []) : (commands.review ?? []),
           fullSuite: info.repo.fullSuite ?? [],
+          ...(info.repo.review !== undefined ? { repoBot: true } : {}),
           leftoverChanges: checkout.leftoverChanges,
           ...(run.profile ? { profile: run.profile } : {}),
           ...(def.loop === "build" && plan === undefined ? { planless: true } : {}),
@@ -5432,6 +5754,8 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         throw e;
       }
     } finally {
+      timings.step("launch");
+      timings.done();
       starting.delete(seatId);
       if (reservesTicket) startingTickets.delete(ref);
       if (startedWorktree !== null) startingWorktrees.delete(startedWorktree);
@@ -6333,7 +6657,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     if (keepsWorktree(run)) return;
     try {
       await inClone(info.session.checkout, () =>
-        removeCheckout(info.session.checkout, worktree, { force: true }),
+        removeCheckout(info.session.checkout, worktree, { force: true, ...branchToDrop(run) }),
       );
     } catch (e) {
       log(`${seatId}: could not remove ${worktree}: ${errText(e)}`);
@@ -6938,6 +7262,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     endRun,
 
     endRunByEngine,
+    mcpToolsListed,
 
     setAside,
 

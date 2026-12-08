@@ -1117,6 +1117,21 @@ export const FLIGHT_IDLE_SEAT_AGAIN_MAX_MS = 8 * 60 * 60_000;
 /** How long after FLIGHT was last told of an idle crew it is told again, by how often it has been. */
 export const idleAgainGap = (repeats: number): number =>
   Math.min(FLIGHT_IDLE_SEAT_AGAIN_MS * 2 ** Math.max(0, repeats), FLIGHT_IDLE_SEAT_AGAIN_MAX_MS);
+/**
+ * A repo whose pick column is empty while a developer seat is idle and promotable backlog waits
+ * wakes FLIGHT with a promote order after this long (#2515).
+ */
+export const FLIGHT_PICK_EMPTY_WAKE_MS = 10 * 60_000;
+/** The "Promote now" call repeats this often while the column stays empty and a seat idle (#2515). */
+export const FLIGHT_PICK_WAKE_REPEAT_MS = 60 * 60_000;
+/** The hub promotes the top cards itself once the column has stayed empty this long (#2515). */
+export const FLIGHT_PICK_EMPTY_PROMOTE_MS = 30 * 60_000;
+/** A card In progress with no live run or PR for this long is returned to the pick column by FLIGHT (#2515). */
+export const FLIGHT_STUCK_IN_PROGRESS_MS = 2 * 60 * 60_000;
+/** How often the hub looks at every repo's pick column. */
+export const FLIGHT_PICK_REFILL_TICK_MS = 60_000;
+/** The setting that keeps when each repo's pick column emptied and what FLIGHT was told. */
+export const FLIGHT_PICK_REFILL_SETTING = "flight.pick-refill";
 /** A park this old, still unsettled, is a wake reason. */
 export const FLIGHT_OLD_PARK_MS = 15 * 60_000;
 /** A PR green and reviewed that has not merged for this long is a wake reason. */
@@ -1125,6 +1140,10 @@ export const FLIGHT_MERGE_STALL_MS = 10 * 60_000;
 export const FLIGHT_RED_PR_IDLE_MS = 30 * 60_000;
 /** A run in review whose blocking review's rework was not sent to its seat for this long is a wake reason. */
 export const FLIGHT_REWORK_UNSENT_MS = 10 * 60_000;
+/** A green draft PR the engine has not marked ready for this long is a wake reason (#2503). */
+export const FLIGHT_READY_STALL_MS = 30 * 60_000;
+/** A run in review with no review of its head started and no loop event for this long is a wake reason (#2503). */
+export const FLIGHT_REVIEW_STALL_MS = 60 * 60_000;
 /** A seat idle at its prompt with its run unreported, silent this long, is a wake reason (#2318). */
 export const FLIGHT_SEAT_WAITING_MS = 30 * 60_000;
 /** A message to a seat idle on its run, not taken this long, is a wake reason (#2342). */
@@ -1165,6 +1184,7 @@ export const FLIGHT_SIGNAL_KINDS = [
   "wake_stuck",
   "red_pr_idle",
   "rework_unsent",
+  "pr_stalled",
   "seat_waiting",
   "message_undelivered",
 ] as const;
@@ -1593,6 +1613,12 @@ export const FLIGHT_NOTE_KEY = "flight:start-failed";
  */
 export const FLIGHT_DOWN_NOTE_KEY = "flight:down";
 export const FLIGHT_DOWN_STALL_MS = 30 * 60_000;
+/** A FLIGHT run in a turn with no output this long is ended, and the hub starts a fresh one. */
+export const FLIGHT_STALL_RESTART_MS = 60 * 60_000;
+/** Restarts of a silent FLIGHT in a row, with no output between, before the hub asks the operator. */
+export const FLIGHT_STALL_RESTARTS_MAX = 2;
+/** The setting that keeps the restart count and the run last ended for silence across hub restarts. */
+export const FLIGHT_STALL_SETTING = "flight.stall";
 /**
  * How long FLIGHT's run may stay with no live session after the watch's take-back, before the
  * watch ends it and starts FLIGHT afresh (#798).
@@ -1651,6 +1677,8 @@ export function flightNotTriagingText(
 }
 export const flightDownText = (reason: string): string =>
   `FLIGHT is down: ${reason}. Nothing is triaging the crew until it is back.`;
+export const flightStallLoopText = (restarts: number): string =>
+  `FLIGHT cannot start: it wrote nothing for an hour in a turn, and ${restarts} fresh runs did the same. The hub has stopped restarting it; start it from FLIGHT's dock once the cause is cleared.`;
 export const flightStartFailedText = (
   reason: string,
   retryMs: number = FLIGHT_GUARD_AGAIN_COOLDOWN_MS,

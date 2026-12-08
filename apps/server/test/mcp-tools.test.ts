@@ -333,7 +333,7 @@ describe("seat terminal tools", () => {
       runId: RUN,
       worktree: "/crew/seat",
       command: "DB_PASSWORD=hunter2 uv run pytest -m db --dsn local-secret-0123456789",
-      timeoutMs: 90_000,
+      timeoutMs: expect.closeTo(90_000, -3),
     });
     expect(result).toEqual({ text: "Exit code 0.\nok\n" });
     const trace = store.commsForCrew().at(-1);
@@ -360,9 +360,37 @@ describe("seat terminal tools", () => {
     const result = await tool("terminal_run", make({ terminalRun })).call(CTX, {
       command: "make up",
     });
-    expect(terminalRun).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: 600_000 }));
+    expect(terminalRun).toHaveBeenCalledWith(
+      expect.objectContaining({ timeoutMs: expect.closeTo(540_000, -3) }),
+    );
     expect(result.text).toBe(
-      "Still running after 600 s; it keeps running in this seat's terminal pane.\nbooting\n",
+      "Still running after 540 s; it keeps running in this seat's terminal pane.\nbooting\n",
+    );
+  });
+
+  it("answers within the client's limit however long a timeout it is given", async () => {
+    liveSeat("guido-1", RUN);
+    store.setSeatSession({
+      seatId: "guido-1",
+      runId: RUN,
+      cliSessionId: null,
+      state: "running",
+      reason: null,
+      worktree: "/crew/seat",
+      updatedAt: NOW,
+    });
+    const terminalRun = vi
+      .fn()
+      .mockResolvedValue({ output: "building\n", exitCode: null, timedOut: true });
+    const result = await tool("terminal_run", make({ terminalRun })).call(CTX, {
+      command: "pnpm -s test",
+      timeoutSeconds: 2700,
+    });
+    expect(terminalRun).toHaveBeenCalledWith(
+      expect.objectContaining({ timeoutMs: expect.closeTo(540_000, -3) }),
+    );
+    expect(result.text).toBe(
+      "Still running after 540 s; it keeps running in this seat's terminal pane.\nbuilding\n",
     );
   });
 
@@ -505,6 +533,7 @@ describe("the mc tools", () => {
         endRun: vi.fn(),
         endAsideRun: vi.fn(),
         resumeRun: vi.fn(),
+        wakeRun: vi.fn(),
         interrupt: vi.fn(),
         answerDialog: vi.fn(),
       },
@@ -521,6 +550,7 @@ describe("report_audit", () => {
   const finding = (rank: number, over: Record<string, unknown> = {}) => ({
     rank,
     area: "flow",
+    key: `measure-${rank}:mc`,
     problem: `problem ${rank}`,
     evidence: "1 of 4 build seats is running; Ready has 0 and Backlog 12",
     cause: "nothing was promoted",
@@ -549,7 +579,11 @@ describe("report_audit", () => {
 
   it("saves one report, ranked, emits agents and ends the run; a second call is refused", async () => {
     const ended: string[] = [];
-    const ts = auditTools({ onAudited: (_s, r) => ended.push(r) });
+    const filed: number[][] = [];
+    const ts = auditTools({
+      onAudited: (_s, r) => ended.push(r),
+      onAuditSaved: (r) => filed.push(r.findings.map((f) => f.rank)),
+    });
     const out = await call(ts, {
       verdict: "One of four build seats is working.",
       findings: [finding(2), finding(1, { owner: "operator" })],
@@ -562,11 +596,23 @@ describe("report_audit", () => {
       [2, "problem 2", "flight"],
     ]);
     expect(saved?.at).toBe(NOW);
+    expect(saved?.findings.map((f) => f.key)).toEqual(["measure-1:mc", "measure-2:mc"]);
+    expect(filed).toEqual([[1, 2]]);
     expect(emitted).toContain("agents");
     expect(ended).toEqual([AUDIT_RUN]);
     const again = await call(ts, { verdict: "v", findings: [] });
     expect(again).toMatchObject({ isError: true, text: MC_AUDIT_ALREADY });
     expect(ended).toEqual([AUDIT_RUN]);
+  });
+
+  it("refuses a finding without a key or with a malformed one", async () => {
+    const ts = auditTools();
+    const { key: _k, ...keyless } = finding(1);
+    for (const f of [keyless, finding(1, { key: "Has Spaces" })]) {
+      const out = await call(ts, { verdict: "v", findings: [f] });
+      expect(out.isError).toBe(true);
+    }
+    expect(store.auditReportOfRun(AUDIT_RUN)).toBeNull();
   });
 
   it("is the AUDIT seat's only way out: it is not offered messages, FLIGHT or report_evidence", () => {
@@ -878,6 +924,43 @@ describe("commit", () => {
         ["package.json", "pnpm-lock.yaml"],
       );
       expect(addedDependencies(store, RUN)).toEqual([HYP]);
+    });
+
+    it("commits a Python pyproject.toml and uv.lock that add just the allowed package, and refuses another", async () => {
+      const MCP = { name: "mcp", version: "1.2.0", licence: "MIT" };
+      const pkg = (name: string, version: string) =>
+        `[[package]]\nname = "${name}"\nversion = "${version}"\nsource = { registry = "https://pypi.org/simple" }\n\n`;
+      const root = (deps: string[]) =>
+        `[[package]]\nname = "app"\nversion = "0.1.0"\nsource = { editable = "." }\ndependencies = [\n${deps
+          .map((d) => `    { name = "${d}" },`)
+          .join("\n")}\n]\n\n`;
+      const pyproject = (deps: string[]) =>
+        `[project]\nname = "app"\ndependencies = [${deps.map((d) => `"${d}"`).join(", ")}]\n`;
+      write("pyproject.toml", pyproject(["httpx>=0.27"]));
+      write("uv.lock", `version = 1\n\n${pkg("httpx", "0.27.0")}${root(["httpx"])}`);
+      git(wt, "add", "pyproject.toml", "uv.lock");
+      git(wt, "commit", "-qm", "python base");
+      allowRunDependencies(store, RUN, ["pyproject.toml", "uv.lock"], [MCP]);
+
+      write("pyproject.toml", pyproject(["httpx>=0.27", "mcp>=1.2.0"]));
+      write(
+        "uv.lock",
+        `version = 1\n\n${pkg("httpx", "0.27.0")}${pkg("mcp", "1.2.0")}${root(["httpx", "mcp"])}`,
+      );
+      const ok = await commit("feat: add mcp");
+      expect(ok.isError).toBeUndefined();
+      expect(git(wt, "show", "--name-only", "--format=", "HEAD").trim().split("\n").sort()).toEqual(
+        ["pyproject.toml", "uv.lock"],
+      );
+      expect(addedDependencies(store, RUN)).toEqual([MCP]);
+
+      write(
+        "uv.lock",
+        `version = 1\n\n${pkg("httpx", "0.28.0")}${pkg("mcp", "1.2.0")}${root(["httpx", "mcp"])}`,
+      );
+      const refused = await commit("fix: bump httpx");
+      expect(refused.isError).toBe(true);
+      expect(refused.text).toContain("Not committed: uv.lock changes httpx 0.27.0");
     });
 
     it("commits an allowed existing dependency upgrade and its lockfile", async () => {
@@ -1615,6 +1698,82 @@ describe("call_flight", () => {
 });
 
 describe("through /mcp", () => {
+  it("answers the run's next call once a long terminal_run reaches its deadline, with the command still running", async () => {
+    liveSeat("guido-1", RUN);
+    store.setSeatSession({
+      seatId: "guido-1",
+      runId: RUN,
+      cliSessionId: null,
+      state: "running",
+      reason: null,
+      worktree: "/crew/seat",
+      updatedAt: NOW,
+    });
+    const cfg = config();
+    const tokens = new RunTokens();
+    const writer = tokens.issue("guido-1", RUN);
+    let commandEnds!: () => void;
+    const commandEnded = new Promise<void>((r) => {
+      commandEnds = r;
+    });
+    let ended = false;
+    void commandEnded.then(() => {
+      ended = true;
+    });
+    // the pane answers when the test says its deadline has come; the command itself runs on
+    let deadline!: () => void;
+    const terminalRun = vi.fn(
+      (_input: { timeoutMs: number }) =>
+        new Promise((r) => {
+          deadline = () => r({ output: "", exitCode: null, timedOut: true });
+        }),
+    );
+    const app = buildApp({
+      config: cfg,
+      store,
+      bus,
+      tokens,
+      mcpTools: () => make({ terminalRun: terminalRun as never }),
+      seatMode: (id) => crewSeatMode(cfg, id),
+    });
+    await app.ready();
+    try {
+      const rpc = (id: number, name: string, args: unknown) =>
+        app
+          .inject({
+            method: "POST",
+            url: "/mcp",
+            headers: { "content-type": "application/json", authorization: `Bearer ${writer}` },
+            payload: JSON.stringify({
+              jsonrpc: "2.0",
+              id,
+              method: "tools/call",
+              params: { name, arguments: args },
+            }),
+          })
+          .then((r) => r.json());
+      const first = rpc(1, "terminal_run", { command: "pnpm -s test", timeoutSeconds: 2700 });
+      const second = rpc(2, "comms_inbox", {});
+      let secondAnswered = false;
+      void second.then(() => {
+        secondAnswered = true;
+      });
+      await vi.waitFor(() => expect(terminalRun).toHaveBeenCalled());
+      expect(terminalRun.mock.calls[0]?.[0].timeoutMs).toBeLessThanOrEqual(540_000);
+      expect(terminalRun.mock.calls[0]?.[0].timeoutMs).toBeGreaterThan(530_000);
+      // the call is queued behind the pane's wait
+      await new Promise((r) => setTimeout(r, 100));
+      expect(secondAnswered).toBe(false);
+      deadline();
+      expect((await first).result.content[0].text).toContain("Still running after 540 s");
+      expect((await second).result.content[0].text).toBeDefined();
+      expect(ended).toBe(false);
+      commandEnds();
+    } finally {
+      await app.close();
+    }
+  });
+
   it("offers each seat mode its Comms tools; commit runs end to end", async () => {
     const cfg = config();
     const tokens = new RunTokens();

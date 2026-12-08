@@ -289,10 +289,12 @@ export interface CcConfig {
      * A repository-owned bot whose verdict replaces the crew review. `check`: the check's conclusion
      * (failure, action_required: changes; success: approved). `output`: the check run's title
      * ("Changes requested", "Approved"), else its conclusion, so a bot that asks for changes can
-     * conclude neutral and show no failed run. `comment`: a review or comment from `actor`.
+     * conclude neutral and show no failed run. `comment`: a review or comment from `actor`. For
+     * `check` and `output`, `actor` names who posts the findings as a PR comment (default
+     * github-actions).
      */
     review?:
-      | { kind: "repo-bot"; check: string; verdict: "check" | "output" }
+      | { kind: "repo-bot"; check: string; verdict: "check" | "output"; actor?: string }
       | { kind: "repo-bot"; check: string; verdict: "comment"; actor: string };
     /** What the repo's seats may run: `writer` for writers, `review` for read-only and scratch seats. Loaded: always set. */
     commands?: SeatCommands;
@@ -302,6 +304,8 @@ export interface CcConfig {
     protectedFiles?: string[];
     /** Branch names the hub never deletes, on top of the default branch and `archive/*`: exact names, or a prefix ending in `*`. Loaded: always set (default []). */
     keepBranches?: string[];
+    /** Labels that mark a ticket only the operator may decide (real money, orders, deleting data); the hourly sweep does not call it parked. Loaded: always set (default []). */
+    operatorOnlyLabels?: string[];
     /** `draft`: the board is only read. `merge`: the hub moves cards between Status columns; needs a crew session. */
     autonomy: RepoAutonomy;
     /** What FLIGHT may do here; only config.yaml sets it. Loaded: always set (default `standard`). */
@@ -682,11 +686,13 @@ const fileSchema = z
               kind: z.literal("repo-bot"),
               check: nonEmpty,
               verdict: z.literal("check"),
+              actor: nonEmpty.optional(),
             }),
             z.strictObject({
               kind: z.literal("repo-bot"),
               check: nonEmpty,
               verdict: z.literal("output"),
+              actor: nonEmpty.optional(),
             }),
             z.strictObject({
               kind: z.literal("repo-bot"),
@@ -701,6 +707,7 @@ const fileSchema = z
           .optional(),
         protected: z.array(protectedGlob).default([]),
         keep_branches: z.array(nonEmpty).default([]),
+        operator_only_labels: z.array(nonEmpty).default([]),
         rules: repoRulesSchema.optional(),
         autonomy: z.enum(REPO_AUTONOMIES).default("draft"),
         flight_powers: z.enum(FLIGHT_POWERS).default("standard"),
@@ -921,11 +928,17 @@ const fileSchema = z
                       verdict: r.review.verdict,
                       actor: r.review.actor,
                     }
-                  : { kind: r.review.kind, check: r.review.check, verdict: r.review.verdict },
+                  : {
+                      kind: r.review.kind,
+                      check: r.review.check,
+                      verdict: r.review.verdict,
+                      ...(r.review.actor === undefined ? {} : { actor: r.review.actor }),
+                    },
             }),
         ...(r.commands === undefined ? {} : { commands: r.commands }),
         protectedFiles: r.protected,
         keepBranches: r.keep_branches,
+        operatorOnlyLabels: r.operator_only_labels,
         ...(r.rules === undefined ? {} : { rules: resolveRepoRules(r.rules) }),
         autonomy: r.autonomy,
         flightPowers: r.flight_powers,

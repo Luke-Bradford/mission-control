@@ -12,14 +12,30 @@ import type { CcConfig } from "../config.ts";
 import { CheckoutError, removeCheckout } from "../runtime/checkouts.ts";
 import { crewGit } from "../runtime/git.ts";
 import type { Store } from "../store.ts";
+import { hubCallAt, recordSeatCallForFlight } from "./signals.ts";
 
 export interface TidyResult {
   ok: boolean;
   text: string;
+  /** The worktree was kept because it holds uncommitted changes. */
+  dirty?: boolean;
+}
+
+/** The hourly sweep takes a worktree whose run ended this long ago. */
+export const STALE_WORKTREE_MS = 24 * 60 * 60_000;
+
+export interface StaleWorktrees {
+  /** Run ids whose worktree was removed. */
+  removed: string[];
+  /** Worktrees kept because they hold uncommitted changes, for FLIGHT. */
+  dirty: { runId: string; path: string; branch: string }[];
 }
 
 export interface CrewTidy {
-  /** Removes the clean worktree an ended run's branch is checked out in; the branch is kept. */
+  /**
+   * Removes the clean worktree an ended run's branch is checked out in. The branch is kept, unless
+   * the run's PR has merged or closed: then it goes with the worktree.
+   */
   removeWorktree(runId: string): Promise<TidyResult>;
   /** Drops the seat clones' local branches that are merged or whose remote is gone. */
   pruneBranches(): Promise<TidyResult>;
@@ -31,7 +47,12 @@ export interface CrewTidyCycle extends CrewTidy {
    * closed, and drops `node_modules` from the worktree of an ended run whose work is still open
    * (a set-aside run); the seat reinstalls when the run resumes. Returns the run ids of each.
    */
-  tidyFinished(now: number): Promise<{ removed: string[]; trimmed: string[] }>;
+  tidyFinished(now: number): Promise<{ removed: string[]; trimmed: string[]; unowned: string[] }>;
+  /**
+   * The hourly sweep's worktrees: a run that ended over a day ago whose PR merged or closed, or
+   * whose seat is no longer in config, loses its worktree if it is clean. A dirty one is returned.
+   */
+  sweepStaleWorktrees(now: number): Promise<StaleWorktrees>;
 }
 
 /** An unregistered worktree gets one hourly pass to settle before cleanup. */
@@ -49,6 +70,8 @@ export interface CrewTidyDeps {
   /** Stops app panes only when they still run from this worktree. */
   stopApp?: (worktree: string) => Promise<void>;
   orphanGraceMs?: number;
+  /** Wakes FLIGHT once a call is recorded for it (the hub's attention bus). Default: none. */
+  attention?: () => void;
   git?: typeof crewGit;
   remove?: typeof removeCheckout;
 }
@@ -172,6 +195,97 @@ export function createCrewTidy(deps: CrewTidyDeps): CrewTidyCycle {
     return removed;
   }
 
+  /** The ticket number of a crew worktree: from its branch (`feature/2486-...`), else its folder (`guido-1-2486`). */
+  const worktreeTicket = (path: string, branch: string | null): number | null => {
+    const m =
+      /^[a-z]+\/(\d+)(?:-|$)/.exec(branch ?? "") ?? /-(\d+)$/.exec(path.split(sep).pop() ?? "");
+    return m === null ? null : Number(m[1]);
+  };
+
+  /**
+   * Worktrees in the crew's folder that no seat, live run, set-aside run or start owns. One whose
+   * ticket is closed is removed (clean only; its branch is the local prune's); any other is said once
+   * in a hub event, never on every pass. Returns the paths removed.
+   */
+  async function removeUnowned(): Promise<string[]> {
+    const root = deps.config.crew?.worktrees;
+    if (root === undefined) return [];
+    const base = await realpath(root).catch(() => resolve(root));
+    const removed: string[] = [];
+    for (const session of deps.config.crew?.sessions ?? []) {
+      try {
+        await inClone(session.checkout, async () => {
+          const common = await realpath(join(session.checkout, ".git"));
+          const listed = await git(session.checkout, ["worktree", "list", "--porcelain"], common, {
+            gitDir: common,
+          });
+          const owned = new Set<string>();
+          for (const { worktree } of deps.store.liveSeatRuns())
+            if (worktree !== null) owned.add(resolve(worktree));
+          for (const seat of deps.config.crew?.sessions.flatMap((x) => x.seats) ?? []) {
+            const w = deps.store.seatSession(seat.id)?.worktree;
+            if (w !== null && w !== undefined) owned.add(resolve(w));
+          }
+          for (const run of deps.store.runsActiveSince(0)) {
+            const w = run.loop?.hold?.worktree;
+            if (run.endedAt === null && w != null) owned.add(resolve(w));
+          }
+          for (const block of listed.split("\n\n")) {
+            const lines = block.split("\n");
+            const path = lines.find((l) => l.startsWith("worktree "))?.slice("worktree ".length);
+            if (path === undefined) continue;
+            const real = await realpath(path).catch(() => resolve(path));
+            if (!real.startsWith(base + sep)) continue;
+            const branch =
+              lines
+                .find((l) => l.startsWith("branch refs/heads/"))
+                ?.slice("branch refs/heads/".length) ?? null;
+            if (
+              owned.has(resolve(path)) ||
+              (branch !== null &&
+                deps.store
+                  .runsActiveSince(Number.MAX_SAFE_INTEGER)
+                  .some(
+                    (r) => r.endedAt === null && r.repoId === session.repoId && r.branch === branch,
+                  )) ||
+              deps.store.checkoutPending(path) ||
+              deps.isStarting?.(path) === true
+            )
+              continue;
+            const ticket = worktreeTicket(path, branch);
+            const item = ticket === null ? null : deps.store.boardItem(session.repoId, ticket);
+            if (item?.closed === true) {
+              await deps.stopApp?.(path);
+              try {
+                await remove(session.checkout, path);
+                removed.push(path);
+              } catch {
+                // dirty or busy: it stays, and the next pass looks again
+              }
+              continue;
+            }
+            const key = `unowned-worktree:${path}`;
+            if (deps.store.getSetting(key) !== null) continue;
+            // a durable FLIGHT call (read at its next wake); the once-only mark follows delivery
+            const at = hubCallAt(Date.now());
+            recordSeatCallForFlight(deps.config, deps.store, session.repoId, {
+              seat: "hub",
+              reason: `Worktree ${path} has no owner: no seat or run holds it and its ticket is ${ticket === null ? "unknown" : "not closed"}. Decide whether to remove it.`,
+              ref: ticket === null ? null : `${session.repoId}#${ticket}`,
+              at,
+            });
+            deps.store.setSetting(key, "reported");
+            deps.store.addHubEvent(`Worktree ${path} has no owner; FLIGHT was told.`, at);
+            deps.attention?.();
+          }
+        });
+      } catch {
+        // a failed clone read gets another chance next pass
+      }
+    }
+    return removed;
+  }
+
   return {
     async removeWorktree(runId) {
       const run = deps.store.run(runId);
@@ -188,21 +302,28 @@ export function createCrewTidy(deps: CrewTidyDeps): CrewTidyCycle {
         if (typeof found === "string") return no(found);
         const { session, path } = found;
         await deps.stopApp?.(path);
-        await remove(session.checkout, path);
+        const pr = deps.store.pullRequestOfBranch(run.repoId, branch);
+        const finished = pr?.state === "merged" || (pr?.state === "closed" && ticketDone(run));
+        await remove(session.checkout, path, finished ? { deleteBranch: branch } : {});
         return {
           ok: true,
-          text: `Removed the worktree of ${runId}; the branch ${branch} is kept.`,
+          text: finished
+            ? `Removed the worktree of ${runId} and its branch ${branch}: the PR is finished.`
+            : `Removed the worktree of ${runId}; the branch ${branch} is kept.`,
         };
       } catch (e) {
         if (e instanceof CheckoutError && e.code === "dirty")
-          return no("The worktree has uncommitted changes; nothing was removed.");
+          return {
+            ...no("The worktree has uncommitted changes; nothing was removed."),
+            dirty: true,
+          };
         return no("The worktree could not be removed.");
       }
     },
 
     async tidyFinished(_now) {
       const seen = new Set<string>();
-      const out = { removed: [] as string[], trimmed: [] as string[] };
+      const out = { removed: [] as string[], trimmed: [] as string[], unowned: [] as string[] };
       const runs = deps.store
         // Finished worktrees must be found even when a hub was offline for more than a month.
         .runsActiveSince(0)
@@ -247,6 +368,46 @@ export function createCrewTidy(deps: CrewTidyDeps): CrewTidyCycle {
         });
       }
       await removeOrphans(_now);
+      out.unowned = await removeUnowned();
+      return out;
+    },
+
+    async sweepStaleWorktrees(now) {
+      const out: StaleWorktrees = { removed: [], dirty: [] };
+      const seats = new Set(
+        (deps.config.crew?.sessions ?? []).flatMap((s) => s.seats.map((x) => x.id)),
+      );
+      const seen = new Set<string>();
+      const runs = deps.store
+        .runsActiveSince(0)
+        .filter(
+          (r) =>
+            r.endedAt !== null &&
+            r.endedAt <= now - STALE_WORKTREE_MS &&
+            r.branch !== null &&
+            r.reviewId == null,
+        )
+        .sort((a, b) => (b.endedAt ?? 0) - (a.endedAt ?? 0));
+      for (const run of runs) {
+        const branch = run.branch as string;
+        const key = `${run.repoId}:${branch}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const pr = deps.store.pullRequestOfBranch(run.repoId, branch);
+        const finished = pr !== null && pr.state !== "open";
+        if (!finished && seats.has(run.agentId)) continue;
+        const checkout = sessionOf(run)?.checkout;
+        if (checkout === undefined) continue;
+        await inClone(checkout, async () => {
+          const r = await this.removeWorktree(run.id);
+          if (r.ok) out.removed.push(run.id);
+          else if (r.dirty === true) {
+            const found = await locate(run).catch(() => null);
+            if (found !== null && typeof found !== "string")
+              out.dirty.push({ runId: run.id, path: found.path, branch });
+          }
+        });
+      }
       return out;
     },
 

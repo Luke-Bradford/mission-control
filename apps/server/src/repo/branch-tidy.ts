@@ -15,8 +15,8 @@
  * (`deleteBranchAt`). A branch is deleted only after reads that all succeeded: a failed read skips
  * the repo or the branch, never guesses.
  */
-import { realpath } from "node:fs/promises";
-import { join } from "node:path";
+import { appendFile, mkdir, realpath } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import type { CcConfig } from "../config.ts";
 import { parseJson, rethrowJson } from "../json.ts";
 import type { GhRunner } from "../mcp/gh.ts";
@@ -28,12 +28,16 @@ import type { Store } from "../store.ts";
 
 /** A branch must have had no commit for this long before the sweep takes it. */
 export const SWEEP_MIN_AGE_MS = 24 * 60 * 60_000;
+/** The stale sweep takes a branch with no commit for this long. */
+export const STALE_BRANCH_MS = 7 * 24 * 60 * 60_000;
 /** The sweep runs this often. */
 export const SWEEP_EVERY_MS = 24 * 60 * 60_000;
 /** The local prune runs this often. */
 export const TIDY_EVERY_MS = 10 * 60_000;
 /** Branches under this prefix are never touched. */
 export const KEEP_PREFIX = "archive/";
+/** The hub's own copies of a branch it reset; dropped once their ticket is closed. */
+export const BACKUP_PREFIX = "backup/";
 /** Ref pages read per repo (100 branches each). */
 const MAX_PAGES = 20;
 /** A branch name the hub will put in an API path: nothing a path or shell could read differently. */
@@ -75,6 +79,12 @@ export interface BranchTidy {
    * PR carried, or a closed crew PR that closed over 24 hours ago.
    */
   sweep(): Promise<string[]>;
+  /**
+   * Deletes every branch with no open PR, no live run and no commit for 7 days, owned by this hub
+   * or not (a controller's evidence push, an old loop's). The tip is archived first (a bundle and a
+   * list line under the data folder); a branch that cannot be archived stays. Returns `repo:branch`.
+   */
+  sweepStale(): Promise<string[]>;
   /** Fetches each seat clone and drops its local branches that are merged, gone, or a closed crew PR's. */
   pruneLocal(): Promise<string[]>;
 }
@@ -133,6 +143,12 @@ interface Wanted {
   /** Delete only while the branch is still at this sha; absent for a plain delete. */
   at?: string;
 }
+
+type RepoRef = CcConfig["repos"][number];
+
+/** A branch name as one safe file name: its slashes become `__`. */
+const archiveName = (sha: string, branch: string): string =>
+  `${sha.slice(0, 12)}-${branch.replaceAll("/", "__")}`;
 
 export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
   const now = deps.now ?? Date.now;
@@ -299,6 +315,12 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
   /** Deletes, in each repo, the branches `wanted` gives a reason for that are not kept, open or live. */
   async function tidy(
     wanted: (b: RemoteBranch, repoId: string, github: string) => Promise<Wanted | null>,
+    opts: {
+      /** Only a branch one of this hub's own runs worked on (default); false for the stale sweep. */
+      ownedOnly?: boolean;
+      /** Runs before a delete; false keeps the branch. */
+      beforeDelete?: (repo: RepoRef, b: RemoteBranch) => Promise<boolean>;
+    } = {},
   ): Promise<string[]> {
     const deleted: string[] = [];
     for (const repo of deps.config.repos) {
@@ -315,7 +337,7 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
         // another hub on this repo has runs this store cannot see: only a branch our own run made is ours
         for (const b of listed.branches) {
           if (
-            !ownsBranch(deps.store, repo.id, b.name) ||
+            (opts.ownedOnly !== false && !ownsBranch(deps.store, repo.id, b.name)) ||
             isKept(b.name, listed.defaultBranch, repo.keepBranches ?? []) ||
             open.has(b.name) ||
             live.has(b.name)
@@ -324,6 +346,10 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
           }
           const want = await wanted(b, repo.id, repo.github);
           if (want === null) continue;
+          if (opts.beforeDelete !== undefined && !(await opts.beforeDelete(repo, b))) {
+            log(`${repo.id}: ${b.name} was not deleted: the pre-delete step failed`);
+            continue;
+          }
           const gone =
             want.at === undefined
               ? await deleteBranch(repo.github, b.name)
@@ -346,13 +372,17 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
     return deleted;
   }
 
-  /** `branch@sha` of each closed crew PR's head in the repo, the PR's update time as the close. */
+  /**
+   * `branch@sha` of each finished (closed or merged) crew PR's head in the repo, the PR's update
+   * time as the close. A squash merge leaves the branch's commits out of main, so the merged PR's
+   * head is what proves them finished.
+   */
   function closedTips(repoId: string): Map<string, number> {
     const out = new Map<string, number>();
     for (const pr of deps.store.pullRequests(repoId)) {
       // a fork's PR, or one stored before the flag, says nothing about this repo's branch
       if (
-        pr.state === "closed" &&
+        (pr.state === "closed" || pr.state === "merged") &&
         pr.isCrossRepository === false &&
         pr.headSha !== null &&
         CREW_BRANCH.test(pr.branch)
@@ -362,16 +392,32 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
     return out;
   }
 
+  /** The ticket a `backup/*` ref was made for: the first number in its name; null for any other ref. */
+  function backupTicket(name: string): number | null {
+    if (!name.startsWith(BACKUP_PREFIX)) return null;
+    const m = /\d+/.exec(name.slice(BACKUP_PREFIX.length));
+    return m === null ? null : Number(m[0]);
+  }
+
   /**
    * Drops the clone's local branches that are merged into origin's default branch, whose remote is
-   * gone, or whose tip a closed crew PR carried once origin has no such branch.
+   * gone, or whose tip a closed or merged crew PR carried once origin has no such branch; and the
+   * hub's own `backup/*` refs once their ticket is closed. A branch with an open PR, or work that is
+   * not in main and whose ticket is open, stays.
    */
   async function pruneClone(
+    repoId: string,
     checkout: string,
     live: ReadonlySet<string>,
     closed: ReadonlyMap<string, number>,
     keep: readonly string[],
   ): Promise<string[]> {
+    const openPr = new Set(
+      deps.store
+        .pullRequests(repoId)
+        .filter((p) => p.state === "open")
+        .map((p) => p.branch),
+    );
     const git = deps.git ?? crewGit;
     return deps.inClone(checkout, async () => {
       const common = await realpath(join(checkout, ".git"));
@@ -420,11 +466,17 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
           closed.has(`${name}@${sha}`) &&
           // the default branch is passed over below either way
           !isKept(name, "", keep);
-        const gone = track === "[gone]" || closedHere;
+        const ticket = backupTicket(name);
+        const backupDone =
+          ticket !== null &&
+          !onOrigin.has(name) &&
+          deps.store.boardItem(repoId, ticket)?.closed === true;
+        const gone = track === "[gone]" || closedHere || backupDone;
         if (
           name === "" ||
           busy.has(name) ||
           live.has(name) ||
+          openPr.has(name) ||
           (base !== null && name === base.replace(/^origin\//, "")) ||
           !(gone || merged.has(name))
         ) {
@@ -439,6 +491,44 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
       }
       return dropped;
     });
+  }
+
+  /**
+   * Keeps the branch tip before it goes: `branch-archive/<sha>-<branch>.bundle` and a line in
+   * `branch-archive/<repo>.list`, beside the hub's database. False when the tip could not be saved.
+   */
+  async function archiveTip(repo: RepoRef, b: RemoteBranch): Promise<boolean> {
+    const session = (deps.config.crew?.sessions ?? []).find((x) => x.repoId === repo.id);
+    if (session === undefined || b.sha === null || !SAFE_BRANCH.test(b.name)) return false;
+    const sha = b.sha;
+    const dir = join(dirname(deps.dbPath), "branch-archive");
+    const file = join(dir, `${repo.id}-${archiveName(sha, b.name)}.bundle`);
+    const git = deps.git ?? crewGit;
+    const scratch = `refs/mc-archive/${sha}`;
+    try {
+      await mkdir(dir, { recursive: true });
+      await deps.inClone(session.checkout, async () => {
+        const common = await realpath(join(session.checkout, ".git"));
+        const g = (a: string[]) =>
+          git(session.checkout, a, common, { gitDir: common, timeoutMs: CREW_GIT_SLOW_MS });
+        try {
+          await g(["fetch", "--quiet", "--no-tags", "origin", `+refs/heads/${b.name}:${scratch}`]);
+          if ((await g(["rev-parse", "--verify", scratch])).trim() !== sha)
+            throw new Error("the branch moved");
+          await g(["bundle", "create", file, scratch]);
+        } finally {
+          await g(["update-ref", "-d", scratch]).catch(() => "");
+        }
+      });
+      await appendFile(
+        join(dir, `${repo.id}.list`),
+        `${new Date(now()).toISOString()} ${sha} ${b.name} ${file}\n`,
+      );
+      return true;
+    } catch (e) {
+      log(`${repo.id}: could not archive ${b.name}: ${e instanceof Error ? e.message : String(e)}`);
+      return false;
+    }
   }
 
   return {
@@ -473,6 +563,20 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
       });
     },
 
+    async sweepStale() {
+      const cutoff = now() - STALE_BRANCH_MS;
+      return tidy(
+        async (b) =>
+          b.name.startsWith(BACKUP_PREFIX) ||
+          b.committedAt === null ||
+          b.committedAt > cutoff ||
+          b.sha === null
+            ? null
+            : { reason: "no open PR, no live run, no commit for 7 days", at: b.sha },
+        { ownedOnly: false, beforeDelete: archiveTip },
+      );
+    },
+
     async pruneLocal() {
       const dropped: string[] = [];
       for (const session of deps.config.crew?.sessions ?? []) {
@@ -480,7 +584,7 @@ export function createBranchTidy(deps: BranchTidyDeps): BranchTidy {
           const live = liveBranches(session.repoId);
           const closed = closedTips(session.repoId);
           const keep = deps.config.repos.find((r) => r.id === session.repoId)?.keepBranches ?? [];
-          for (const b of await pruneClone(session.checkout, live, closed, keep)) {
+          for (const b of await pruneClone(session.repoId, session.checkout, live, closed, keep)) {
             dropped.push(`${session.repoId}:${b}`);
           }
         } catch (e) {

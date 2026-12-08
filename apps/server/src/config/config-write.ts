@@ -398,6 +398,7 @@ async function onboard(
           requiredChecks: [],
           protectedFiles: [],
           keepBranches: [],
+          operatorOnlyLabels: [],
           autonomy: "draft" as const,
           flightPowers: "standard" as const,
         }
@@ -849,6 +850,7 @@ async function add(
     requiredChecks: [],
     protectedFiles: [],
     keepBranches: [],
+    operatorOnlyLabels: [],
     autonomy: "draft",
     flightPowers: "standard",
   };

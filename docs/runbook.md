@@ -1110,6 +1110,9 @@ Setup's board action also creates the board's fields and the repo's type labels,
 - **`repos[].keep_branches`** (default `[]`) lists branches the hub never deletes, on top of the
   default branch and `archive/*`: an exact name, or a prefix ending in `*` (`release/*`). See
   "Branch tidying". A change needs a hub restart.
+- **`repos[].operator_only_labels`** (default `[]`) lists labels that mark a ticket only the operator
+  may decide (eBull: real money, order execution, data deletion). The hourly hub sweep does not call a
+  ticket with one of these labels parked. A change needs a hub restart.
 - **`repos[].full_suite`** (default `[]`) lists the commands that run a repo's whole suite, as
   prefixes, e.g. `["pnpm -s test"]`.
   - A seat's Bash call is a full suite when it starts with an entry's words, unless a later word
@@ -1219,8 +1222,9 @@ the start cannot prove it stays inside the area (for example `apps/**/server/**`
   the run starts; editing the ticket later changes nothing.
 - It covers the Edit and Write tools, the `mc commit` check, the push's stray check and the Codex
   write floor. Every other protected file and every other file outside the area stays refused.
-- Only a file at the repo's top can be granted when a protected-file rule covers it (`package.json`
-  yes, `apps/web/package.json` no). `.github/`, `.husky/`, `.claude/`, `.codex/`, `.npmrc`,
+- For a Claude seat, only a file at the repo's top can be granted when a protected-file rule covers
+  it (`package.json` yes, `apps/web/package.json` no). A Codex seat's edits check grants first, so
+  it can also be granted a nested protected file (`studio/vitest.config.ts`). `.github/`, `.husky/`, `.claude/`, `.codex/`, `.npmrc`,
   `.pnpmfile.cjs`, `.gitattributes`, `.gitmodules` and `.git` are never granted.
 - The merge gates do not change: a hard-rule path in the diff still needs FLIGHT's clearance (or the
   operator's, on a repo that keeps it) before merge, and the hub still won't install from a branch
@@ -1231,8 +1235,8 @@ the start cannot prove it stays inside the area (for example `apps/**/server/**`
 A seat that needs a package added or upgraded asks FLIGHT with `mc ask_flight`. The commit tool's refusal of
 `package.json` or `pnpm-lock.yaml` names this route. FLIGHT decides, then calls
 `mc allow_dependency { runId, files, packages, basis }`:
-- `files` lists the manifest and lockfile paths. Only files named `package.json` or `pnpm-lock.yaml`
-  can be listed, nested ones included.
+- `files` lists the manifest and lockfile paths. Only files named `package.json`, `pnpm-lock.yaml`,
+  `pyproject.toml` or `uv.lock` can be listed, nested ones included.
 - `packages` lists each package with its exact SemVer version (no range, no leading zero) and its
   licence, such as `{ name: "hyparquet", version: "1.33.2", licence: "MIT" }`.
 
@@ -1253,6 +1257,16 @@ accepts an allowed file only when its change affects just the named packages:
   to a named package's allowed version. Other records must stay exactly as they were. Its
   `overrides` entries may change only for named packages at their exact allowed versions. Any
   change to another top-level key, such as `settings`, is refused.
+
+For a Python repo (uv), the seat runs `uv add <name>==<version>` and commits `pyproject.toml` and
+`uv.lock`. Names are lower case, as in `packages`:
+- **A `pyproject.toml`** may gain or move requirements for named packages in `project.dependencies`,
+  `project.optional-dependencies`, `dependency-groups` or `tool.uv.dev-dependencies`, written as `name`,
+  `name==V`, `name>=V` or `name~=V` (V the named version; extras allowed). Any other change is refused.
+- **A `uv.lock`** may gain `[[package]]` records, each from an index the lock already uses (PyPI for a
+  new lock) with every sdist and wheel an https URL, with a hash, on a host the lock already downloads
+  from (the named package at its named version), and the project's own record may gain entries for named
+  packages. An existing record stays exactly as it was; other top-level keys cannot change.
 
 The push's stray check counts the allowed files as granted. The PR body gets an `## Added
 dependencies` section, with each added package's version and licence as allowed when its commit
@@ -1501,6 +1515,7 @@ never counts.
 | `wake_stuck` | a set-aside run's wake met the same hub error (a 502, such as its dependencies not reinstalling) on two passes in a row; the hub keeps trying every pass. The evidence names the run and the error. Once per run |
 | `red_pr_idle` | a live run's PR is still red on its pushed sha 30 minutes after CI failed again on the hub's re-run, and its seat has started no turn, made no commit and sent no report since. The evidence names the run, the PR, the sha and whether the failure reached the seat. Once per run and sha |
 | `rework_unsent` | a live run is still in review 10 minutes after a blocking review of its pushed sha reported, and no fix line went to its seat (and the seat has not replied to that review). It wakes FLIGHT at once, even within the minimum gap after another wake, and the watch looks again at each such review's 10-minute mark. The evidence names the seat, run, ticket, review, round, sha and blocking count. Once per run and review |
+| `pr_stalled` | a live run's PR has stopped moving: the PR is a draft, CI passed on its head and no review of it is running or waiting on the author, yet the engine has not marked it ready 30 minutes after CI passed (or after a clean review); or the run has been in `review` 60 minutes with no review of its head running or reported and no loop event. A run held for FLIGHT's clearance or a merge hold is not counted. The evidence names the seat, run, PR, ticket and sha, and the step that stalled. Once per run and sha; it clears itself, if FLIGHT has not yet been told, when the run moves |
 | `message_undelivered` | a seat idle on its open run has not taken a message sent to it (to the seat, for no other run) since the run started, 5 minutes after it was sent. It wakes FLIGHT at once, even within the minimum gap after another wake, and the watch looks again at each such message's 5-minute mark. The evidence names the seat, run, ticket and each message not taken, with its sender and time. Once per run and oldest such message |
 | `seat_waiting` | a seat has sat idle at its prompt 30 minutes with its build run still in `working` and unreported (no report, push or error reason) and no open question to FLIGHT. The evidence names the seat, run and ticket, and what it waits on (`waiting on FLIGHT`, `the operator` or a ticket) with its whole last message. Once per run and turn end |
 | `old_park` | a run has been parked for 15 minutes |
@@ -1918,7 +1933,19 @@ Set `repos[].rules` on the matching repo in
 needs no Mission Control file, heading or block. `config.example.yaml` shows the shape. Keys:
 
 - `pick_from`: statuses seats take tickets from; default `[Ready]`.
-- `promote_backlog`: default `false`.
+- `promote_backlog`: default `false`. When `true`, FLIGHT may move cards to the pick column, and the hub keeps
+  that column from staying empty: if it is empty while a developer seat is idle and promotable Backlog or
+  Refinement cards wait, FLIGHT gets a "Promote now" call after 10 minutes, repeated hourly while the seat stays idle (a card with no Status counts as Backlog); after 30 the hub moves the top
+  cards itself (idle seats × 2, highest priority then oldest, only cards an idle seat's area fits, never
+  Blocked, `waiting:operator`, claimed or in-flight cards) and tells FLIGHT. When the column is empty and a
+  seat idle but no card is promotable, FLIGHT gets a "Triage" call instead after 10 minutes, repeated hourly,
+  while any Backlog, Refinement, Blocked or In progress card (with no live run or open PR) has no recorded
+  blocker (an open `blocked_by`, `waiting:operator`, or a parked run's reason). The call counts open cards
+  with no area label, Blocked cards with no recorded blocker and cards In progress with no live run, each
+  even when zero, and names other cards the promote checks refuse; a board whose open cards all have
+  recorded blockers raises nothing. It also tells FLIGHT of cards
+  In progress for over 2 hours with no live run or open PR. The hub writes nothing while the engine is off
+  or during Away.
 - `plan_signoff`: `every`, `larger` or `never` (default `never`): whether a ticket waits for the
   operator's sign-off of its plan before it goes to Ready. See "Plan sign-off".
 - `needs`: promotion/start requirements; default `[done_when, size]`.
@@ -2912,7 +2939,9 @@ branch previews do.
 
 ## Audit API
 
-**The AUDIT seat.** A seat with the role `AUDIT` (loop `audit`, read-only, no ticket) is the crew's auditor. The hub starts it on a timer: each minute `auditTick` (`apps/server/src/audit/timer.ts`, only where the engine runs, never in a preview) looks at the first AUDIT seat of each session and starts it when its setting `audit-seat-started:<seat>` is missing or at least `audit.report_every_hours` old (config, 1–48, default 4). The setting is written before the start, so a failed start waits a full interval. A crew pause for the seat, a seat that has a run and an account at its stop skip the tick. The operator may also start it by hand (`POST /api/seats/:id/start` with no issue). The run's brief is a pack of the crew's record (`apps/server/src/audit/pack.ts`): seats, build seats running against configured, board counts per column, open PRs with stage and hours in it, open questions' ages, tickets opened and closed over 7 days, FLIGHT starts in 24 hours, spend, review rounds and spec bounces over 7 days, and the previous report; every list holds at most 20 rows and PR titles are wrapped as outside text. The auditor reads `roles/*.md`, may search the web, checks the pack against the live board with `read_ticket`, `list_tickets` and `read_pr`, and calls `report_audit` once (a verdict and at most 10 findings, each with `rank`, `area`, `problem`, `evidence`, `cause`, at most 5 `links` that start with `/` or `https://github.com/`, and `owner`: `flight` or `operator`). The report is saved in `audit_reports` (one row per run; nothing is posted to GitHub), then the hub ends the run. A run that ends with no report raises the usual no-report flag. FLIGHT's next wake carries the newest report it has not been told (`audit`: id, time, verdict and the top 3 findings); it is an urgent wake fact and is marked told when FLIGHT is sent it or reads `flight_state`.
+**The AUDIT seat.** A seat with the role `AUDIT` (loop `audit`, read-only, no ticket) is the crew's auditor. The hub starts it on a timer: each minute `auditTick` (`apps/server/src/audit/timer.ts`, only where the engine runs, never in a preview) looks at the first AUDIT seat of each session and starts it when its setting `audit-seat-started:<seat>` is missing or at least `audit.report_every_hours` old (config, 1–48, default 4). The setting is written before the start, so a failed start waits a full interval. A crew pause for the seat, a seat that has a run and an account at its stop skip the tick. The operator may also start it by hand (`POST /api/seats/:id/start` with no issue). The run's brief is a pack of the crew's record (`apps/server/src/audit/pack.ts`): seats, build seats running against configured, every open ticket on the board counted per column (its own read of the board, so Blocked, In review and tickets waiting on the operator count) beside how many FLIGHT may start, open PRs with stage and hours in it, open questions' ages, tickets opened and closed over 7 days, FLIGHT starts in 24 hours, spend, review rounds and spec bounces over 7 days, and the previous report; every list holds at most 20 rows and PR titles are wrapped as outside text. The auditor reads `roles/*.md`, may search the web, checks the pack against the live board with `read_ticket`, `list_tickets` and `read_pr`, and calls `report_audit` once (a verdict and at most 10 findings, each with `rank`, `area`, `problem`, `evidence`, `cause`, at most 5 `links` that start with `/` or `https://github.com/`, and `owner`: `flight` or `operator`). The report is saved in `audit_reports` (one row per run; nothing is posted to GitHub), then the hub ends the run. A run that ends with no report raises the usual no-report flag. FLIGHT's next wake carries the newest report it has not been told (`audit`: id, time, verdict and the top 3 findings); it is an urgent wake fact and is marked told when FLIGHT is sent it or reads `flight_state`.
+
+**Repeat tickets.** When a finding's key (same area) is in two reports in a row, `fileAuditRepeats` (`apps/server/src/audit/repeats.ts`) opens one ticket for it, P1 in Ready, on the hub repo's board (`hubRepo`), whichever repo the key names: Audit's findings belong to FLIGHT and the operator, never to a product repo's developers. The title and body name the repo the key is about, and the `audit_tickets` row is held under that repo, with `filed_repo` saying where the issue lives. Later reports comment on it, reopen it when it was closed while still named, and comment "Resolved" once the reporting repo stops naming it. An open ticket filed on a product repo before this is moved at the next report: its card is taken off that repo's board (`gh project item-add … --format=json` for the card id, then `gh project item-delete`), the issue is transferred (`gh issue transfer <n> <hub repo>`), and the row takes the new number from the URL gh prints. If gh prints none, the number is read back with `gh api repos/<repo>/issues/<n>`, which follows a transferred issue to its new repo. Each move starts with that read, so a transfer that went through without its number being recorded is recorded at the next report, without touching the old card or transferring again. A step that fails leaves it for the next report. A filed, moved or reopened ticket's row stays `board_pending` until its issue is on the board, P1 in Ready; each report tries the add, Priority and move again for every pending ticket until they all succeed. With no hub repo known, tickets go on the board of the repo the key names.
 
 `GET /api/audit/report` returns `{ report, nextDueAt }`: `report` is the newest `AuditReport` of the FLIGHT session's repo (`id`, `repoId`, `runId`, `at`, `verdict`, `findings`), or null before the first; `nextDueAt` is when the next run is due (null: no AUDIT seat, or the timer has not started it yet).
 
@@ -2986,6 +3015,7 @@ FLIGHT gets a fresh session when its context passes `FLIGHT_CONTEXT_ROTATE_TOKEN
 - **The fresh session** reads `flight_state`, its tracked items, plans, memory and the latest `handover` note first; the start brief says so and carries the note. The note stays in memory until FLIGHT replaces it.
 - **After a hub restart** the handover wake is not sent twice for one run: a repeat is refused as a duplicate and the run rotates.
 - **The guard cools down.** After the handover cap trips (4 handovers in an hour) the hub stops restarting FLIGHT, says so in Needs you, and starts FLIGHT again by itself 30 minutes later (`FLIGHT_GUARD_COOLDOWN_MS`). A trip within an hour of that restart waits 6 hours (`FLIGHT_GUARD_AGAIN_COOLDOWN_MS`) and the hub starts FLIGHT again by itself; starting it by hand brings it back sooner. Messages sent while FLIGHT is down are kept and reach it when it starts.
+- **A silent run is restarted.** A FLIGHT run in a turn with no output for an hour (`FLIGHT_STALL_RESTART_MS`) is ended through the engine and the hub starts a fresh one, as in a rotation. After two such restarts with no output between (`FLIGHT_STALL_RESTARTS_MAX`), the third silent hour ends the run, the hub stops restarting, and one Needs-you item says FLIGHT cannot start; starting it from the dock brings it back.
 - **Owed answers.** An operator message FLIGHT has read and not answered (no FLIGHT message with `replyTo` naming it) is the `owed` wake fact: it wakes FLIGHT and stays in the wake until FLIGHT replies, for up to 7 days (reacting to it or settling it also clears it). An item reply sent while FLIGHT is down is stored and arrives in the wake when FLIGHT starts; 
 - **FLIGHT runs Update.** With `updates.hub: auto`, a range that changes more than the page and docs is held. The hub checks main every two minutes, so an allowed page-only change does not wait for a click. While FLIGHT is seated and live on a `flight_powers: superuser` repo, the held-Update item (`hub-update-held`) is FLIGHT's, not the operator's: it has no triage window, because FLIGHT may hold it on purpose (a seat mid-check, a fix about to merge), so it stays FLIGHT's for as long as FLIGHT is triaging and reaches the operator only when FLIGHT is stopped or not triaging (#1908). FLIGHT runs it in a quiet gap with `POST /api/update` through `mc operator`. If a merge landed since the last held check, the route checks main and runs that Update; if no Update is waiting, it says to run it again after a new version lands. It is logged as "Updated by FLIGHT". On any other repo the call answers 403; the operator's own call is unchanged. The item is the operator's as itself when FLIGHT is stopped, not triaging, or the repo is standard.
   - **A busy crew.** FLIGHT's call does not refuse while seats work. It holds new runs (a `CliHold` owner, `hub-update`), waits up to 2 minutes for the other seats' turns to end, then runs Update; a seat that outlasts the wait answers 409 naming it, the hold stays, and FLIGHT calls again. The hold lets go by itself after 15 minutes if FLIGHT does not call back, and when the Update finishes. Once FLIGHT has been waiting 10 minutes (`UPDATE_FORCE_AFTER_MS`), its next call runs Update even with seats mid-turn: a mid-turn seat keeps working under its keeper through the restart, and only a seat that is still starting refuses it. Running turns are never interrupted.

@@ -240,6 +240,10 @@ class Migrations {
       this.db.exec("UPDATE check_runs SET invoked_command = command WHERE invoked_command IS NULL");
     });
     this.addColumn("check_runs", "exit_code", "INTEGER");
+    // An Audit repeat ticket is filed on the hub repo; NULL marks one still on the repo it names.
+    this.addColumn("audit_tickets", "filed_repo", "TEXT");
+    // a card that failed to reach the board in Ready is retried at each report
+    this.addColumn("audit_tickets", "board_pending", "INTEGER NOT NULL DEFAULT 0");
     // A re-polled fallback reading has the same key every time: keep one row per reading. Once per
     // database (`PRAGMA user_version`); the unique index keeps it true afterwards. An up-to-date
     // database takes no write lock; one that is behind re-checks once it holds it.
@@ -407,6 +411,15 @@ class Migrations {
       CREATE INDEX IF NOT EXISTS run_attempts_run_kind ON run_attempts(run_id, kind, id);
       CREATE INDEX IF NOT EXISTS review_findings_author ON review_findings(author_run_id, severity);
     `);
+    // A path-grant decision approves one start (repo/path-grants.ts). Decisions made before that rule
+    // were never marked used, so the first start of this version seals them: only later ones count.
+    // Read first: an up-to-date database must open without taking the write lock.
+    if (
+      this.db.prepare("SELECT 1 FROM settings WHERE key = 'grant-claims-since'").get() === undefined
+    )
+      this.db.exec(
+        "INSERT OR IGNORE INTO settings(key, value) SELECT 'grant-claims-since', CAST(COALESCE(MAX(id), 0) AS TEXT) FROM flight_decisions WHERE kind = 'grant'",
+      );
     // 0 / null: stored before the card ids were read; the next GitHub poll fills them.
     this.addColumn("board_items", "created_at", "INTEGER NOT NULL DEFAULT 0");
     // When the seat's last turn ended; the engine's quiet-seat check reads it.

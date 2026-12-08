@@ -23,6 +23,7 @@ import {
   CONTROL_TIMEOUT_MS,
   type ControlSubtype,
   isObj,
+  MC_MCP_SERVER,
   type SessionEvent,
   STDERR_TEXT_MAX,
   STOP_GRACE_MS,
@@ -54,6 +55,33 @@ import {
 } from "./keeper.ts";
 
 export type { SessionEvent };
+
+/** Whether an init line lists `mc` as still pending (it has not said whether its tools loaded). */
+export function mcpLoadPending(ev: unknown): boolean {
+  if (!isObj(ev) || ev.type !== "system" || ev.subtype !== "init") return false;
+  return (
+    Array.isArray(ev.mcp_servers) &&
+    ev.mcp_servers.some((e) => isObj(e) && e.name === MC_MCP_SERVER && e.status === "pending")
+  );
+}
+
+/**
+ * The failed MCP servers an init line reports when `mc` is one of them (a Claude without its
+ * `mc` tools cannot commit, test or report); null when `mc` loaded or the line is no init.
+ * Reads `mcp_servers` entries with a failed status and a `failedMcpServers` list.
+ */
+export function mcpLoadFailure(ev: unknown): string[] | null {
+  if (!isObj(ev) || ev.type !== "system" || ev.subtype !== "init") return null;
+  const failed = new Set<string>();
+  const entries = (v: unknown) => (Array.isArray(v) ? v : []);
+  for (const e of entries(ev.mcp_servers)) {
+    if (isObj(e) && e.status === "failed" && typeof e.name === "string") failed.add(e.name);
+  }
+  for (const e of entries(ev.failedMcpServers)) {
+    if (isObj(e) && typeof e.name === "string") failed.add(e.name);
+  }
+  return failed.has(MC_MCP_SERVER) ? [...failed] : null;
+}
 
 /** How long `startSession` waits for the keeper it spawned to listen. */
 export const KEEPER_CONNECT_MS = 10_000;
@@ -376,6 +404,9 @@ function createDriver(i: {
     }
     if (!isObj(ev)) return;
     if (ev.type === "system" && ev.subtype === "init") {
+      const failed = mcpLoadFailure(ev);
+      if (failed !== null) emit({ kind: "mcp-load-failed", servers: failed });
+      else if (mcpLoadPending(ev)) emit({ kind: "mcp-load-pending" });
       const sessionId = str(ev.session_id);
       const model = str(ev.model);
       if (sessionId !== null) {

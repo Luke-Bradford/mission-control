@@ -75,4 +75,53 @@ describe("Codex transcript folding", () => {
     expect(facts.tokens).toEqual({ input: 0, output: 0, cacheRead: 0, cacheCreate: 0 });
     expect(facts.costUsd).toBeNull();
   });
+
+  it("moves lastOutputAt for assistant output, not for turn-start or user frames", () => {
+    const frame = (method: string, params: object, time = at) =>
+      JSON.stringify({ method, timestamp: new Date(time).toISOString(), params });
+    const quiet = foldTranscript(
+      null,
+      [
+        frame("thread/started", { thread: { id: "thread" } }),
+        frame("turn/started", { threadId: "thread", turn: { id: "turn" } }),
+        frame("item/completed", {
+          threadId: "thread",
+          turnId: "turn",
+          item: { id: "u1", type: "userMessage" },
+        }),
+      ],
+      at,
+      "codex",
+    );
+    expect(quiet.digest.lastEventAt).toBe(at);
+    expect(quiet.digest.lastOutputAt ?? null).toBeNull();
+    const spoke = foldTranscript(
+      quiet,
+      [
+        frame(
+          "item/started",
+          { threadId: "thread", turnId: "turn", item: { id: "a1", type: "agentMessage" } },
+          at + 5000,
+        ),
+      ],
+      at + 5000,
+      "codex",
+    );
+    expect(spoke.digest.lastOutputAt).toBe(at + 5000);
+  });
+
+  it("moves lastOutputAt for a Claude assistant frame, not for its user frame", () => {
+    const user = JSON.stringify({
+      type: "user",
+      timestamp: new Date(at).toISOString(),
+      message: { content: [{ type: "text", text: "wake" }] },
+    });
+    const assistant = JSON.stringify({
+      type: "assistant",
+      timestamp: new Date(at + 1000).toISOString(),
+      message: { id: "m1", content: [{ type: "text", text: "hi" }] },
+    });
+    expect(foldTranscript(null, [user], at).digest.lastOutputAt ?? null).toBeNull();
+    expect(foldTranscript(null, [user, assistant], at + 1000).digest.lastOutputAt).toBe(at + 1000);
+  });
 });

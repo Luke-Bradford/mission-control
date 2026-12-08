@@ -2,6 +2,7 @@ import {
   AUDIT_PACK_ROWS_MAX,
   type AuditReport,
   type FlightPrFlowRow,
+  hudColumnOf,
   type WasteSpend,
   wrapExternalText,
 } from "@mc/core";
@@ -39,7 +40,12 @@ const previousOf = (r: AuditReport | null, now: number) =>
         id: r.id,
         hoursAgo: hours(now - r.at),
         verdict: r.verdict,
-        findings: r.findings.map((f) => ({ rank: f.rank, area: f.area, problem: f.problem })),
+        findings: r.findings.map((f) => ({
+          rank: f.rank,
+          area: f.area,
+          ...(f.key === undefined ? {} : { key: f.key }),
+          problem: f.problem,
+        })),
       };
 
 /**
@@ -56,6 +62,13 @@ export function buildAuditPack(i: {
 }): string {
   const { store, busy, now } = i;
   const session = i.config.crew?.sessions.find((s) => s.seats.some((seat) => seat.id === i.seatId));
+  // FLIGHT sits in one session only, yet watches every repo: a session without it borrows the real
+  // FLIGHT seat for the state read, so its own repo, seats, board and PRs are not read as empty.
+  const found = flightSeat(i.config);
+  const watched =
+    session === undefined || found === null || session.seats.some((s) => s.id === found.seat.id)
+      ? session
+      : { ...session, seats: [found.seat, ...session.seats] };
   // Only that session is visible to the state and spend reads below, so a second repo's auditor
   // never sees the first one's seats, board or PRs.
   const config: CcConfig = {
@@ -63,13 +76,18 @@ export function buildAuditPack(i: {
     crew:
       i.config.crew === undefined
         ? undefined
-        : { ...i.config.crew, sessions: session ? [session] : [] },
+        : { ...i.config.crew, sessions: watched ? [watched] : [] },
   } as CcConfig;
-  const found = flightSeat(config);
   const repoId = session?.repoId ?? "";
   const state = flightState({ config, store, busy, now });
+  // Every open ticket on the board, its own read: FLIGHT's list keeps only the ones it may start,
+  // so Blocked, In review and tickets waiting on the operator would never reach Audit.
+  const openCards = repoId === "" ? [] : store.board(repoId).filter((b) => !b.closed);
   const byColumn: Record<string, number> = {};
-  for (const t of state.tickets) byColumn[t.column] = (byColumn[t.column] ?? 0) + 1;
+  for (const b of openCards) {
+    const column = hudColumnOf(b);
+    byColumn[column] = (byColumn[column] ?? 0) + 1;
+  }
   const buildSeats = state.seats.filter((s) => s.loop === "build");
   const since = now - PACK_WINDOW_DAYS * DAY_MS;
   const counts = repoId === "" ? null : wasteCounts(config, store, repoId, "", since, now);
@@ -121,7 +139,7 @@ export function buildAuditPack(i: {
       running: buildSeats.filter((s) => !s.free).length,
       idle: buildSeats.filter((s) => s.free).length,
     },
-    board: { open: state.tickets.length, byColumn },
+    board: { open: openCards.length, byColumn, startable: state.tickets.length },
     prs: top(
       rows
         .slice()
@@ -174,6 +192,20 @@ export function buildAuditPack(i: {
       store,
       i.config.repos.map((r) => r.id),
       since,
+    ),
+    // the tickets the hub filed for repeated findings, held under the repo each key names; the issue
+    // is on filedOn's GitHub (the hub repo): the next report says whether each measure moved
+    tickets: i.config.repos.flatMap((r) =>
+      store
+        .auditTickets(r.id)
+        .filter((t) => t.state === "open")
+        .map((t) => ({
+          repo: r.id,
+          key: t.key,
+          issue: t.issue,
+          filedOn: t.filedRepo,
+          hoursOpen: hours(now - t.openedAt),
+        })),
     ),
     previous: previousOf(repoId === "" ? null : store.latestAuditReport(repoId), now),
   });

@@ -184,6 +184,7 @@ import {
   LIST_TICKETS_DESCRIPTION,
   type LoopKind,
   labelCountText,
+  leaveSeat,
   ledgerClosedText,
   ledgerNextText,
   ledgerNoKeyText,
@@ -302,6 +303,8 @@ import {
   startedText,
   startFailedText,
   startMissingNeedsText,
+  strandedWakeLineKey,
+  strandedWakeLineText,
   syncConflictDecision,
   syncConflictText,
   syncCurrentText,
@@ -353,6 +356,7 @@ import {
 } from "../attention/holds.ts";
 import { markAuditShown } from "../audit/wake.ts";
 import { activeAway } from "../away.ts";
+import { misroutedOperatorQuestion } from "../brief/entry-route.ts";
 import {
   type BriefPreparationDeps,
   bindCompleteBrief,
@@ -374,6 +378,7 @@ import {
   SEAT_ID,
   seatUnavailable,
 } from "../config.ts";
+import { offSeatHold } from "../engine/aside.ts";
 import { type Engine, operatorRefusalText } from "../engine/engine.ts";
 import { CI_LOG_MAX_BUFFER } from "../engine/publish.ts";
 import {
@@ -414,7 +419,7 @@ import {
   text,
 } from "../mcp/tools.ts";
 import type { PrEvidenceStore } from "../pr-evidence/store.ts";
-import { waitReader } from "../queue/dependencies.ts";
+import { closedReader, waitReader } from "../queue/dependencies.ts";
 import { QueueReorderError } from "../queue/queue-reorder.ts";
 import { cleanText } from "../repo/clean.ts";
 import { allowRunDependencies } from "../repo/dependency-allowance.ts";
@@ -502,6 +507,8 @@ export interface FlightToolsDeps {
     | "answerDialog"
     | "resumeRun"
     | "sessionAlive"
+    | "wakeRun"
+    | "strandedWorktree"
   >;
   /** The hub's own `gh` login; null when it could not be read (then any assigned card is another's). */
   login: string | null;
@@ -1802,7 +1809,12 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
       lane: config.crew?.lane,
       laneDefault: config.crew?.laneDefault ?? false,
       body,
-      closed: (n) => store.boardItem(repo.id, n)?.closed,
+      closed: await closedReader(
+        (n) => store.boardItem(repo.id, n)?.closed,
+        repo,
+        deps.fetchTicket,
+        body,
+      ),
       waits: waitReader(store, repo.id)(card),
     });
     if (refusal !== null) return fail(refusal);
@@ -1844,8 +1856,9 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
       const unlisted = granted.filter((p) => !listed.includes(p));
       if (unlisted.length > 0) return fail(grantNotOnTicketText(ref, unlisted));
       const extra = repo.protectedFiles ?? [];
+      const codex = config.accounts.find((a) => a.id === cfg.accountId)?.vendor === "codex";
       for (const p of granted) {
-        const why = pathGrantProblem(p, extra);
+        const why = pathGrantProblem(p, extra, codex);
         if (why !== null) return fail(grantUngrantableText(p, why));
       }
       record(at, {
@@ -2960,6 +2973,29 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
         return fail(
           `Not briefed: you settle this yourself with ${tool}; the operator is asked only what no tool of yours settles.`,
         );
+      // a decision the repo's direction gives FLIGHT, or a change only the controller can make,
+      // never reaches the operator (#2544)
+      const repoId = main?.repoId ?? structured.noTicket?.repo ?? item.repoId;
+      const misrouted = misroutedOperatorQuestion({
+        direction: config.repos.find((r) => r.id === repoId)?.guidance?.direction,
+        labels: card?.labels ?? [],
+        whyOperator: structured.decision?.whyOperator?.kind,
+        protectedItem: protectedDecisionItem(store, item, config, at),
+        texts: [
+          structured.title ?? "",
+          assessment,
+          structured.ask ?? "",
+          recommendation,
+          ...(options ?? []).flatMap((o) => [
+            o.label,
+            o.answer,
+            o.consequence ?? "",
+            o.description ?? "",
+          ]),
+          ...(structured.links ?? []).flatMap((link) => [link.label, link.url]),
+        ],
+      });
+      if (misrouted !== null) return fail(misrouted);
     }
     // the Needs you entry check (#1543), at the source: a brief that would not reach the operator
     // is refused here, with what it lacks, so FLIGHT fixes it in one try
@@ -3228,7 +3264,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
    */
   async function adoptOutsideHead(
     run: Run,
-    a: z.output<typeof PrBasisArgs>,
+    a: z.output<typeof MergePrArgs>,
     repo: CcConfig["repos"][number],
     ctx: McToolContext,
   ): Promise<Result> {
@@ -3802,6 +3838,12 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
   }
 
   const PrBasisArgs = z.strictObject({ pr: issueNumber, basis: basisArg });
+  /** merge_pr also takes the repo the PR is in: one FLIGHT runs every repo's crew (#2323). */
+  const MergePrArgs = z.strictObject({
+    pr: issueNumber,
+    repo: z.string().min(1).max(100).optional(),
+    basis: basisArg,
+  });
   const SettleArgs = z.strictObject({
     runId: text(200),
     action: z.enum(["lift", "rereview", "accept", "rework", "second_review"]),
@@ -3876,8 +3918,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     // held when the run's repo is not its seat's own repo (any crew session's, #2323)
     return heldRun(store, config, now(), run, repoOfSeat(run.agentId)?.id, { action });
   }
-  function prRun(pr: number): Run | null {
-    const repo = repoOf();
+  function prRun(pr: number, repo: CcConfig["repos"][number] | undefined = repoOf()): Run | null {
     const found = store.pullRequest(repo?.id ?? "", pr);
     const row = found?.state === "open" ? found : undefined;
     const run = store
@@ -3900,6 +3941,112 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
       lanes.length <= 1 &&
       !(config.crew?.lane && lanes.length === 1 && lanes[0] !== `lane:${config.crew.lane}`)
     );
+  }
+
+  /** Puts a run that is off its seat with no process (one that ended mid-build) back on it. */
+  async function wakeOffSeatRun(
+    run: Run,
+    call: string,
+    at: number,
+    basis: string,
+    seatId: string,
+    seatAccountId: string,
+    row: ReturnType<Store["seatSession"]>,
+  ): Promise<McToolResult> {
+    // the checks run again after the worktree lookup, which awaits
+    const refusal = (
+      r: Run,
+      seat: ReturnType<Store["seatSession"]>,
+      when: number,
+    ): string | null => {
+      if (!inRunLane(r)) return "Run is in another lane.";
+      if (held(r) || r.loop?.hold?.kind) return "Run is held.";
+      // the operator's Stop outranks a wake: the seat leaves rotation until they start it again
+      if (seat?.state === "stopped") return `${call} is stopped; the operator has to start it.`;
+      if (pausedSeat(store, seatId, null) !== null) return `${call} is paused.`;
+      const accountId = runAccountId(store, r.id, seatAccountId);
+      if (accountAtStop(config, store, accountId, when)) return accountStoppedText(call, accountId);
+      if (
+        awayQuotaUnknown(config, store, accountId, when) ||
+        awayQuotaReserve(config, store, accountId, when)
+      )
+        return AWAY_QUOTA_REFUSED;
+      return null;
+    };
+    const first = refusal(run, row, at);
+    if (first !== null) return fail(first);
+    if (
+      deps.supervisor.busy().some((busy) => busy.seatId === seatId) ||
+      deps.supervisor.sessionAlive?.(seatId) === true ||
+      (row?.runId != null && store.run(row.runId)?.endedAt === null)
+    )
+      return fail(`${call} is already running another run.`);
+    const capacity = storedMachineCapacity(
+      store,
+      at,
+      config.crew?.machineCapacity ?? MACHINE_CAPACITY_DEFAULTS,
+    );
+    if (capacity.blocked) return fail(`the machine has insufficient headroom: ${capacity.reason}`);
+    const worktree = (await deps.supervisor.strandedWorktree?.(run.id)) ?? null;
+    if (worktree === null || run.loop == null)
+      return fail(`${call}'s run has no worktree to come back to.`);
+    const fresh = store.run(run.id);
+    const seatAfter = store.seatSession(seatId);
+    // the lookup awaited: the run may have been parked, held, moved or put back on a seat meanwhile
+    if (
+      !fresh ||
+      fresh.endedAt !== null ||
+      fresh.loop == null ||
+      fresh.agentId !== seatId ||
+      fresh.reviewId != null ||
+      fresh.loop.phase !== "working"
+    )
+      return fail("Run is no longer waiting.");
+    // the engine is already waking the seat: nothing to write, and nothing to undo
+    if (seatAfter?.state === "starting" || seatAfter?.runId === fresh.id)
+      return { text: `${call} is already starting; its run is coming back.` };
+    const again = refusal(fresh, seatAfter, now());
+    if (again !== null) return fail(again);
+    const before = fresh.loop.hold;
+    const wrote = leaveSeat(before, worktree, true);
+    store.setRunLoop(run.id, { ...fresh.loop, hold: wrote });
+    try {
+      await deps.supervisor.wakeRun(run.id);
+    } catch (e) {
+      // roll back only the hold, and only if it is still the one this call wrote
+      const now2 = store.run(run.id);
+      if (
+        now2?.endedAt === null &&
+        now2.loop != null &&
+        JSON.stringify(now2.loop.hold) === JSON.stringify(wrote)
+      )
+        store.setRunLoop(run.id, { ...now2.loop, hold: before });
+      return fail(
+        `${call}'s run could not be woken: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+    // nothing else queues a line for a working run: the woken session is told to carry on. The key
+    // is per wake, as the resume key may already be claimed this hub start.
+    const woken = store.run(run.id);
+    if (woken?.endedAt === null && woken.loop != null)
+      store.setRunLoop(run.id, {
+        ...woken.loop,
+        pendingLine: {
+          key: strandedWakeLineKey(run.id, now()),
+          text: strandedWakeLineText,
+        },
+      });
+    const text = `${call}'s run was off its seat with no process; it is waking in its worktree.`;
+    record(now(), {
+      kind: "pause",
+      about: MC_TOOL_NAMES.resumeSeat,
+      decision: text,
+      basis,
+      seatId,
+      targetRunId: run.id,
+    });
+    bus.emit("agents");
+    return { text };
   }
 
   const ResumeSeatArgs = z.strictObject({ seat: z.string().regex(SEAT_ID), basis: basisArg });
@@ -4075,7 +4222,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     ),
     superTool(
       MC_TOOL_NAMES.resumeSeat,
-      "Resume a seat's unfinished run when no live session holds it (after a stop, a crew pause, an error or a restart). A stop can be lifted; a crew-pause exception applies only to this unfinished run, including a live session that is paused. The original pause keeps covering other work. A failed resume removes its own exception and restores the stop unless the operator changed it. Refuses budget, account, Away-quota, machine-capacity and held runs.",
+      "Resume a seat's unfinished run when no live session holds it (after a stop, a crew pause, an error or a restart). Also wakes an unended working run that is off its seat with no process (its Claude ended mid-build), in its worktree; a crew pause refuses that path. A stop can be lifted; a crew-pause exception applies only to this unfinished run, including a live session that is paused. The original pause keeps covering other work. A failed resume removes its own exception and restores the stop unless the operator changed it. Refuses budget, account, Away-quota, machine-capacity and held runs.",
       ResumeSeatArgs,
       "pause",
       async (a) => {
@@ -4104,8 +4251,25 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
         const alive =
           deps.supervisor.busy().some((busy) => busy.seatId === a.seat) ||
           deps.supervisor.sessionAlive?.(a.seat) === true;
-        if (run === null || run.endedAt !== null || row === null)
-          return fail(`${call} holds no unfinished run to resume.`);
+        if (run === null || run.endedAt !== null || row === null) {
+          // A run whose process ended mid-build may be off its seat, unended: wake it back onto it.
+          const off = store.loopRuns(at).find(
+            (r) =>
+              r.agentId === a.seat &&
+              r.endedAt === null &&
+              r.reviewId == null &&
+              r.id !== row?.runId &&
+              // a run set aside in CI or review waits for its own fix; a working run left off
+              // its seat (no hold, or one due to wake) is the one this recovers
+              r.loop?.phase === "working" &&
+              !r.loop.hold?.kind &&
+              !held(r) &&
+              inRunLane(r) &&
+              (offSeatHold(r) === null || r.loop.hold?.wake === true),
+          );
+          if (off === undefined) return fail(`${call} holds no unfinished run to resume.`);
+          return await wakeOffSeatRun(off, call, at, a.basis, a.seat, cfg.accountId, row);
+        }
         if (alive) {
           const paused = pausedSeat(store, a.seat);
           if (paused === null || held(run))
@@ -4204,11 +4368,14 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     ),
     superTool(
       MC_TOOL_NAMES.mergePr,
-      "Clear a crew PR for engine merge on any path (your own tools, access, CLAUDE.md and .github/** included), or merge an eligible PR with no unfinished crew run without inventing an author run. When the PR's head came from outside the run, it adopts that head so CI and RETRO check it. Exact-head QA, CI, always_ask approvals, acceptance and holds remain required. Each merge that needed your call is logged as a merge decision on the FLIGHT page, with its reasons; the hub sends no message.",
-      PrBasisArgs,
+      "Clear a crew PR for engine merge on any path (your own tools, access, CLAUDE.md and .github/** included), or merge an eligible PR with no unfinished crew run without inventing an author run. Give repo (a configured repo id) for a PR in another repo; it is judged by that repo's own rules and powers. When the PR's head came from outside the run, it adopts that head so CI and RETRO check it. Exact-head QA, CI, always_ask approvals, acceptance and holds remain required. Each merge that needed your call is logged as a merge decision on the FLIGHT page, with its reasons; the hub sends no message.",
+      MergePrArgs,
       "merge",
-      async (a, repo, ctx) => {
-        const run = prRun(a.pr);
+      async (a, ownRepo, ctx) => {
+        // the PR's repo, under its own rules and flight powers; FLIGHT's own repo when none is named
+        const repo = a.repo === undefined ? ownRepo : config.repos.find((r) => r.id === a.repo);
+        if (!repo) return fail(`Unknown repo ${a.repo}.`);
+        const run = prRun(a.pr, repo);
         if (run?.loop?.hold?.kind === UAT_PARK)
           return fail(
             "This PR waits for the operator's acceptance; only the operator can clear it.",
@@ -4320,7 +4487,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
           text: `Cleared PR #${a.pr}; the engine handles the merge.${posted.code !== 0 ? " Could not post the clearance basis." : ""}`,
         };
       },
-      z.toJSONSchema(PrBasisArgs),
+      z.toJSONSchema(MergePrArgs),
       // a landed merge logs its own decision with the run and ticket; a refusal is logged as any other
       { records: false, refusals: true },
     ),

@@ -766,6 +766,11 @@ export interface RunDigest {
   turns: number;
   /** Newest timestamp on any frame, subagents included. */
   lastEventAt: number | null;
+  /**
+   * Newest assistant output: assistant text, a tool call or a command's output. Input, startup
+   * and turn-start frames do not move it. Absent on older stored digests.
+   */
+  lastOutputAt?: number | null;
   model: string | null;
   contextTokens: number | null;
   /** From the latest `result` line; null while a run has none yet. */
