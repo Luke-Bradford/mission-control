@@ -1,4 +1,4 @@
-import type { AuditReport, AuditReportFinding } from "@mc/core";
+import { AUDIT_REPEAT_PRIORITY, type AuditReport, type AuditReportFinding } from "@mc/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildAuditPack } from "../src/audit/pack.ts";
 import { type AuditRepeatDeps, fileAuditRepeats } from "../src/audit/repeats.ts";
@@ -17,9 +17,12 @@ let edits: { issue: number; fields: unknown }[];
 let logs: string[];
 let nextIssue: number;
 let closed: boolean;
+/** Issues the test gh has transferred: `owner/repo/issues/n` to the new issue's URL. */
+let transferred: Map<string, string>;
 
 beforeEach(() => {
   closed = false;
+  transferred = new Map();
   store = newStore();
   calls = [];
   moves = [];
@@ -36,6 +39,23 @@ const gh: GhRunner = async (args) => {
   if (args[0] === "issue" && args[1] === "create") {
     const repo = args.find((a) => a.startsWith("--repo="))?.slice("--repo=".length) ?? "o/mc";
     return { code: 0, stdout: `https://github.com/${repo}/issues/${nextIssue++}\n`, stderr: "" };
+  }
+  if (args[0] === "issue" && args[1] === "transfer") {
+    // gh prints the new issue's bare URL
+    const from = args.find((a) => a.startsWith("--repo="))?.slice("--repo=".length) ?? "";
+    const url = `https://github.com/${args[3] ?? ""}/issues/${nextIssue++}`;
+    transferred.set(`${from}/issues/${args[2] ?? ""}`, url);
+    return { code: 0, stdout: `${url}\n`, stderr: "" };
+  }
+  // the REST API follows a transferred issue to where it lives now
+  if (args[0] === "api" && /^repos\/.+\/issues\/\d+$/.test(args[1] ?? "")) {
+    const path = (args[1] ?? "").slice("repos/".length);
+    const url = transferred.get(path) ?? `https://github.com/${path}`;
+    return { code: 0, stdout: JSON.stringify({ html_url: url }), stderr: "" };
+  }
+  if (args[0] === "project" && args[1] === "item-add" && args.includes("--format=json")) {
+    const issue = /(\d+)$/.exec(args.find((a) => a.startsWith("--url=")) ?? "")?.[1];
+    return { code: 0, stdout: JSON.stringify({ id: `PVTI_${issue}` }), stderr: "" };
   }
   return { code: 0, stdout: "", stderr: "" };
 };
@@ -253,7 +273,7 @@ describe("Audit findings that repeat", () => {
     expect(pack.previous.findings[0]?.key).toBe(KEY);
   });
 
-  it("files a finding about another configured repo on that repo's board, one ticket per key", async () => {
+  it("with no hub repo known, files a finding about another repo on that repo's board, one ticket per key", async () => {
     const c = merge();
     const ae = { id: "ae", github: "o/ae", project: 7, statusMap: {}, autonomy: "merge" as const };
     const d = deps({ ...c, repos: [...c.repos, ae] });
@@ -344,3 +364,259 @@ describe("Audit findings that repeat", () => {
     expect(resolved[0]?.[2]).toBe("100");
   });
 });
+
+describe("Audit repeat tickets go on the hub repo's board", () => {
+  const EB_KEY = "ci-first-pass:ebull";
+  const hubConfig = (): CcConfig => {
+    const c = merge();
+    const eb = {
+      id: "eBull",
+      github: "o/eBull",
+      project: 9,
+      statusMap: {},
+      autonomy: "merge" as const,
+    };
+    return { ...c, hubRepo: "mc", repos: [...c.repos, eb] };
+  };
+
+  it("files a finding keyed to eBull on the hub repo, naming eBull", async () => {
+    const d = deps(hubConfig());
+    await report([keyed({ key: EB_KEY })], d, "eBull");
+    await report([keyed({ key: EB_KEY })], d, "eBull");
+    expect(created()).toHaveLength(1);
+    expect(created()[0]).toContain("--repo=o/mc");
+    const title = (created()[0] ?? []).find((a) => a.startsWith("--title=")) ?? "";
+    expect(title).toContain("eBull");
+    expect(calls.find((x) => x[0] === "project")?.slice(0, 4)).toEqual([
+      "project",
+      "item-add",
+      "1",
+      "--owner=o",
+    ]);
+    expect(moves).toMatchObject([{ repoId: "mc", issue: 100, column: "Ready" }]);
+    expect(store.auditTickets("eBull")).toMatchObject([
+      { key: EB_KEY, issue: 100, filedRepo: "mc", state: "open" },
+    ]);
+    // later reports comment on the hub's issue, and resolve it there
+    await report([keyed({ key: EB_KEY })], d, "eBull");
+    await report([], d, "eBull");
+    expect(comments()).toHaveLength(2);
+    expect(comments().every((x) => x[2] === "100" && x.includes("--repo=o/mc"))).toBe(true);
+  });
+
+  it("moves a ticket still open on eBull to the hub repo at the next report", async () => {
+    const d = deps(hubConfig());
+    store.openAuditTicket({ repoId: "eBull", key: EB_KEY, issue: 4080, reportId: 0, at: NOW });
+    await report([finding(1, { key: "other:mc" })], d, "mc");
+    const deleted = calls.find((c) => c[0] === "project" && c[1] === "item-delete") ?? [];
+    expect(deleted.slice(0, 4)).toEqual(["project", "item-delete", "9", "--owner=o"]);
+    expect(deleted).toContain("--id=PVTI_4080");
+    const transfer = calls.find((c) => c[0] === "issue" && c[1] === "transfer") ?? [];
+    expect(transfer).toEqual(["issue", "transfer", "4080", "o/mc", "--repo=o/eBull"]);
+    expect(store.auditTickets("eBull")).toMatchObject([
+      { key: EB_KEY, issue: 100, filedRepo: "mc", state: "open" },
+    ]);
+    expect(moves).toMatchObject([{ repoId: "mc", issue: 100, column: "Ready" }]);
+    // moved once: the next report leaves it where it is
+    await report([finding(1, { key: "other:mc" })], d, "mc");
+    expect(calls.filter((c) => c[0] === "issue" && c[1] === "transfer")).toHaveLength(1);
+  });
+
+  it("reads the new number back when a transfer succeeds without an issue URL", async () => {
+    const d: AuditRepeatDeps = {
+      ...deps(hubConfig()),
+      gh: async (args, o) => {
+        if (args[0] !== "issue" || args[1] !== "transfer") return gh(args, o);
+        await gh(args, o);
+        return { code: 0, stdout: "Transferred issue\n", stderr: "" };
+      },
+    };
+    store.openAuditTicket({ repoId: "eBull", key: EB_KEY, issue: 4080, reportId: 0, at: NOW });
+    await report([], d, "mc");
+    expect(store.auditTickets("eBull")).toMatchObject([
+      { key: EB_KEY, issue: 100, filedRepo: "mc", state: "open" },
+    ]);
+    expect(moves).toMatchObject([{ repoId: "mc", issue: 100, column: "Ready" }]);
+  });
+
+  it("records a transfer whose new number was unread at the next report", async () => {
+    // the transfer prints no URL and the read-back right after it fails
+    let failRead = false;
+    const d: AuditRepeatDeps = {
+      ...deps(hubConfig()),
+      gh: async (args, o) => {
+        if (args[0] === "issue" && args[1] === "transfer") {
+          await gh(args, o);
+          failRead = true;
+          return { code: 0, stdout: "Transferred issue\n", stderr: "" };
+        }
+        if (args[0] === "api" && failRead) {
+          failRead = false;
+          calls.push(args);
+          return { code: 1, stdout: "", stderr: "502" };
+        }
+        return gh(args, o);
+      },
+    };
+    store.openAuditTicket({ repoId: "eBull", key: EB_KEY, issue: 4080, reportId: 0, at: NOW });
+    await report([], d, "mc");
+    expect(store.auditTickets("eBull")).toMatchObject([{ issue: 4080, filedRepo: "eBull" }]);
+    expect(logs.some((l) => l.includes("the next report records it"))).toBe(true);
+    await report([], d, "mc");
+    expect(store.auditTickets("eBull")).toMatchObject([
+      { key: EB_KEY, issue: 100, filedRepo: "mc", state: "open" },
+    ]);
+    expect(moves).toMatchObject([{ repoId: "mc", issue: 100, column: "Ready" }]);
+    // one transfer and one card deletion, and the old card is not read again
+    expect(calls.filter((c) => c[1] === "transfer")).toHaveLength(1);
+    expect(calls.filter((c) => c[1] === "item-delete")).toHaveLength(1);
+    expect(calls.filter((c) => c[1] === "item-add" && c[2] === "9")).toHaveLength(1);
+  });
+
+  it("leaves the ticket on eBull when its card cannot be taken off eBull's board", async () => {
+    const d = { ...deps(hubConfig()), gh: failing("item-delete") };
+    store.openAuditTicket({ repoId: "eBull", key: EB_KEY, issue: 4080, reportId: 0, at: NOW });
+    await report([], d, "mc");
+    expect(calls.some((c) => c[0] === "issue" && c[1] === "transfer")).toBe(false);
+    expect(store.auditTickets("eBull")).toMatchObject([
+      { key: EB_KEY, issue: 4080, filedRepo: "eBull" },
+    ]);
+  });
+});
+
+describe("Audit repeat tickets whose card fails to reach the hub board", () => {
+  const EB_KEY = "ci-first-pass:ebull";
+  const hubConfig = (): CcConfig => {
+    const c = merge();
+    const eb = {
+      id: "eBull",
+      github: "o/eBull",
+      project: 9,
+      statusMap: {},
+      autonomy: "merge" as const,
+    };
+    return { ...c, hubRepo: "mc", repos: [...c.repos, eb] };
+  };
+  /** item-add on the hub's project (1) fails the first time only. */
+  const hubAddFailsOnce = (): GhRunner => {
+    let failed = false;
+    return async (args, o) => {
+      if (!failed && args[0] === "project" && args[1] === "item-add" && args[2] === "1") {
+        failed = true;
+        calls.push(args);
+        return { code: 1, stdout: "", stderr: "502" };
+      }
+      return gh(args, o);
+    };
+  };
+  /** The board's Ready move fails the first time only. */
+  const moveFailsOnce = (d: AuditRepeatDeps): AuditRepeatDeps => {
+    let failed = false;
+    return {
+      ...d,
+      board: {
+        ...d.board,
+        move: async (m: Move) => {
+          moves.push(m);
+          if (failed) return { ok: true as const, changed: true };
+          failed = true;
+          return { ok: false as const, reason: "502" };
+        },
+      },
+    };
+  };
+  const hubAdds = () =>
+    calls.filter((c) => c[0] === "project" && c[1] === "item-add" && c[2] === "1");
+  const pending = () => store.auditTickets("eBull")[0]?.boardPending;
+
+  it("adds a transferred ticket to the hub board at the next report when the add failed", async () => {
+    const d = { ...deps(hubConfig()), gh: hubAddFailsOnce() };
+    store.openAuditTicket({ repoId: "eBull", key: EB_KEY, issue: 4080, reportId: 0, at: NOW });
+    store.placedAuditTicket("eBull", EB_KEY, true);
+    await report([], d, "mc");
+    expect(store.auditTickets("eBull")).toMatchObject([{ issue: 100, filedRepo: "mc" }]);
+    expect(pending()).toBe(true);
+    expect(moves).toHaveLength(0);
+    await report([], d, "mc");
+    expect(hubAdds()).toHaveLength(2);
+    expect(moves).toMatchObject([{ repoId: "mc", issue: 100, column: "Ready" }]);
+    expect(pending()).toBe(false);
+    // placed: a later report leaves it alone
+    await report([], d, "mc");
+    expect(hubAdds()).toHaveLength(2);
+    expect(calls.filter((c) => c[1] === "transfer")).toHaveLength(1);
+  });
+
+  it("moves a transferred ticket to Ready at the next report when the move failed", async () => {
+    const d = moveFailsOnce(deps(hubConfig()));
+    store.openAuditTicket({ repoId: "eBull", key: EB_KEY, issue: 4080, reportId: 0, at: NOW });
+    store.placedAuditTicket("eBull", EB_KEY, true);
+    await report([], d, "mc");
+    expect(pending()).toBe(true);
+    await report([], d, "mc");
+    expect(moves).toHaveLength(2);
+    expect(moves[1]).toMatchObject({ repoId: "mc", issue: 100, column: "Ready" });
+    expect(edits).toHaveLength(2);
+    expect(pending()).toBe(false);
+    await report([], d, "mc");
+    expect(moves).toHaveLength(2);
+  });
+
+  it("places a new hub ticket at the next report when its add or move failed", async () => {
+    const d = moveFailsOnce({ ...deps(hubConfig()), gh: hubAddFailsOnce() });
+    await report([keyed({ key: EB_KEY })], d, "eBull");
+    await report([keyed({ key: EB_KEY })], d, "eBull");
+    expect(created()).toHaveLength(1);
+    expect(pending()).toBe(true);
+    expect(moves).toHaveLength(0);
+    // the add now works, the move fails once
+    await report([keyed({ key: EB_KEY })], d, "eBull");
+    expect(moves).toHaveLength(1);
+    expect(pending()).toBe(true);
+    await report([keyed({ key: EB_KEY })], d, "eBull");
+    expect(moves).toHaveLength(2);
+    expect(pending()).toBe(false);
+    await report([keyed({ key: EB_KEY })], d, "eBull");
+    expect(moves).toHaveLength(2);
+    expect(created()).toHaveLength(1);
+  });
+
+  it("sets P1 on a transferred ticket at the next report when setting Priority failed", async () => {
+    const base = deps(hubConfig());
+    let failed = false;
+    const d: AuditRepeatDeps = {
+      ...base,
+      board: {
+        ...base.board,
+        edit: async (_r: string, issue: number, fields: { priority?: string }) => {
+          edits.push({ issue, fields });
+          if (failed) return { ok: true as const, changed: true };
+          failed = true;
+          return { ok: false as const, reason: "502" };
+        },
+      },
+    };
+    store.openAuditTicket({ repoId: "eBull", key: EB_KEY, issue: 4080, reportId: 0, at: NOW });
+    store.placedAuditTicket("eBull", EB_KEY, true);
+    await report([], d, "mc");
+    expect(edits).toHaveLength(1);
+    expect(pending()).toBe(true);
+    await report([], d, "mc");
+    expect(edits).toHaveLength(2);
+    expect(edits[1]).toMatchObject({ issue: 100, fields: { priority: AUDIT_REPEAT_PRIORITY } });
+    expect(pending()).toBe(false);
+    // placed: a later report makes no more board writes
+    const writes = { edits: edits.length, moves: moves.length, adds: hubAdds().length };
+    await report([], d, "mc");
+    expect({ edits: edits.length, moves: moves.length, adds: hubAdds().length }).toEqual(writes);
+  });
+});
+
+/** The test gh, with the one subcommand `sub` failing. */
+const failing =
+  (sub: string): GhRunner =>
+  async (args, o) => {
+    if (args[1] !== sub) return gh(args, o);
+    calls.push(args);
+    return { code: 1, stdout: "", stderr: "no" };
+  };

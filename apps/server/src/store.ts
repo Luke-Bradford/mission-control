@@ -143,7 +143,9 @@ import {
   auditEventLastSeen,
   auditItems,
   auditTickets,
+  moveAuditTicket,
   openAuditTicket,
+  placedAuditTicket,
   recordAuditEvent,
   recordAuditItem,
   recordSilenceAlarm,
@@ -2167,6 +2169,16 @@ export class Store {
     change: Parameters<typeof updateAuditTicket>[3],
   ): void {
     updateAuditTicket(this.db, repoId, key, change);
+  }
+
+  /** Notes that a ticket's issue was transferred to another repo's GitHub. */
+  moveAuditTicket(repoId: RepoId, key: string, to: Parameters<typeof moveAuditTicket>[3]): void {
+    moveAuditTicket(this.db, repoId, key, to);
+  }
+
+  /** Marks a ticket's card pending (to go back to Ready) or placed on its board. */
+  placedAuditTicket(repoId: RepoId, key: string, placed: boolean): void {
+    placedAuditTicket(this.db, repoId, key, placed);
   }
 
   /** A repo's tickets for repeated Audit findings, open ones first. */
