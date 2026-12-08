@@ -2281,6 +2281,11 @@ describe("collectGithub pull requests", () => {
         true,
       );
       expect(await blocks("**[BLOCKING]** app/a.py: the loop never ends")).toBe(true);
+      // any Markdown line start: a heading, a + item, a 1) item
+      expect(await blocks("Verdict: APPROVE\n### [BLOCKING] The retry loop never ends.")).toBe(true);
+      expect(await blocks("Verdict: APPROVE\n+ [BLOCKING] The retry loop never ends.")).toBe(true);
+      expect(await blocks("Verdict: APPROVE\n1) [BLOCKING] The retry loop never ends.")).toBe(true);
+      expect(await blocks("Verdict: APPROVE\n### [BLOCKING]: none")).toBe(false);
       expect(await blocks("Verdict: APPROVE\n[BLOCKING]: none")).toBe(false);
       expect(await blocks("Verdict: APPROVE\nNo [BLOCKING] items.")).toBe(false);
       expect(await blocks("1. Guard the empty list in app/a.py")).toBe(false);
@@ -2339,6 +2344,7 @@ describe("collectGithub pull requests", () => {
           botComment(13, "Approved earlier, but changes requested"),
           botComment(14, "Verdict: NEEDS DISCUSSION\nThe rest looks good."),
           botComment(15, "Looks good apart from one thing.\n- [BLOCKING] The loop never ends."),
+          botComment(16, "Approved\n### [BLOCKING] The retry loop never ends."),
         ]),
       ],
     });
@@ -2352,6 +2358,7 @@ describe("collectGithub pull requests", () => {
         [13, "changes"],
         [14, "changes"],
         [15, "changes"],
+        [16, "changes"],
       ]),
     );
   });

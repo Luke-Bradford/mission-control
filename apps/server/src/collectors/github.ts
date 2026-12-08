@@ -1203,7 +1203,7 @@ function botFindings(
 const BLOCKING_VERDICT =
   /^[\s>*_#-]*verdict\b[^\n]*\b(needs? discussion|request(?:ed)? changes|changes requested)\b/im;
 /** A finding line marked [BLOCKING], but not "[BLOCKING]: none" or "No [BLOCKING] items". */
-const BLOCKING_ITEM = /^[\s>*_\d.-]*\[blocking\](?![\s*_:-]*(?:none|n\/a|0)\b)/im;
+const BLOCKING_ITEM = /^[\s>*_#+\d.)-]*\[blocking\](?![\s*_:-]*(?:none|n\/a|0)\b)/im;
 
 /** The bot's own text asks for changes, whatever its check or the rest of the text says. */
 function asksForChanges(body: string): boolean {
