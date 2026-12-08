@@ -1,4 +1,4 @@
-import type { AuditReport, AuditReportFinding } from "@mc/core";
+import { AUDIT_REPEAT_PRIORITY, type AuditReport, type AuditReportFinding } from "@mc/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildAuditPack } from "../src/audit/pack.ts";
 import { type AuditRepeatDeps, fileAuditRepeats } from "../src/audit/repeats.ts";
@@ -514,6 +514,36 @@ describe("Audit repeat tickets whose card fails to reach the hub board", () => {
     await report([keyed({ key: EB_KEY })], d, "eBull");
     expect(moves).toHaveLength(2);
     expect(created()).toHaveLength(1);
+  });
+
+  it("sets P1 on a transferred ticket at the next report when setting Priority failed", async () => {
+    const base = deps(hubConfig());
+    let failed = false;
+    const d: AuditRepeatDeps = {
+      ...base,
+      board: {
+        ...base.board,
+        edit: async (_r: string, issue: number, fields: { priority?: string }) => {
+          edits.push({ issue, fields });
+          if (failed) return { ok: true as const, changed: true };
+          failed = true;
+          return { ok: false as const, reason: "502" };
+        },
+      },
+    };
+    store.openAuditTicket({ repoId: "eBull", key: EB_KEY, issue: 4080, reportId: 0, at: NOW });
+    store.placedAuditTicket("eBull", EB_KEY, true);
+    await report([], d, "mc");
+    expect(edits).toHaveLength(1);
+    expect(pending()).toBe(true);
+    await report([], d, "mc");
+    expect(edits).toHaveLength(2);
+    expect(edits[1]).toMatchObject({ issue: 100, fields: { priority: AUDIT_REPEAT_PRIORITY } });
+    expect(pending()).toBe(false);
+    // placed: a later report makes no more board writes
+    const writes = { edits: edits.length, moves: moves.length, adds: hubAdds().length };
+    await report([], d, "mc");
+    expect({ edits: edits.length, moves: moves.length, adds: hubAdds().length }).toEqual(writes);
   });
 });
 
