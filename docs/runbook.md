@@ -1937,7 +1937,11 @@ needs no Mission Control file, heading or block. `config.example.yaml` shows the
   that column from staying empty: if it is empty while a developer seat is idle and promotable Backlog or
   Refinement cards wait, FLIGHT gets a "Promote now" call after 10 minutes, repeated hourly while the seat stays idle (a card with no Status counts as Backlog); after 30 the hub moves the top
   cards itself (idle seats × 2, highest priority then oldest, only cards an idle seat's area fits, never
-  Blocked, `waiting:operator`, claimed or in-flight cards) and tells FLIGHT. It also tells FLIGHT of cards
+  Blocked, `waiting:operator`, claimed or in-flight cards) and tells FLIGHT. When the column is empty and a
+  seat idle but no card is promotable, FLIGHT gets a "Triage" call instead after 10 minutes, repeated hourly,
+  counting open Backlog and Refinement cards with no area label, Blocked cards with no recorded blocker (no
+  open `blocked_by`, no `waiting:operator`, no parked run's reason) and cards In progress with no live run
+  or open PR; a board whose open cards all have recorded blockers raises nothing. It also tells FLIGHT of cards
   In progress for over 2 hours with no live run or open PR. The hub writes nothing while the engine is off
   or during Away.
 - `plan_signoff`: `every`, `larger` or `never` (default `never`): whether a ticket waits for the
