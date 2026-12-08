@@ -1895,6 +1895,52 @@ describe("collectGithub pull requests", () => {
     });
   });
 
+  it("reads a bot comment's explicit Verdict value before the words around it", async () => {
+    const head = "a".repeat(40);
+    const botRepo = {
+      ...repo,
+      review: {
+        kind: "repo-bot" as const,
+        check: "Claude Code Review",
+        verdict: "comment" as const,
+        actor: "claude[bot]",
+      },
+    };
+    const verdictOf = async (body: string) => {
+      const { gql } = stub({
+        prPages: [
+          prPage([
+            pull(10, {
+              commits: {
+                nodes: [
+                  {
+                    commit: {
+                      oid: head,
+                      statusCheckRollup: {
+                        state: "SUCCESS",
+                        contexts: { nodes: [checkRun("Claude Code Review", "SUCCESS")] },
+                      },
+                    },
+                  },
+                ],
+              },
+              comments: {
+                nodes: [{ author: { login: "claude[bot]" }, body: `${head}\n${body}` }],
+              },
+            }),
+          ]),
+        ],
+      });
+      await collectGithub(botRepo, store, gql, NOW);
+      return prs()[0]?.repoBotReview?.verdict;
+    };
+    expect(await verdictOf("### Verdict\n**APPROVED** — No changes requested.")).toBe("approved");
+    expect(await verdictOf("### Verdict\n**REQUEST CHANGES** — the loop never ends.")).toBe(
+      "changes",
+    );
+    expect(await verdictOf("Verdict: APPROVE\n- [BLOCKING] The loop never ends.")).toBe("changes");
+  });
+
   it("accepts a newest bot comment without the head SHA when it was posted after the head commit", async () => {
     const head = "a".repeat(40);
     const botRepo = {
@@ -2301,6 +2347,12 @@ describe("collectGithub pull requests", () => {
         await blocks("### Verdict\n\n**REQUEST CHANGES** — the loop in app/a.py never ends."),
       ).toBe(true);
       expect(await blocks("### Verdict\n**APPROVE** — I found no problems")).toBe(false);
+      // an approving verdict that mentions the blocking words is still an approval
+      expect(await blocks("### Verdict\n**APPROVED** — No changes requested.")).toBe(false);
+      expect(await blocks("**Verdict:** APPROVE — no changes requested")).toBe(false);
+      expect(await blocks("Verdict: APPROVED, nothing needs discussion")).toBe(false);
+      expect(await blocks("Verdict: **CHANGES REQUESTED** — see below")).toBe(true);
+      expect(await blocks("## Verdict: REQUESTED CHANGES")).toBe(true);
       // only the next non-empty line counts as the verdict
       expect(
         await blocks("### Verdict\n**APPROVE** — I found no problems\nNo changes requested here."),
