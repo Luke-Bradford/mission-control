@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   ATTENTION_LABEL,
+  auditRepeatNoteKey,
   type BoardItem,
   COMMS_CAPCOM,
   COMMS_CAPCOM_ESCALATION_MS,
@@ -50,6 +51,7 @@ import {
   isOperatorCall,
   markHubStarted,
   NO_LOCK,
+  NOTE_KEY,
   pinned,
   stalledText,
 } from "../src/hud/hud.ts";
@@ -989,6 +991,61 @@ describe("attentionItems: PRs waiting on you", () => {
     // stopped: nobody triages, and a PR with no brief fails the Needs you entry check, so it is
     // counted under the one not-triaging alert (#1543)
     expect(prItems()[0]).toMatchObject({ owner: "flight", flightTriage: "down" });
+  });
+
+  it("gives an Audit repeat note FLIGHT's triage window; a missed one is counted as late (#2578)", () => {
+    config.loops = [];
+    config.crew = {
+      worktrees: dir,
+      maxSeats: 1,
+      sessions: [
+        {
+          id: "s",
+          repoId: "shop-app",
+          checkout: dir,
+          seats: [
+            { id: "flight-1", role: "FLIGHT", accountId: "claude-main", model: "opus", area: [] },
+          ],
+        },
+      ],
+    };
+    store.upsertRun(run({ id: "f", agentId: "flight-1" }));
+    store.setSeatSession({
+      seatId: "flight-1",
+      runId: "f",
+      cliSessionId: null,
+      state: "idle",
+      reason: null,
+      worktree: null,
+      updatedAt: NOW,
+    });
+    const key = auditRepeatNoteKey("shop-app#9");
+    store.raiseNote({
+      key,
+      kind: "flag",
+      runId: null,
+      seatId: null,
+      repoId: "shop-app",
+      text: "shop-app#9 is an Audit repeat ticket with no area label.",
+      at: NOW,
+    });
+    const find = (at: number) =>
+      attentionItems(config, store, at).find((i) => i.key === `${NOTE_KEY}${key}`);
+    expect(find(NOW)).toMatchObject({ owner: "flight", flightTriage: "waiting" });
+    expect(flightTriageItems(config, store, NOW, null).map((i) => i.key)).toContain(
+      `${NOTE_KEY}${key}`,
+    );
+    const late = attentionItems(config, store, NOW + FLIGHT_TRIAGE_WAIT_MS);
+    expect(late.find((i) => i.key === `${NOTE_KEY}${key}`)).toMatchObject({
+      owner: "flight",
+      flightTriage: "missed",
+    });
+    expect(late.find((i) => i.key === FLIGHT_NOT_TRIAGING_KEY)?.notTriaging).toMatchObject({
+      cause: "late",
+      keys: [`${NOTE_KEY}${key}`],
+    });
+    store.clearNote(key, NOW);
+    expect(find(NOW + FLIGHT_TRIAGE_WAIT_MS)).toBeUndefined();
   });
 
   it("pins the ticket and the PR, with their titles, on the operator's item (#1543)", () => {

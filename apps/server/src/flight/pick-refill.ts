@@ -9,6 +9,8 @@
  */
 import {
   areaLabelsFor,
+  auditRepeatNoteKey,
+  auditRepeatTriageText,
   areaLabelsOf,
   type BoardItem,
   claimedByOther,
@@ -20,6 +22,7 @@ import {
   FLIGHT_STUCK_IN_PROGRESS_MS,
   hudColumnOf,
   inLane,
+  isAuditRepeatTitle,
   planHolds,
   priorityRank,
   type RepoRules,
@@ -66,6 +69,8 @@ interface RefillState {
   triage: Record<string, TriageRecord>;
   /** Cards already flagged as stuck In progress, by ref. */
   stuck: string[];
+  /** Audit repeat cards first seen unready in the backlog, by ref, with when (#2578). */
+  repeats: Record<string, number>;
 }
 
 export interface PickRefillDeps {
@@ -123,6 +128,7 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
       repos: v?.repos ?? {},
       triage: v?.triage ?? {},
       stuck: Array.isArray(v?.stuck) ? v.stuck : [],
+      repeats: v?.repeats ?? {},
     };
   };
   const save = (state: RefillState): void => {
@@ -249,8 +255,10 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
     if (rules === null || rules instanceof RepoRulesError || !rules.promoteBacklog) {
       delete state.repos[repoId];
       delete state.triage[repoId];
+      repeatPass(repoId, null, state, at);
       return;
     }
+    repeatPass(repoId, rules, state, at);
     const board = store.board(repoId);
     const picked = board.some((c) => !c.closed && hudColumnOf(c) === "Ready");
     const seats = idleSeats(repoId, at);
@@ -317,6 +325,52 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
         `pick refill: ${repoId}: moved ${moved.map((c) => c.issueNumber).join(", ")} to Ready`,
       );
       return;
+    }
+  }
+
+  /**
+   * An Audit repeat card that stays in the backlog with no single area label (or no Size, where the
+   * repo needs one) after one wake becomes a FLIGHT triage item, whatever the seats are doing: FLIGHT
+   * folds it, makes it pickable and promotes it, or closes it with evidence (#2578). The note clears
+   * when the card is ready, closed or has left the backlog.
+   */
+  function repeatPass(
+    repoId: string,
+    rules: RepoRules | null,
+    state: RefillState,
+    at: number,
+  ): void {
+    const prefix = `${repoId}#`;
+    const pending = new Map<string, { card: BoardItem; missing: string }>();
+    for (const c of store.board(repoId)) {
+      if (rules === null) break;
+      const column = hudColumnOf(c);
+      if (c.closed || !isAuditRepeatTitle(c.title)) continue;
+      if (column !== "Backlog" && column !== "Refinement") continue;
+      const areas = areaLabelsOf(rules, c).length;
+      const missing = [
+        ...(areas === 0 ? ["no area label"] : areas > 1 ? ["more than one area label"] : []),
+        ...(rules.needs.includes("size") && c.size === null ? ["no Size"] : []),
+      ].join(" and ");
+      if (missing !== "") pending.set(refOf(repoId, c.issueNumber), { card: c, missing });
+    }
+    for (const ref of Object.keys(state.repeats))
+      if (ref.startsWith(prefix) && !pending.has(ref)) {
+        delete state.repeats[ref];
+        store.clearNote(auditRepeatNoteKey(ref), at);
+      }
+    for (const [ref, { card, missing }] of pending) {
+      const since = (state.repeats[ref] ??= at);
+      if (at - since < FLIGHT_PICK_EMPTY_WAKE_MS) continue;
+      store.raiseNote({
+        key: auditRepeatNoteKey(ref),
+        kind: "flag",
+        runId: null,
+        seatId: null,
+        repoId,
+        text: auditRepeatTriageText(ref, card.title, missing),
+        at,
+      });
     }
   }
 
