@@ -42,6 +42,13 @@ describe("hub watchdog", () => {
     await watchdog.check();
     expect(exit).toHaveBeenCalledTimes(1);
     expect(events.join("\n")).toContain("notice:");
+    // the same failure is reported once while the hour's limit holds, not every minute
+    const reported = events.length;
+    now += 60_000;
+    await watchdog.check();
+    now += 60_000;
+    await watchdog.check();
+    expect(events).toHaveLength(reported);
 
     now += WATCHDOG_EXIT_GAP_MS;
     await watchdog.check();

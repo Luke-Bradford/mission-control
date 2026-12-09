@@ -49,6 +49,8 @@ const lastExit = (read: (key: string) => string | null): number => {
 /** Checks the hub can still fork and has enough file descriptors left to recover itself. */
 export function createHubWatchdog(deps: HubWatchdogDeps): HubWatchdog {
   let failedSince: number | null = null;
+  /** The failure the hour's restart limit was last reported for: one report per failure. */
+  let limitReportedFor: number | null = null;
   let latest: WatchdogProbe | null = null;
   let row: HealthRow = {
     collector: "watchdog",
@@ -66,6 +68,8 @@ export function createHubWatchdog(deps: HubWatchdogDeps): HubWatchdog {
     if (!urgent && now - failedSince < WATCHDOG_FAILURE_MS) return;
     const text = `Hub watchdog: ${urgent ? "open files reached" : "spawn check failed for"} ${urgent ? `${probe.openFiles}/${probe.limit}` : "5 minutes"}: ${cause}. Open-file folders: ${probe.folders.join(", ") || "unavailable"}.`;
     if (now - lastExit(deps.setting) < WATCHDOG_EXIT_GAP_MS) {
+      if (limitReportedFor === failedSince) return;
+      limitReportedFor = failedSince;
       deps.event(text);
       deps.notice(
         `Hub watchdog did not restart: it already restarted within the last hour. ${cause}`,
@@ -94,6 +98,7 @@ export function createHubWatchdog(deps: HubWatchdogDeps): HubWatchdog {
           return;
         }
         failedSince = null;
+        limitReportedFor = null;
         row = { collector: "watchdog", ok: true, error: null, at: now, lastOkAt: now };
       } catch (error) {
         fail(`watchdog probe: ${errorText(error)}`, now, {
