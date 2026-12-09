@@ -2137,10 +2137,16 @@ function shellWritesWorkflows(
     (writer && args.some((a) => /(?:^|\/)\.github(?:\/|$)/.test(normPath(a)))) ||
     // fails closed: a command that enters .github (`cd .github && echo x > workflows/ci.yml`) and then
     // writes, since the paths after the cd no longer name the folder
-    (/(?:^|[;&|(]|&&)\s*(?:cd|pushd)\s+["']?[^\s;&|"']*\.github(?:[/"'\s;&|]|$)/.test(command) &&
+    ((/(?:^|[;&|(]|&&)\s*(?:cd|pushd)\s+["']?[^\s;&|"']*\.github(?:[/"'\s;&|]|$)/.test(command) ||
+      // a -C/--cwd wrapper (`tar -C .github -xf a.tar`, `git -C .github apply p`)
+      /\s(?:-C|--cwd|--directory)(?:=|\s+)["']?[^\s;&|"']*\.github(?:[/"'\s;&|]|$)/i.test(
+        command,
+      )) &&
       (writer ||
         /(?:^|[^>])>>?/.test(command) ||
-        /(?:^|[\s;&|])(?:tee|cp|mv|dd|install|touch|rm|sed|perl|truncate)\s/.test(command))) ||
+        /(?:^|[\s;&|])(?:tee|cp|mv|dd|install|touch|rm|sed|perl|truncate|tar|unzip|git|patch|rsync)\s/.test(
+          command,
+        ))) ||
     // fails closed: a command that names .github and writes through an expansion (`t=.github/x; echo > $t`)
     (command.includes(".github") &&
       (/(?:^|[^>])>>?\s*["']?[^\s;&|"']*[$`]/.test(command) ||

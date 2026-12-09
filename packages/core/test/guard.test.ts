@@ -170,6 +170,7 @@ describe("FLIGHT's full profile", () => {
     "cp a.yml .GITHUB/workflows/ci.yml",
     "cd .github && echo x > workflows/ci.yml",
     "cd .github && cp a.yml workflows/ci.yml",
+    "tar -C .github -xf a.tar",
     "cd .github/workflows; sed -i s/a/b/ ci.yml",
     "pushd .GitHub >/dev/null && tee workflows/ci.yml < a.yml",
   ])("a seat's shell write to workflows follows the repo's powers: %s", (command) => {
