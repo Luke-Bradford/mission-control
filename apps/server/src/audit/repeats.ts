@@ -63,7 +63,7 @@ const issueOf = (repo: Repo, url: string): number | null => {
 
 /**
  * Files the tickets a saved Audit report calls for. A finding with a key that the previous report
- * also named (same area and key) becomes a ticket on the hub repo's board, P1 in Ready, with both
+ * also named (same area and key) becomes a ticket on the hub repo's board, P1 in Backlog, with both
  * reports' evidence and the repo the key names: Audit's findings are FLIGHT's and the operator's,
  * so they never sit on a product repo's board, where only developer seats take work. (With no hub
  * repo known, the ticket goes on the board of the repo the key names.) While that ticket is open
@@ -133,8 +133,8 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
       i.log?.(`audit: gh project item-add failed for #${issue}: ${added.stderr}`);
     return added.code === 0;
   };
-  /** Priority P1 and the Ready column, on a repo whose board the hub writes; false when a write failed. */
-  const toReady = async (repo: Repo, issue: number, reportId: number): Promise<boolean> => {
+  /** Priority P1 and the Backlog column, on a repo whose board the hub writes; false when a write failed. */
+  const toBacklog = async (repo: Repo, issue: number, reportId: number): Promise<boolean> => {
     // a draft repo's board is never written
     if (repo.autonomy !== "merge") return true;
     // a board with no edit sets no Priority, and that is not retried
@@ -154,7 +154,7 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
     return edited.ok && moved.ok;
   };
   /**
-   * Puts a ticket's issue on `filed`'s board, P1 in Ready (`add`: the card may not be there yet).
+   * Puts a ticket's issue on `filed`'s board, P1 in Backlog (`add`: the card may not be there yet).
    * Its row stays pending until every write succeeds, so the next report tries again.
    */
   const place = async (
@@ -166,7 +166,7 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
   ): Promise<void> => {
     store.placedAuditTicket(repo.id, key, false);
     if (add && !(await addCard(filed, issue))) return;
-    if (await toReady(filed, issue, report.id)) store.placedAuditTicket(repo.id, key, true);
+    if (await toBacklog(filed, issue, report.id)) store.placedAuditTicket(repo.id, key, true);
   };
   /** Whether GitHub says the issue is closed; an unreadable answer counts as open. */
   const isClosed = async (repo: Repo, issue: number): Promise<boolean> => {
@@ -281,7 +281,7 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
     }
     await movedToHub(hub, repo, from, ticket, issue);
   };
-  // a card that did not reach its board in Ready at an earlier report: placed now
+  // a card that did not reach its board in Backlog at an earlier report: placed now
   for (const repo of i.config.repos)
     for (const ticket of store.auditTickets(repo.id)) {
       if (ticket.state !== "open" || !ticket.boardPending) continue;
@@ -318,7 +318,7 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
         const filed = repoById(ticket.filedRepo);
         if (filed === undefined) continue;
         const text = auditRepeatUpdate(report, f);
-        // a ticket closed without the measure moving has no owner: it goes back to Ready
+        // a ticket closed without the measure moving has no owner: it goes back to Backlog
         if (await isClosed(filed, ticket.issue)) {
           if (!(await allowed(repo, filed, text, ticket.issue, f.key))) continue;
           const r = await gh(

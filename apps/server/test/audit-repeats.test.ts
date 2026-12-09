@@ -117,7 +117,7 @@ const created = () => calls.filter((c) => c[0] === "issue" && c[1] === "create")
 const comments = () => calls.filter((c) => c[0] === "issue" && c[1] === "comment");
 
 describe("Audit findings that repeat", () => {
-  it("opens one P1 ticket in Ready, with both reports' evidence, when a finding repeats", async () => {
+  it("opens one P1 ticket in Backlog, with both reports' evidence, when a finding repeats", async () => {
     await report([keyed({ evidence: "62% over 7 days" })]);
     expect(created()).toHaveLength(0);
     await report([keyed({ evidence: "58% over 7 days" })]);
@@ -129,7 +129,7 @@ describe("Audit findings that repeat", () => {
     expect(body).toContain("58% over 7 days");
     expect(body).toContain(KEY);
     expect(edits).toEqual([{ issue: 100, fields: { priority: "P1" } }]);
-    expect(moves).toMatchObject([{ repoId: "mc", issue: 100, column: "Ready" }]);
+    expect(moves).toMatchObject([{ repoId: "mc", issue: 100, column: "Backlog" }]);
     expect(calls.some((c) => c[0] === "project" && c[1] === "item-add")).toBe(true);
     expect(store.auditTickets("mc")).toMatchObject([{ key: KEY, issue: 100, state: "open" }]);
   });
@@ -246,7 +246,7 @@ describe("Audit findings that repeat", () => {
     expect(told[0]).toContain("100");
   });
 
-  it("reopens a ticket that was closed while Audit still names it, and puts it back in Ready", async () => {
+  it("reopens a ticket that was closed while Audit still names it, and puts it back in Backlog", async () => {
     await report([keyed()]);
     await report([keyed()]);
     closed = true;
@@ -288,7 +288,7 @@ describe("Audit findings that repeat", () => {
       "7",
       "--owner=o",
     ]);
-    expect(moves).toMatchObject([{ repoId: "ae", issue: 100, column: "Ready" }]);
+    expect(moves).toMatchObject([{ repoId: "ae", issue: 100, column: "Backlog" }]);
     expect(store.auditTickets("mc")).toHaveLength(0);
     expect(store.auditTickets("ae")).toMatchObject([{ key: AE_KEY, issue: 100, state: "open" }]);
     // the named repo's own reports repeat the key: they update that ticket, never open a second
@@ -393,7 +393,7 @@ describe("Audit repeat tickets go on the hub repo's board", () => {
       "1",
       "--owner=o",
     ]);
-    expect(moves).toMatchObject([{ repoId: "mc", issue: 100, column: "Ready" }]);
+    expect(moves).toMatchObject([{ repoId: "mc", issue: 100, column: "Backlog" }]);
     expect(store.auditTickets("eBull")).toMatchObject([
       { key: EB_KEY, issue: 100, filedRepo: "mc", state: "open" },
     ]);
@@ -416,7 +416,7 @@ describe("Audit repeat tickets go on the hub repo's board", () => {
     expect(store.auditTickets("eBull")).toMatchObject([
       { key: EB_KEY, issue: 100, filedRepo: "mc", state: "open" },
     ]);
-    expect(moves).toMatchObject([{ repoId: "mc", issue: 100, column: "Ready" }]);
+    expect(moves).toMatchObject([{ repoId: "mc", issue: 100, column: "Backlog" }]);
     // moved once: the next report leaves it where it is
     await report([finding(1, { key: "other:mc" })], d, "mc");
     expect(calls.filter((c) => c[0] === "issue" && c[1] === "transfer")).toHaveLength(1);
@@ -436,7 +436,7 @@ describe("Audit repeat tickets go on the hub repo's board", () => {
     expect(store.auditTickets("eBull")).toMatchObject([
       { key: EB_KEY, issue: 100, filedRepo: "mc", state: "open" },
     ]);
-    expect(moves).toMatchObject([{ repoId: "mc", issue: 100, column: "Ready" }]);
+    expect(moves).toMatchObject([{ repoId: "mc", issue: 100, column: "Backlog" }]);
   });
 
   it("records a transfer whose new number was unread at the next report", async () => {
@@ -466,7 +466,7 @@ describe("Audit repeat tickets go on the hub repo's board", () => {
     expect(store.auditTickets("eBull")).toMatchObject([
       { key: EB_KEY, issue: 100, filedRepo: "mc", state: "open" },
     ]);
-    expect(moves).toMatchObject([{ repoId: "mc", issue: 100, column: "Ready" }]);
+    expect(moves).toMatchObject([{ repoId: "mc", issue: 100, column: "Backlog" }]);
     // one transfer and one card deletion, and the old card is not read again
     expect(calls.filter((c) => c[1] === "transfer")).toHaveLength(1);
     expect(calls.filter((c) => c[1] === "item-delete")).toHaveLength(1);
@@ -509,7 +509,7 @@ describe("Audit repeat tickets whose card fails to reach the hub board", () => {
       return gh(args, o);
     };
   };
-  /** The board's Ready move fails the first time only. */
+  /** The board's Backlog move fails the first time only. */
   const moveFailsOnce = (d: AuditRepeatDeps): AuditRepeatDeps => {
     let failed = false;
     return {
@@ -539,7 +539,7 @@ describe("Audit repeat tickets whose card fails to reach the hub board", () => {
     expect(moves).toHaveLength(0);
     await report([], d, "mc");
     expect(hubAdds()).toHaveLength(2);
-    expect(moves).toMatchObject([{ repoId: "mc", issue: 100, column: "Ready" }]);
+    expect(moves).toMatchObject([{ repoId: "mc", issue: 100, column: "Backlog" }]);
     expect(pending()).toBe(false);
     // placed: a later report leaves it alone
     await report([], d, "mc");
@@ -547,7 +547,7 @@ describe("Audit repeat tickets whose card fails to reach the hub board", () => {
     expect(calls.filter((c) => c[1] === "transfer")).toHaveLength(1);
   });
 
-  it("moves a transferred ticket to Ready at the next report when the move failed", async () => {
+  it("moves a transferred ticket to Backlog at the next report when the move failed", async () => {
     const d = moveFailsOnce(deps(hubConfig()));
     store.openAuditTicket({ repoId: "eBull", key: EB_KEY, issue: 4080, reportId: 0, at: NOW });
     store.placedAuditTicket("eBull", EB_KEY, true);
@@ -555,7 +555,7 @@ describe("Audit repeat tickets whose card fails to reach the hub board", () => {
     expect(pending()).toBe(true);
     await report([], d, "mc");
     expect(moves).toHaveLength(2);
-    expect(moves[1]).toMatchObject({ repoId: "mc", issue: 100, column: "Ready" });
+    expect(moves[1]).toMatchObject({ repoId: "mc", issue: 100, column: "Backlog" });
     expect(edits).toHaveLength(2);
     expect(pending()).toBe(false);
     await report([], d, "mc");
