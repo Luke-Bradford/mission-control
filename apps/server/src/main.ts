@@ -52,8 +52,8 @@ import { CliHold } from "./cli/update.ts";
 import {
   fetchBoard,
   fetchCardNow,
-  fetchRecentComments,
   fetchQueueCard,
+  fetchRecentComments,
   fetchTicket,
   githubToken,
   makeGql,
