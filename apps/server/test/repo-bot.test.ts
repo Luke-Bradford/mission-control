@@ -1,8 +1,10 @@
 import { type PullRequestView, REVIEW_STATUS_CONTEXT } from "@mc/core";
 import { describe, expect, it } from "vitest";
 import {
+  classifyBotFinding,
   REPO_BOT_CHECK_MISSING_MS,
   repoBotCheckMissing,
+  repoBotReviewVerdict,
   repoBotVerdict,
 } from "../src/review/repo-bot.ts";
 
@@ -322,5 +324,67 @@ describe("repoBotVerdict", () => {
         }),
       ),
     ).toBe("changes");
+  });
+});
+
+describe("classifyBotFinding", () => {
+  const f = (summary: string, scenario = "") => ({ summary, scenario, fix: "" });
+
+  it("calls a bug in the code correctness", () => {
+    expect(classifyBotFinding(f("[BLOCKING] The retry loop never ends."))).toBe("correctness");
+  });
+
+  it("does not read a bare 'issue' or 'ticket' as a spec failure", () => {
+    expect(classifyBotFinding(f("The issue is that the loop never exits."))).toBe("correctness");
+    expect(classifyBotFinding(f("This ticket's helper throws on empty input."))).toBe(
+      "correctness",
+    );
+  });
+
+  it("reads only the blocking asks of a whole-comment finding", () => {
+    const body =
+      "This PR implements the ticket.\n- [BLOCKING] The retry loop never ends.\n- Nit (out of scope): rename x.\n### Verdict\n**REQUEST CHANGES**";
+    expect(
+      classifyBotFinding({
+        file: ".github/pull-request",
+        summary: "The repository bot requested changes.",
+        scenario: body,
+        fix: body,
+      }),
+    ).toBe("correctness");
+  });
+
+  it("calls a missing test test-missing", () => {
+    expect(classifyBotFinding(f("No test covers the new branch."))).toBe("test-missing");
+  });
+
+  it("calls a security hole security", () => {
+    expect(classifyBotFinding(f("SQL injection through the name filter."))).toBe("security");
+  });
+
+  it("calls a ticket requirement not met spec", () => {
+    expect(classifyBotFinding(f("The ticket's done-when is not delivered."))).toBe("spec");
+    expect(classifyBotFinding(f("Acceptance criteria 2 is not met."))).toBe("spec");
+  });
+
+  it("calls work beyond the ask scope", () => {
+    expect(classifyBotFinding(f("This is out of scope for the ticket."))).toBe("scope");
+  });
+});
+
+describe("repoBotReviewVerdict", () => {
+  it("fails quality only when no finding is about the ticket", () => {
+    expect(repoBotReviewVerdict(["correctness", "test-missing"])).toEqual({
+      spec: "pass",
+      quality: "fail",
+    });
+  });
+
+  it("fails spec when any finding is about the ticket", () => {
+    expect(repoBotReviewVerdict(["correctness", "spec"])).toEqual({
+      spec: "fail",
+      quality: "pass",
+    });
+    expect(repoBotReviewVerdict(["scope"])).toEqual({ spec: "fail", quality: "pass" });
   });
 });
