@@ -7,8 +7,8 @@ import {
   wrapExternalText,
 } from "@mc/core";
 import type { CcConfig } from "../config.ts";
-import { flightSeat } from "../flight/seat.ts";
 import { BLOCKED_COMMENT_PREFIX } from "../flight/pick-refill.ts";
+import { flightSeat } from "../flight/seat.ts";
 import { flightState } from "../flight/state.ts";
 import type { SeatBusy } from "../runtime/supervisor.ts";
 import { wasteCounts, wasteReport } from "../spend/waste.ts";
