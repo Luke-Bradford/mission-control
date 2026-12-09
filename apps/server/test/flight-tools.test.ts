@@ -8867,7 +8867,7 @@ describe("superuser housekeeping", () => {
     expect(texts[1]).toMatch(/outside the crew/i);
     expect(texts[2]).toMatch(/protected/i);
     expect(texts[3]).toMatch(/protected/i);
-    expect(texts[4]).toMatch(/not from a seat in this repo/i);
+    expect(texts[4]).toMatch(/not from a seat in the crew/i);
     expect(texts[5]).toMatch(/not from a seat/i);
     store.setSeatSession({ ...row("guido-1", "r-guido"), state: "stopped", reason: "operator" });
     rulesNow = DEFAULT_REPO_RULES;
