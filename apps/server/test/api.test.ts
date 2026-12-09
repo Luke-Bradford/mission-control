@@ -8789,6 +8789,40 @@ describe("the first loop's engine", () => {
       }
     });
 
+    it("closes a named question when the queued line was typed before the supervisor answered", async () => {
+      store.upsertRun(run({ id: "next", agentId: "guido-1", ticket: "shop-app#10" }));
+      const q = store.addQuestion({ agentId: "guido-1", runId: "next", text: "One?", at: NOW });
+      const { a } = appOnSeat();
+      await a.close();
+      const sup = stubSupervisor();
+      sup.seat = () => ({
+        seatId: "guido-1",
+        runId: "next",
+        cliSessionId: null,
+        state: "idle",
+        reason: null,
+        worktree: null,
+        updatedAt: NOW,
+      });
+      sup.message = async (_seat, _text, opts) => {
+        // the prompt took the line at once, before the call returned "queued"
+        opts.onTyped?.(true);
+        return "queued";
+      };
+      const b = buildApp({ config, store, bus, supervisor: sup });
+      try {
+        const r = await b.inject({
+          method: "POST",
+          url: "/api/seats/guido-1/message",
+          payload: { text: "the answer", question: q },
+        });
+        expect(r.statusCode).toBe(200);
+        expect(store.openQuestions()).toEqual([]);
+      } finally {
+        await b.close();
+      }
+    });
+
     it("sends a message that names no question to the run on the seat when none waits", async () => {
       store.upsertRun(run({ id: "next", agentId: "guido-1", ticket: "shop-app#10" }));
       const { a } = appOnSeat();

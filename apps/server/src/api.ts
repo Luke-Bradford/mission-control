@@ -4967,6 +4967,13 @@ export function buildApp(deps: AppDeps): FastifyInstance {
             if (named !== null) store.answerQuestion(named.id, now());
           };
           let queued = false;
+          // the prompt can type a queued line before sup.message answers "queued"
+          let typedEarly = false;
+          const settleTyped = () => {
+            closeNamed();
+            bus.emit("agents");
+            bus.emit("attention");
+          };
           try {
             let delivered = false;
             let wakeFailed = false;
@@ -4990,14 +4997,14 @@ export function buildApp(deps: AppDeps): FastifyInstance {
                       // a queued line closes its named question only once the prompt types it, and
                       // Comms hears its receipt is delivered (the supervisor marked it just before)
                       onTyped: (ok) => {
-                        if (!ok || !queued) return;
-                        closeNamed();
-                        bus.emit("agents");
-                        bus.emit("attention");
+                        if (!ok) return;
+                        if (queued) settleTyped();
+                        else typedEarly = true;
                       },
                     });
                     delivered = outcome === "delivered";
                     queued = outcome === "queued";
+                    if (queued && typedEarly) settleTyped();
                   } catch (e) {
                     // a plain message stays stored for the seat's next turn; only an interrupt must land
                     if (b.interrupt === true) throw e;
