@@ -168,20 +168,51 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
     if (add && !(await addCard(filed, issue))) return;
     if (await toBacklog(filed, issue, report.id)) store.placedAuditTicket(repo.id, key, true);
   };
-  /** Whether GitHub says the issue is closed; an unreadable answer counts as open. */
-  const isClosed = async (repo: Repo, issue: number): Promise<boolean> => {
+  /** The issue as GitHub reads it: its state, its close reason, and its comments' text. Null when unreadable. */
+  const readIssue = async (
+    repo: Repo,
+    issue: number,
+  ): Promise<{ state?: string; stateReason?: string; comments?: { body?: string }[] } | null> => {
     const r = await gh(
-      ["issue", "view", String(issue), `--repo=${repo.github}`, "--json", "state"],
-      {
-        cwd,
-      },
+      [
+        "issue",
+        "view",
+        String(issue),
+        `--repo=${repo.github}`,
+        "--json",
+        "state,stateReason,comments",
+      ],
+      { cwd },
     );
-    if (r.code !== 0) return false;
+    if (r.code !== 0) return null;
     try {
-      return (JSON.parse(r.stdout) as { state?: string }).state === "CLOSED";
+      return JSON.parse(r.stdout) as {
+        state?: string;
+        stateReason?: string;
+        comments?: { body?: string }[];
+      };
     } catch {
-      return false;
+      return null;
     }
+  };
+  /**
+   * The open ticket a duplicate-closed issue points to (the issue number in the "Superseded by #n"
+   * comment FLIGHT's close posts), or null when the issue is not closed as a duplicate or that
+   * ticket is not open.
+   */
+  const openReplacement = async (
+    repo: Repo,
+    view: { stateReason?: string; comments?: { body?: string }[] },
+  ): Promise<number | null> => {
+    if (view.stateReason !== "DUPLICATE") return null;
+    const link = [...(view.comments ?? [])]
+      .reverse()
+      .map((c) => /\bSuperseded by #(\d+)/.exec(c.body ?? "")?.[1])
+      .find((n) => n !== undefined);
+    if (link === undefined) return null;
+    const replacement = Number(link);
+    const next = await readIssue(repo, replacement);
+    return next?.state === "OPEN" ? replacement : null;
   };
   /**
    * Moves a ticket filed on a product repo to the hub repo: its card comes off that repo's board
@@ -319,7 +350,15 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
         if (filed === undefined) continue;
         const text = auditRepeatUpdate(report, f);
         // a ticket closed without the measure moving has no owner: it goes back to Backlog
-        if (await isClosed(filed, ticket.issue)) {
+        const view = await readIssue(filed, ticket.issue);
+        if (view?.state === "CLOSED") {
+          // closed as a duplicate of an open ticket: that ticket owns the fix, so it gets the evidence
+          const owner = await openReplacement(filed, view);
+          if (owner !== null) {
+            if (await comment(repo, filed, owner, text, f.key))
+              store.updateAuditTicket(repo.id, f.key, { reportId: report.id, at: i.now() });
+            continue;
+          }
           if (!(await allowed(repo, filed, text, ticket.issue, f.key))) continue;
           const r = await gh(
             [
