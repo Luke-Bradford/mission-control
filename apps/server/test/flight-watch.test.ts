@@ -1937,6 +1937,31 @@ describe("the FLIGHT watcher", () => {
     expect(startCalls).toHaveLength(2);
   });
 
+  it("starts FLIGHT again for a pending hub-start notice even when no fact changed (#2557)", async () => {
+    liveCrew();
+    let pending: string | null = null;
+    makeWatch({
+      startupNotice: () => pending,
+      clearStartupNotice: () => {
+        pending = null;
+      },
+    });
+    noFlight();
+    await watch.check();
+    expect(startCalls).toHaveLength(1);
+    noFlight();
+    nowMs += 5 * MIN;
+    await watch.check();
+    expect(startCalls).toHaveLength(1);
+    pending = "The hub restarted itself after its watchdog found: spawn EBADF.";
+    noFlight();
+    nowMs += 5 * MIN;
+    await watch.check();
+    expect(startCalls).toHaveLength(2);
+    expect(startCalls[1]?.first).toContain("watchdog found: spawn EBADF");
+    expect(pending).toBeNull();
+  });
+
   it("a retiring watch seat is not FLIGHT; a retiring build seat is not free", () => {
     const cfg = structuredClone(config);
     const seats = cfg.crew?.sessions[0]?.seats ?? [];
@@ -5792,6 +5817,9 @@ describe("a held Update nobody has run", () => {
     const heldAt = nowMs;
     holdUpdate();
     await advanceTo(heldAt + FLIGHT_UPDATE_WAKE_MS + 20_000);
+    expect(updateWakes()).toHaveLength(1);
+    // a second wake would come a debounce or a tick later: look past both
+    await advanceTo(nowMs + FLIGHT_BATCH_MS + FLIGHT_UPDATE_WAKE_MS);
     expect(updateWakes()).toHaveLength(1);
   });
 

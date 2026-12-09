@@ -348,6 +348,22 @@ describe("reviewRunStep", () => {
         base({ claimed: { "rv-nudge:v1": 9_700_000 } }, { ...ready, lastTurnEndedAt: 9_800_000 }),
       ),
     ).toEqual(fail("stopped twice without reporting findings"));
+    // a nudge sent before the tool call is spent: a quiet turn after the call gets its own nudge
+    const early = { claimed: { "rv-nudge:v1": 9_300_000 } };
+    const quiet = { ...ready, lastTurnEndedAt: 9_700_000 };
+    expect(reviewRunStep(base(early, quiet))).toEqual({
+      kind: "send",
+      key: "rv-nudge:v1:9600000",
+      text: fillLoopText(REVIEW_NUDGE_TEXT, { pr: "12" }),
+    });
+    expect(
+      reviewRunStep(
+        base(
+          { claimed: { ...early.claimed, "rv-nudge:v1:9600000": 9_700_000 } },
+          { ...ready, lastTurnEndedAt: 9_800_000 },
+        ),
+      ),
+    ).toEqual(fail("stopped twice without reporting findings"));
   });
   it("11: otherwise nothing", () => {
     expect(reviewRunStep(base())).toBeNull();

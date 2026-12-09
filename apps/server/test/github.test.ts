@@ -2245,6 +2245,50 @@ describe("collectGithub pull requests", () => {
     });
   });
 
+  it("reads the newest 100 PR comments, so a bot verdict past the first 100 is not missed", async () => {
+    const { gql, calls } = stub({ prPages: [prPage([pull(10)])] });
+    await collectGithub(repo, store, gql, NOW);
+    const q = calls.find((c) => c.q.includes("pullRequests"))?.q ?? "";
+    expect(q).toContain("comments(last: 100)");
+    expect(q).not.toContain("comments(first: 100)");
+  });
+
+  it("does not repeat a long bot comment's opening in every part's scenario", async () => {
+    const head = "a".repeat(40);
+    const botRepo = {
+      ...repo,
+      review: { kind: "repo-bot" as const, check: "Claude Code Review", verdict: "check" as const },
+    };
+    const body = `Review of ${head}\n${"1. Guard the empty list in app/a.py\n".repeat(120)}`;
+    const { gql } = stub({
+      prPages: [
+        prPage([
+          pull(10, {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    oid: head,
+                    statusCheckRollup: {
+                      state: "FAILURE",
+                      contexts: { nodes: [checkRun("Claude Code Review", "FAILURE")] },
+                    },
+                  },
+                },
+              ],
+            },
+            comments: { nodes: [{ author: { login: "github-actions" }, body }] },
+          }),
+        ]),
+      ],
+    });
+    await collectGithub(botRepo, store, gql, NOW);
+    const found = prs()[0]?.repoBotReview?.findings ?? [];
+    expect(found.length).toBeGreaterThan(1);
+    for (const f of found) expect(f.scenario.length).toBeLessThan(200);
+    expect(found.map((f) => f.fix).join("\n").length).toBeGreaterThan(3000);
+  });
+
   it("sends the check bot's findings, not a newer comment from another bot", async () => {
     const head = "a".repeat(40);
     const botRepo = {

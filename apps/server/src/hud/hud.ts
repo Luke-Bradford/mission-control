@@ -228,7 +228,7 @@ function readStop(store: Store, loopId: string): DriverStop | null {
  * flag, driver stop and newest run, the escalations, and each crew seat's session. Two equal signals mean no
  * such input changed between them. Reads what `loopViews` reads.
  */
-export function stateInputs(config: CcConfig, store: Store): string {
+export function stateInputs(config: CcConfig, store: Store, now: number = Date.now()): string {
   const status = new Map(store.status().map((s) => [s.collector, s]));
   const agents = configuredAgents(config);
   const seats = store.seatSessions(agents.filter((a) => a.kind === "crew").map((a) => a.id));
@@ -236,7 +236,15 @@ export function stateInputs(config: CcConfig, store: Store): string {
     agents.map((agent) => {
       if (agent.kind === "crew") {
         const s = seats.get(agent.id);
-        return [s?.state, s?.reason, s?.runId, s?.updatedAt, s?.errorSince];
+        // an error read as idle once dismissed or old turns the row with no input change
+        return [
+          s?.state,
+          s?.reason,
+          s?.runId,
+          s?.updatedAt,
+          s?.errorSince,
+          s !== undefined && errorSettled(s, store, now),
+        ];
       }
       const loop = agent.loop;
       return [

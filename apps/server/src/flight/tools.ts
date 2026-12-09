@@ -4741,7 +4741,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
           )?.repoId;
           if (message.from !== ctx.seatId) {
             if (senderRepoId === undefined)
-              return fail("This question is not from a seat in this repo.");
+              return fail("This question is not from a seat in the crew.");
             if (!crewRepo(senderRepoId)) return fail(otherRepo);
           }
           // a question on a ticket the repo's always_ask rules send to the operator stays theirs

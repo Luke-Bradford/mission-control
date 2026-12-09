@@ -3804,6 +3804,45 @@ describe("board and PR cadence", () => {
     expect(log).toHaveBeenCalledTimes(2);
   });
 
+  it("logs no GitHub budget warning while more than 25% of the points remain", async () => {
+    let rates: RateLimits | undefined;
+    const log = vi.fn();
+    let remaining = 1300;
+    const github = vi.fn<Collectors["github"]>(async () => {
+      rates?.record("Board", {
+        cost: 53,
+        limit: 5000,
+        remaining,
+        resetAt: NOW + 60 * MIN,
+        at: NOW,
+      });
+      return { boards: false, escalations: false };
+    });
+    const s = createScheduler({
+      config,
+      store,
+      bus,
+      now: () => NOW,
+      log,
+      collectors: stubs({
+        github,
+        makeGql: vi.fn((_token: string, recorded: RateLimits) => {
+          rates = recorded;
+          return async () => ({});
+        }),
+      }),
+    });
+
+    await s.tick("github");
+    expect(log).not.toHaveBeenCalled();
+    remaining = 1250; // exactly 25%: not yet below it
+    await s.tick("github");
+    expect(log).not.toHaveBeenCalled();
+    remaining = 1249;
+    await s.tick("github");
+    expect(log).toHaveBeenCalledTimes(1);
+  });
+
   it("a trigger reads the boards within 5 s; triggers within 30 s make one read", async () => {
     const { s, github } = cadence();
     s.start();
@@ -3820,6 +3859,21 @@ describe("board and PR cadence", () => {
     expect(github).toHaveBeenCalledTimes(2);
     await vi.advanceTimersByTimeAsync(6000);
     expect(github).toHaveBeenCalledTimes(3);
+    await s.stop();
+  });
+
+  it("a completed board read drops the pending trigger, so it does not read again", async () => {
+    const { s, github } = cadence();
+    s.start();
+    await vi.advanceTimersByTimeAsync(firstTick("github"));
+    expect(github).toHaveBeenCalledTimes(1);
+    // the trigger waits its 5 s; the scheduled board read lands first and answers it
+    await vi.advanceTimersByTimeAsync(15 * MIN - 1000);
+    s.refreshBoards();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(github).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(github).toHaveBeenCalledTimes(2);
     await s.stop();
   });
 

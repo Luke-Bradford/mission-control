@@ -1419,6 +1419,7 @@ describe("ciExcerpt", () => {
           CI_EXCERPT_MAX,
         );
       expect(body(59)).toContain("❯ test/a.test.ts:12:5");
+      expect(body(60)).not.toContain("❯ test/a.test.ts:12:5");
       expect(body(61)).not.toContain("❯ test/a.test.ts:12:5");
     });
 
@@ -3218,6 +3219,13 @@ describe("merge steps", () => {
         expect(await publisher().closeIssue(R)).toEqual({ ok: true, left: true });
         expect(ghCalls.map((c) => c[1])).toEqual(["view", "view", "graphql"]);
       }
+    });
+
+    it("does not close a reopened ticket when the PR's merge time is unreadable", async () => {
+      ghAnswers = [() => ({ code: 0, stdout: JSON.stringify({ body: "Closes #7." }) }), reopened];
+      const out = await publisher().closeIssue(R);
+      expect(out).toMatchObject({ ok: false, transient: true });
+      expect(ghCalls.map((c) => c[1])).toEqual(["view", "view"]);
     });
 
     it("closes a ticket reopened before its PR merged", async () => {

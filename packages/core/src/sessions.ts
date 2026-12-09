@@ -71,6 +71,10 @@ export const SESSION_APP_STATUS_KEY = "app";
  * cmux's sidebar; never shown as the session's own status.
  */
 export const SESSION_APP_HEALTH_STATUS_KEY = "app-health";
+/** Ports each seat's apps reserve: its panes take the first ones, its backend the last. */
+export const APP_PORT_BLOCK = 10;
+/** Most app commands a repo can run: one port each, below the backend's port. */
+export const APP_COMMANDS_MAX = APP_PORT_BLOCK - 1;
 /**
  * A crew app command's text or URL with its port placeholders filled: `$BACKEND_PORT` (the seat's
  * backend) and `$PORT` (the pane's own). The longer name first, so `$PORT` never eats its tail.

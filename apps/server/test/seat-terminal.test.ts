@@ -89,6 +89,7 @@ describe("seat terminal", () => {
         VITEST_MAX_WORKERS: _testWorkers,
         VITEST_MAX_THREADS: _maxThreads,
         VITEST_MAX_FORKS: _maxForks,
+        PYTEST_XDIST_AUTO_NUM_WORKERS: _xdistWorkers,
         ...parentEnv
       } = process.env;
       const output = execFileSync("/bin/zsh", ["-fc", terminalPaneShell(undefined, "env", 3)], {

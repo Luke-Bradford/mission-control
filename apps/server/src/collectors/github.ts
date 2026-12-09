@@ -241,7 +241,7 @@ const PR_FIELDS = `
         author { login }
         assignees(first: 10) { nodes { login } }
         closingIssuesReferences(first: 100) { nodes { number repository { nameWithOwner } } }
-        comments(first: 100) { nodes { author { login } body url createdAt } }
+        comments(last: 100) { nodes { author { login } body url createdAt } }
         reviews(first: ${PR_REVIEWS_MAX}) { nodes { author { login } state body url commit { oid } comments(first: ${PR_REVIEW_COMMENTS_MAX}) { nodes { path line body url } } } }
         commits(last: 1) { nodes { commit { oid committedDate ${CHECK_CONTEXTS} } } }
       `;
@@ -1404,7 +1404,12 @@ function checkBotComment(
       file: ".github/pull-request",
       line: 0,
       summary: `The repository bot requested changes${all.length > 1 ? ` (part ${k + 1} of ${all.length})` : ""}.`,
-      scenario: chunk.slice(0, FINDING_SCENARIO_MAX),
+      // A multi-part comment is already in the fix fields: repeating each part's opening here would
+      // spend fixText's budget twice and drop whole findings.
+      scenario:
+        all.length > 1
+          ? `Part ${k + 1} of ${all.length} of the repository bot's comment; its text is in the suggested fix.`
+          : chunk.slice(0, FINDING_SCENARIO_MAX),
       fix: chunk,
     })),
   };

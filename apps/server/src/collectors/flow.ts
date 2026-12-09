@@ -2,6 +2,7 @@ import {
   ciVerdict,
   FLOW_BATCH,
   FLOW_DAYS,
+  FLOW_SPLIT_RETRY_CAP,
   FLOW_TIMELINE_MAX_PAGES,
   FLOW_TIMELINE_PAGE_SIZE,
   type FlowColumnMove,
@@ -30,8 +31,6 @@ import {
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Four displayed weeks plus up to six days before their Thursday boundary need Ready evidence. */
 const REPOSITORY_TELEMETRY_DAYS = (4 + 1) * 7;
-/** A flow run may retry this many split batch queries before keeping its cached figures for the hour. */
-export const FLOW_SPLIT_RETRY_CAP = 10;
 /** Do not start the optional hourly flow read unless this much shared GitHub budget remains. */
 export const FLOW_MIN_REMAINING_POINTS = 250;
 

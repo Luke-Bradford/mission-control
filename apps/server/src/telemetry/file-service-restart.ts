@@ -118,8 +118,9 @@ async function saveDiagnostics(dir: string, at: number, exec: Exec): Promise<str
 export function hubFileServiceRestart(
   preview: boolean,
   dir: string,
+  exec: Exec = defaultExec,
 ): ((at: number, opts: { diagnose: boolean }) => Promise<FileServiceRestart>) | undefined {
-  return preview ? undefined : (at, opts) => restartFileService(dir, at, opts);
+  return preview ? undefined : (at, opts) => restartFileService(dir, at, opts, exec);
 }
 
 /** Saves diagnostics into `dir` when asked, then restarts `fseventsd` through sudo; never throws. */

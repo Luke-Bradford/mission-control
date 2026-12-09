@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import {
   type AccountId,
   type AgentId,
+  APP_COMMANDS_MAX,
   AUDIT_EVERY_HOURS_MAX,
   AUDIT_EVERY_HOURS_MIN,
   type AuditThresholds,
@@ -670,6 +671,7 @@ const fileSchema = z
               }, "must be a 127.0.0.1 HTTP URL"),
             }),
           )
+          .max(APP_COMMANDS_MAX, `at most ${APP_COMMANDS_MAX} app commands: one port each`)
           .default([]),
         terminal_commands: z.array(nonEmpty).optional(),
         required_checks: z
