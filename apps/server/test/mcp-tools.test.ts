@@ -112,6 +112,7 @@ import {
   pushChecksText,
   pushHoldText,
   pushPrDoneText,
+  pushWorkflowRefusedText,
   type ReviewFinding,
   RUN_NOTES_SAVED,
   type Run,
@@ -145,7 +146,7 @@ import {
 import { readPlanAsset } from "../src/plans/assets.ts";
 import { addedDependencies, allowRunDependencies } from "../src/repo/dependency-allowance.ts";
 import { setRunPathGrants } from "../src/repo/path-grants.ts";
-import { clearPush } from "../src/repo/push-clearance.ts";
+import { clearPush, PUSH_REASK_MS } from "../src/repo/push-clearance.ts";
 import { externalReviewKey } from "../src/review/external-key.ts";
 import { CREW_GIT_SLOW_MS, MC_MERGE_AUTHOR } from "../src/runtime/checkouts.ts";
 import { crewGit } from "../src/runtime/git.ts";
@@ -3169,10 +3170,10 @@ describe("push and draft_pr", () => {
     });
 
     describe("a change to .github/**", () => {
-      const open = (): McTool[] => {
+      const open = (now?: () => number): McTool[] => {
         const c = config();
         if (c.repos[0]) c.repos[0].flightPowers = "superuser";
-        return ts({ config: c });
+        return ts({ config: c, ...(now ? { now } : {}) });
       };
       const commitWorkflow = async (t: McTool[]) => {
         write(".github/workflows/x.yml", "on: push\n");
@@ -3193,8 +3194,33 @@ describe("push and draft_pr", () => {
         await push(t);
         const asked = store.comms(0).filter((m) => m.text.includes("is held"));
         expect(asked).toHaveLength(1);
-        expect(asked[0]?.text).toContain("+++ b/.github/workflows/x.yml");
+        expect(asked[0]?.text).toContain(`git -C ${clone} show ${sha} -- .github`);
+        expect(asked[0]?.text).toContain(".github/workflows/x.yml");
+        expect(asked[0]?.text).toContain("secrets.*");
         expect(asked[0]?.text).toContain(`clear_push { runId: "${RUN}", sha: "${sha}" }`);
+      });
+
+      it("asks FLIGHT again after 30 minutes without a clearance", async () => {
+        const t = open();
+        await commitWorkflow(t);
+        await push(t);
+        const asks = () => store.comms(0).filter((m) => m.text.includes("is held")).length;
+        expect(asks()).toBe(1);
+        await push(open(() => NOW + PUSH_REASK_MS - 1));
+        expect(asks()).toBe(1);
+        await push(open(() => NOW + PUSH_REASK_MS));
+        expect(asks()).toBe(2);
+      });
+
+      it("refuses, never holds, when the repo is standard (a hold from before a downgrade)", async () => {
+        const sha = await commitWorkflow(open());
+        clearPush(store, RUN, sha);
+        const r = await push(ts());
+        expect(r).toEqual({
+          text: pushWorkflowRefusedText(sha, [".github/workflows/x.yml"]),
+          isError: true,
+        });
+        expect(remoteTip()).toBeNull();
       });
 
       it("goes out once FLIGHT cleared that exact head, and a later commit is held again", async () => {

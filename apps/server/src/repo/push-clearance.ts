@@ -26,13 +26,18 @@ export function clearPush(
   if (!now.includes(sha)) store.setSetting(KEY(runId), JSON.stringify([...now, sha]));
 }
 
-/** True the first time it is asked for a head, so FLIGHT hears of a held push once. */
-export function firstAsk(
+/** A held push is raised with FLIGHT again after this long without a clearance. */
+export const PUSH_REASK_MS = 30 * 60 * 1000;
+
+/** True the first time a head is asked about, then again once `PUSH_REASK_MS` passes without clearance. */
+export function askDue(
   store: Pick<Store, "getSetting" | "setSetting">,
   runId: string,
   sha: string,
+  at: number,
 ): boolean {
-  if (store.getSetting(ASKED(runId, sha)) !== null) return false;
-  store.setSetting(ASKED(runId, sha), "1");
+  const last = Number(store.getSetting(ASKED(runId, sha)));
+  if (Number.isFinite(last) && last > 0 && at - last < PUSH_REASK_MS) return false;
+  store.setSetting(ASKED(runId, sha), String(at));
   return true;
 }

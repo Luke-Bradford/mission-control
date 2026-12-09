@@ -461,9 +461,13 @@ export const pushHoldFlightText = (
   call: string,
   sha: string,
   runId: string,
-  diff: string,
+  clone: string,
+  files: readonly string[],
 ): string =>
-  `${call}'s push of ${sha.slice(0, 7)} changes workflow files and is held. Read the diff, then clear it with ${MC_TOOL_NAMES.clearPush} { runId: "${runId}", sha: "${sha}" } or send the seat a fix.\n\n${diff}`;
+  `${call}'s push of ${sha.slice(0, 7)} changes workflow files (${files.join(", ")}) and is held. Read the full diff with git -C ${clone} show ${sha} -- .github, then clear it with ${MC_TOOL_NAMES.clearPush} { runId: "${runId}", sha: "${sha}" } or send the seat a fix. Refuse a change that adds secrets.*, writes permissions or adds triggers unless the ticket asks for it.`;
+/** A push changes .github/** on a repo whose seats may not: refused, never held. */
+export const pushWorkflowRefusedText = (sha: string, files: readonly string[]): string =>
+  `Not pushed: commit ${sha.slice(0, 7)} changes ${files.join(", ")}, and a seat on this repo may not change .github/**. Take the change out of the branch and push again; the operator makes workflow changes here.`;
 export const pushClearedText = (call: string, sha: string): string =>
   `Cleared ${call}'s push of ${sha.slice(0, 7)} to change workflow files; the engine pushes it on its next pass. Recorded in Decided without you.`;
 export const pushClearedDecision = (call: string, sha: string): string =>

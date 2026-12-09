@@ -210,6 +210,7 @@ import {
   pushPrDoneText,
   pushReferenceText,
   pushSecretText,
+  pushWorkflowRefusedText,
   pyprojectChange,
   REPO_LESSON_MAX,
   REVERT_STRAYS,
@@ -281,7 +282,7 @@ import {
 import { createQaReports, QaReportError, type QaReportService } from "../qa/reports.ts";
 import { markDependenciesAdded, runDependencyAllowance } from "../repo/dependency-allowance.ts";
 import { runPathGrants } from "../repo/path-grants.ts";
-import { clearedPushes, firstAsk } from "../repo/push-clearance.ts";
+import { askDue, clearedPushes } from "../repo/push-clearance.ts";
 import { isExternalReview } from "../review/external-key.ts";
 import { openOlderFindings } from "../review/older-findings.ts";
 import {
@@ -1264,22 +1265,25 @@ export async function pushRun(deps: McToolsDeps, runId: string): Promise<Result>
 
       // 5b. a superuser repo's seat may change .github/**, but the change leaves the clone only
       // once FLIGHT has read the diff and cleared this exact head (secrets and required checks
-      // stay behind that clearance)
-      if (flightPowersOf(deps.config, run.repoId) === "superuser") {
-        const held = workflowDiffs(patch);
-        if (held.files.length > 0 && !clearedPushes(store, runId).includes(sha)) {
-          if (firstAsk(store, runId, sha)) {
+      // stay behind that clearance); on any other repo it is refused, whatever the repo was before
+      const held = workflowFiles(patch);
+      if (held.length > 0) {
+        if (flightPowersOf(deps.config, run.repoId) !== "superuser") {
+          return { text: pushWorkflowRefusedText(sha, held), isError: true };
+        }
+        if (!clearedPushes(store, runId).includes(sha)) {
+          if (askDue(store, runId, sha, now())) {
             store.addComms({
               at: now(),
               from: seat.id,
               senderKind: "seat",
               to: flightSeat(deps.config)?.seat.id ?? COMMS_CAPCOM,
               ticket: run.ticket ?? null,
-              text: pushHoldFlightText(seatCallSign(seat.id), sha, runId, held.diff),
+              text: pushHoldFlightText(seatCallSign(seat.id), sha, runId, session.checkout, held),
             });
             bus.emit("attention");
           }
-          return { text: pushHoldText(sha, held.files), isError: true };
+          return { text: pushHoldText(sha, held), isError: true };
         }
       }
 
@@ -1308,28 +1312,20 @@ export async function pushRun(deps: McToolsDeps, runId: string): Promise<Result>
   });
 }
 
-const PUSH_DIFF_MAX = 1500;
-
 /**
- * The `.github/**` files a push's patch changes, and their part of it for FLIGHT to read. Read
- * from the diff headers, folded as APFS folds names, so a different case of the folder is one too.
+ * The `.github/**` files a push's patch changes. Read from the diff headers, folded as APFS folds
+ * names, so a different case of the folder is one too.
  */
-function workflowDiffs(patch: string): { files: string[]; diff: string } {
+function workflowFiles(patch: string): string[] {
   const files: string[] = [];
-  const parts: string[] = [];
   for (const chunk of patch.split(/^(?=diff --git )/m)) {
     const m = /^diff --git (.*)$/.exec(chunk.split("\n")[0] ?? "");
     if (m === null) continue;
     if (!/(^|[ "/])\.github(\/|$| |")/.test(foldForMatch(m[1] ?? ""))) continue;
     const name = /^"?a\/(.+?)"? "?b\//.exec(m[1] ?? "")?.[1] ?? m[1] ?? "";
     if (!files.includes(name)) files.push(name);
-    parts.push(chunk);
   }
-  const diff = parts.join("");
-  return {
-    files,
-    diff: diff.length > PUSH_DIFF_MAX ? `${diff.slice(0, PUSH_DIFF_MAX)}\n... (cut)` : diff,
-  };
+  return files;
 }
 
 /** The run's repo as `owner/name`; "" for a repo no longer configured (matches nothing). */
