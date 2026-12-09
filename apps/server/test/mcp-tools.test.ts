@@ -4416,6 +4416,15 @@ describe("push and draft_pr", () => {
       expect(body.match(/## Added dependencies/g)).toHaveLength(1);
     });
 
+    it("refuses a staged body that also closes its ticket, and edits nothing", async () => {
+      store.setRunLoop(RUN, { ...NEW_LOOP, prNumber: 12 });
+      ghState(view());
+      const out = await edit("Stage 2.\n\nPart of #42.\n\nCloses #42.");
+      expect(out).toMatchObject({ isError: true });
+      expect(out.text).toContain("Not edited: this PR says it is a slice but also closes its ticket");
+      expect(edits()).toHaveLength(0);
+    });
+
     it("turns a staged body's older Part of line into Refs, last, with no closing line", async () => {
       store.setRunLoop(RUN, { ...NEW_LOOP, prNumber: 12 });
       ghState(view({ body: `#42\n\n## What changed\n\nold\n\n${MINORS}\nPart of #42.\n` }));

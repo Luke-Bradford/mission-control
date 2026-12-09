@@ -18,6 +18,20 @@ it("a preview has no file-service restart; the live hub has one", () => {
   expect(hubFileServiceRestart(false, "/data/diagnostics")).toBeTypeOf("function");
 });
 
+it("the live hub's restart saves its diagnostics under the directory it was given", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "fsev-live-"));
+  try {
+    const exec = async (file: string) => ({ stdout: `${file} output` });
+    const restart = hubFileServiceRestart(false, dir, exec);
+    const r = await restart?.(0, { diagnose: true });
+    expect(r?.restarted).toBe(true);
+    expect(r?.diagnostics?.startsWith(dir)).toBe(true);
+    expect(await readdir(dir)).toHaveLength(1);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 describe("restartFileService", () => {
   let dir: string;
   beforeEach(async () => {
