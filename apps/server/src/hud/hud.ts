@@ -48,6 +48,7 @@ import {
   HARD_RULES_BY,
   hardRulesBySettingKey,
   hudState,
+  isAuditRepeatNoteKey,
   isChatterNoteKey,
   isCleanupNoteKey,
   isFlakeNoteKey,
@@ -1774,6 +1775,17 @@ function buildAttentionItems(
         ? { ...item, owner: OWNER_FLIGHT, flightTriage: "waiting", triageDueAt }
         : missed(item, triageDueAt);
     }
+    // an Audit repeat card left unready is FLIGHT's from the start, with the usual window (#2578)
+    if (i.key.startsWith(NOTE_KEY) && isAuditRepeatNoteKey(i.key.slice(NOTE_KEY.length))) {
+      if (triage === null) return item;
+      if (brief?.for === "flight")
+        return { ...item, owner: OWNER_FLIGHT, flightTriage: triaging ? "handling" : "down" };
+      if (!triaging) return { ...item, owner: OWNER_FLIGHT, flightTriage: "down" };
+      const triageDueAt = Math.max(i.at, triage.liveSince) + FLIGHT_TRIAGE_WAIT_MS;
+      return now < triageDueAt
+        ? { ...item, owner: OWNER_FLIGHT, flightTriage: "waiting", triageDueAt }
+        : missed(item, triageDueAt);
+    }
     if (brief?.for === "flight" && !protectedDecisionItem(store, item, config, now))
       return { ...item, owner: OWNER_FLIGHT, flightTriage: triaging ? "handling" : "down" };
     if (i.owner !== OWNER_OPERATOR || flightAsks.has(i.key) || ownReply(i, flightId)) return item;
@@ -2119,7 +2131,12 @@ function noteOwner(
     return loop?.touches ? OWNER_FLIGHT : OWNER_OPERATOR;
   }
   // there is no controller in the loop: FLIGHT clears these, or the operator with no FLIGHT
-  if (isCleanupNoteKey(n.key) || isFlakeNoteKey(n.key) || isNoReportNoteKey(n.key))
+  if (
+    isCleanupNoteKey(n.key) ||
+    isFlakeNoteKey(n.key) ||
+    isNoReportNoteKey(n.key) ||
+    isAuditRepeatNoteKey(n.key)
+  )
     return flightSeated ? OWNER_FLIGHT : OWNER_OPERATOR;
   if (
     isHardRulesFlagKey(n.key) &&

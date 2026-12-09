@@ -3643,6 +3643,34 @@ describe("message_seat", () => {
     expect(store.comms(0).map((c) => c.ticket)).toEqual([null]);
   });
 
+  it("refuses the same text to the same seat run, and says so (#2557)", async () => {
+    live("guido-1", "r-guido", { startedAt: NOW - 1000 });
+    expect(await call("message_seat", M())).toEqual({ text: "Sent to GUIDO-1." });
+    expect(await call("message_seat", M())).toEqual(
+      refused(
+        "Not sent: you already sent GUIDO-1 that exact message on its current run. Wait for its reply, or say something new.",
+      ),
+    );
+    expect(messageCalls).toHaveLength(1);
+    expect(decisions()).toHaveLength(1);
+    // other text, another seat, and a fresh run of the same seat go through
+    expect((await call("message_seat", M({ text: "Different" }))).isError).toBeUndefined();
+    live("inco-1", "r-inco");
+    expect((await call("message_seat", M({ seat: "inco-1" }))).isError).toBeUndefined();
+    live("guido-1", "r-guido-2", { startedAt: NOW + 1 });
+    expect((await call("message_seat", M())).isError).toBeUndefined();
+  });
+
+  it("allows the same text again after a send that failed (#2557)", async () => {
+    live("guido-1", "r-guido", { startedAt: NOW - 1000 });
+    messageImpl = async () => {
+      throw new Error("no process");
+    };
+    expect((await call("message_seat", M())).isError).toBe(true);
+    messageImpl = async () => {};
+    expect(await call("message_seat", M())).toEqual({ text: "Sent to GUIDO-1." });
+  });
+
   it("asks the supervisor to close no questions", async () => {
     await call("message_seat", M());
     expect(messageCalls[0]?.[2]).toEqual({ interrupt: false, questions: "none" });
@@ -3665,7 +3693,8 @@ describe("message_seat", () => {
 
   it("has no per-seat or hourly cap on messages", async () => {
     for (let i = 0; i < 30; i++) addDecision({ kind: "unpark", seatId: `s-${i}` });
-    for (let i = 0; i < 4; i++) expect((await call("message_seat", M())).isError).toBeUndefined();
+    for (let i = 0; i < 4; i++)
+      expect((await call("message_seat", M({ text: `Please push ${i}` }))).isError).toBeUndefined();
     expect((await call("message_seat", M({ seat: "inco-1" }))).isError).toBeUndefined();
   });
 

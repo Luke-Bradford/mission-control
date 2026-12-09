@@ -17,6 +17,7 @@ import {
   AWAY_WRITES_REFUSED,
   accountStoppedText,
   allowanceFileProblem,
+  alreadySentText,
   answeredText,
   answerMessageText,
   answerQueuedText,
@@ -111,6 +112,7 @@ import {
   FLIGHT_CI_LOG_LINES,
   FLIGHT_CI_LOG_MAX,
   FLIGHT_DECISION_MAX,
+  FLIGHT_DECISIONS_SCAN_LIMIT,
   FLIGHT_FIELD_MAX,
   FLIGHT_GH_PATH_MAX,
   FLIGHT_HEADLINE,
@@ -2000,6 +2002,20 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     if (seat === ctx.seatId) return fail(OWN_SEAT_TEXT);
     if (modeOfSeat(cfg) === "scratch") return fail(scratchSeatText(call));
     const at = now();
+    // the same text to the same run again is a repeat, not news (#2557)
+    const current = unendedRun(seat);
+    if (
+      current !== null &&
+      store
+        .flightDecisions(current.startedAt, FLIGHT_DECISIONS_SCAN_LIMIT)
+        .some(
+          (d) =>
+            d.kind === "message" &&
+            d.seatId === seat &&
+            d.decision === cut(body, FLIGHT_DECISION_MAX),
+        )
+    )
+      return fail(alreadySentText(call));
     // sendComms rechecks the crew after scanning, before its delivery callback runs.
     try {
       await sendComms(
