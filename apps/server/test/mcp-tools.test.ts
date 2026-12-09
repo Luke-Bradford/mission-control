@@ -1078,6 +1078,18 @@ describe("commit", () => {
     );
   });
 
+  it("commits .github/** on a superuser repo, and refuses it on a standard one", async () => {
+    write(".github/workflows/x.yml", "on: push\n");
+    expect((await commit("ci: x")).text).toContain(
+      ".github/workflows/x.yml is protected (build, install and CI files)",
+    );
+    const c = config();
+    if (c.repos[0]) c.repos[0].flightPowers = "superuser";
+    const r = await commit("ci: x", make({ config: c }));
+    expect(r.text).toMatch(/^Committed /);
+    expect(r.isError).not.toBe(true);
+  });
+
   const withProtected = () => {
     const c = config();
     if (c.repos[0]) c.repos[0].protectedFiles = ["pyproject.toml"];

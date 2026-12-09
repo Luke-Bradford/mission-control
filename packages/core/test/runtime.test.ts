@@ -1650,3 +1650,20 @@ describe("skill files a seat's plugin may carry (#1051)", () => {
     expect(JSON.parse(skillPluginManifest("///")).name).toBe("repo");
   });
 });
+
+describe("workflowsOpen (superuser repo)", () => {
+  it("keeps .github protected unless the repo opens workflows", () => {
+    expect(isProtectedPath(".github/workflows/x.yml")).toBe(true);
+    expect(isProtectedPath(".github/workflows/x.yml", [], true)).toBe(false);
+    expect(isProtectedPath(".github", [], true)).toBe(true);
+    expect(isProtectedPath(".husky/pre-commit", [], true)).toBe(true);
+    expect(isProtectedPath(".github/x.yml", [".github/**"], true)).toBe(true);
+  });
+
+  it("drops the .github Edit/Write denies and allows the folder, only when open", () => {
+    expect(protectedFileRules("/w/x")).toContain("Edit(//w/x/.github/**)");
+    const open = protectedFileRules("/w/x", [], [], true);
+    expect(open.some((r) => r.includes(".github"))).toBe(false);
+    expect(open).toContain("Edit(//w/x/.husky/**)");
+  });
+});

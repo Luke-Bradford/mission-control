@@ -573,6 +573,11 @@ describe("Codex seat floor", () => {
     }
     expect(codexEditAllowed(".codex/config.toml", cwd, [], [])).toBe(false);
     expect(codexEditAllowed(".github/workflows/x.yml", cwd, [], [])).toBe(false);
+    // a superuser repo's seat may edit workflows, but not another protected file
+    expect(codexEditAllowed(".github/workflows/x.yml", cwd, ["apps/web/**"], [], [], true)).toBe(
+      true,
+    );
+    expect(codexEditAllowed(".codex/config.toml", cwd, ["apps/web/**"], [], [], true)).toBe(false);
     expect(codexEditAllowed("apps/web/a.ts", cwd, [], ["apps/web/a.ts"])).toBe(false);
     symlinkSync(join(cwd, "package.json"), join(cwd, "apps/web/alias.ts"));
     writeFileSync(join(cwd, "package.json"), "{}");

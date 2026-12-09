@@ -1034,7 +1034,8 @@ Two side effects follow on GitHub, both expected:
 - **CI runs on the draft PR.** Opening it triggers the repo's workflows, which run the seat's code
   and tests on GitHub's runners, with network. Today `ci.yml` grants only `contents: read`, sets
   `persist-credentials: false` and uses no secrets, and `.github/` is a protected path seats cannot
-  change. Weigh any CI change (secrets, write permissions, a new trigger) against this.
+  change on a standard repo (on a `flight_powers: superuser` repo a seat may edit it and FLIGHT's
+  merge clearance is the control). Weigh any CI change (secrets, write permissions, a new trigger) against this.
 - **A commit message naming the run's own `#<issue>`** (allowed) adds a cross-reference to that
   issue when the push lands.
 
@@ -1188,7 +1189,11 @@ its branch, and it has limits (below).
 The protected files are build, install and CI config: `package.json`, `pnpm-lock.yaml`,
 `pnpm-workspace.yaml`, `vite.config.*`, `vitest.config.*`, `biome.json`, `tsconfig*.json`,
 `.github/`, `.husky/`, `.claude/`, `.npmrc`, `.pnpmfile.cjs`, `.gitattributes` and `.gitmodules`.
-Seats cannot change them:
+Seats cannot change them, with one exception: on a `flight_powers: superuser` repo a seat may edit
+and push `.github/**` (Edit and Write, `mc commit`, the push's stray check and the Codex floor all
+allow it; a bare `.github` link stays refused). A workflow runs with the repo's token and secrets, so
+the control there is the merge gate: a PR touching `.github/**` still needs FLIGHT's clearance, CI and
+review. The GitHub contents API stays refused, and a standard repo is unchanged:
 - Edit and Write refuse them;
 - a commit that holds one is refused whole;
 - the hub won't install from a branch that changes an install input.

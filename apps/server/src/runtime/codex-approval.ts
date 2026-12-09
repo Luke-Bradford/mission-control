@@ -183,6 +183,7 @@ export function createCodexApprover(i: {
           i.area,
           repo.protectedFiles ?? [],
           i.granted,
+          repo.flightPowers === "superuser",
         )
       )
         return refuse("codex-allowlist");

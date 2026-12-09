@@ -236,6 +236,7 @@ import {
   scanSecrets,
   scanText,
   seatCallSign,
+  seatGrantedPath,
   seatDef,
   sectionOf,
   specialPathsText,
@@ -254,6 +255,7 @@ import { TICKET_BODY_MAX } from "../collectors/github.ts";
 import { canReadComms, commsTicketForm, reactComms, sendComms } from "../comms/index.ts";
 import type { ProfilesError } from "../config/profiles.ts";
 import type { CcConfig, CrewSeatConfig, CrewSessionConfig } from "../config.ts";
+import { flightPowersOf } from "../config.ts";
 import { onlyHubMerges } from "../engine/hub-merges.ts";
 import { RepoRulesError } from "../engine/rules.ts";
 import { noteFlightWrite, runawayTrip } from "../flight/runaway.ts";
@@ -2337,6 +2339,8 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
       const extra = config.repos.find((r) => r.id === run.repoId)?.protectedFiles ?? [];
       /** Files outside the area that FLIGHT approved for this run alone. */
       const grants = runPathGrants(store, run.id);
+      /** A superuser repo's seat may write .github/** (FLIGHT's merge clearance is the control). */
+      const workflowsOpen = flightPowersOf(config, run.repoId) === "superuser";
       /** The packages FLIGHT allowed this run to add, and the manifest and lockfile they go in. */
       const allowance = runDependencyAllowance(store, run.id);
       /** Allowed packages this commit's manifests add; recorded once it is made. */
@@ -2396,7 +2400,10 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
             foreign.push(p);
             continue;
           }
-          if (!grantedPath(grants, p) && isProtectedPath(p, extra)) {
+          if (
+            !seatGrantedPath(grants, p, workflowsOpen) &&
+            isProtectedPath(p, extra, workflowsOpen)
+          ) {
             kept.push(p);
             continue;
           }
@@ -2408,7 +2415,11 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
           if (h === "folder" || h === "nested" || w === "folder") notFile.push(p);
           else if (w === "linked") linked.push(p);
           else if (h === "none" && w === "missing") missing.push(p);
-          else if (h === "file" && !grantedPath(grants, p) && !pathInArea(seat.area, p)) {
+          else if (
+            h === "file" &&
+            !seatGrantedPath(grants, p, workflowsOpen) &&
+            !pathInArea(seat.area, p)
+          ) {
             const owner = writers.find((x) => pathInArea(x.area, p));
             if (owner === undefined) outside.push(p);
             else {
@@ -2609,9 +2620,12 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
           } else if (grantedPath(allowance.files, p)) {
             if (special.has(p)) links.push(p);
             else allowedDeps.push(p);
-          } else if (!grantedPath(grants, p) && isProtectedPath(p, extra)) {
+          } else if (
+            !seatGrantedPath(grants, p, workflowsOpen) &&
+            isProtectedPath(p, extra, workflowsOpen)
+          ) {
             kept.push(p);
-          } else if (!grantedPath(grants, p) && !pathInArea(seat.area, p)) {
+          } else if (!seatGrantedPath(grants, p, workflowsOpen) && !pathInArea(seat.area, p)) {
             const owner = writers.find((w) => pathInArea(w.area, p));
             if (owner === undefined) {
               outside.push(p);

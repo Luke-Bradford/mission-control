@@ -3,7 +3,13 @@
  * the files in a `Paths:` line. FLIGHT approves them with a logged decision before the start; the
  * run that starts may then write exactly those files, and no other run may.
  */
-import { foldForMatch, globMatches, isProtectedPath, pathInArea } from "./runtime.ts";
+import {
+  foldForMatch,
+  globMatches,
+  isProtectedPath,
+  pathInArea,
+  WORKFLOW_GLOB,
+} from "./runtime.ts";
 
 /** A `Paths:` line of a ticket body, with an optional list marker in front. */
 const PATHS_LINE = /^[ \t]*(?:[-*][ \t]+)?Paths:[ \t]*(.*)$/gm;
@@ -109,6 +115,24 @@ export const NESTED_PROTECTED_PROBLEM =
 export function grantedPath(grants: readonly string[], path: string): boolean {
   const p = foldForMatch(path);
   return grants.some((g) => foldForMatch(g) === p);
+}
+
+/** Whether `path` is a file under `.github/`, folded as APFS folds names. */
+export function isWorkflowPath(path: string): boolean {
+  const p = foldForMatch(path);
+  return p.startsWith(".github/") && globMatches(WORKFLOW_GLOB, p, true);
+}
+
+/**
+ * Whether a run may write `path` outside its area and the protected set: FLIGHT granted it, or the
+ * repo is a superuser one (`workflowsOpen`) and it sits under `.github/`.
+ */
+export function seatGrantedPath(
+  grants: readonly string[],
+  path: string,
+  workflowsOpen: boolean,
+): boolean {
+  return grantedPath(grants, path) || (workflowsOpen && isWorkflowPath(path));
 }
 
 /** The words of the FLIGHT decision that approves `paths` for `ref`; `approvedGrantPaths` reads them back. */

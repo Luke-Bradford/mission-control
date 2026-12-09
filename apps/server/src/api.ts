@@ -2707,6 +2707,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
                 seat.kind === "crew" ? seat.seat.area : [],
                 config.repos.find((r) => r.id === seat.repoId)?.protectedFiles ?? [],
                 runPathGrants(store, who.runId),
+                flightPowersOf(config, seat.repoId) === "superuser",
               );
             // In Claude's forced default mode Bash can reach PermissionRequest after PreToolUse
             // has approved the exact command. The guard's command verdict already checks its

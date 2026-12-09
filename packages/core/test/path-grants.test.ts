@@ -8,6 +8,7 @@ import {
   pathGrantProblem,
   pathsNeedingGrant,
   protectedFileRules,
+  seatGrantedPath,
   ticketPathGrants,
 } from "../src/index.ts";
 
@@ -167,5 +168,23 @@ describe("a run's Edit and Write rules with a grant", () => {
     expect(without).not.toContain("Edit(//mc/wt/guido-1/package.json)");
     expect(without).toContain("Edit(//mc/wt/guido-1/**/package.json)");
     expect(withGrant).not.toContain("Edit(//mc/wt/guido-1/**/package.json)");
+    // a superuser repo's seat: .github is allowed and no longer denied
+    const open = crewCliArgs({ ...base, workflowsOpen: true });
+    expect(open).toContain("Edit(//mc/wt/guido-1/.github/**)");
+    expect(open.filter((a) => a === "Edit(//mc/wt/guido-1/.github/**)")).toHaveLength(1);
+    expect(without).toContain("Edit(//mc/wt/guido-1/.github/**)"); // the deny, standard repo
+    expect(without.indexOf("--disallowedTools")).toBeLessThan(
+      without.indexOf("Edit(//mc/wt/guido-1/.github/**)"),
+    );
+  });
+});
+
+describe("seatGrantedPath", () => {
+  it("lets a superuser repo's seat write under .github only", () => {
+    expect(seatGrantedPath([], ".github/workflows/x.yml", true)).toBe(true);
+    expect(seatGrantedPath([], ".github/workflows/x.yml", false)).toBe(false);
+    expect(seatGrantedPath([], ".github", true)).toBe(false);
+    expect(seatGrantedPath([], ".husky/pre-commit", true)).toBe(false);
+    expect(seatGrantedPath(["a.json"], "a.json", false)).toBe(true);
   });
 });

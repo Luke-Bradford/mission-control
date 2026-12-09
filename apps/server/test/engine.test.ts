@@ -8356,6 +8356,17 @@ describe("the engine runs reviews", () => {
       );
     });
 
+    it("a superuser repo's PR that changes only .github/** waits for FLIGHT, not merged", async () => {
+      for (const repo of config.repos) repo.flightPowers = "superuser";
+      h.touches = [".github/workflows/ci.yml"];
+      await gateOpen();
+      await vi.waitFor(() => expect(noteKeys()).toContain(`ready:${RUN}:${SHA}`));
+      expect(h.steps).toEqual([]);
+      expect(store.notes().find((n) => n.key === `ready:${RUN}:${SHA}`)?.text).toBe(
+        `${REPO}#7: PR #12 awaiting-flight on ${SHA}`,
+      );
+    });
+
     it("rechecks floor 7 when a repo is raised during review of the same sha", async () => {
       h.rules = async () => ({ ...DEFAULT_REPO_RULES, hardRulesSet: true, hardRules: ["x/**"] });
       h.touches = ["claude.md", ".github/workflows/ci.yml"];
