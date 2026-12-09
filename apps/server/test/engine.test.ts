@@ -936,6 +936,14 @@ const report = (note = "Changed the thing", sha = SHA) => {
   store.addEvidence(RUN, note, clock);
   clock += 1000;
 };
+const botCheck = (
+  conclusion: string,
+  state: "failing" | "passing",
+  attempt: number,
+) => ({
+  ci: "passing" as const,
+  checks: [{ name: "review", state, kind: "check" as const, conclusion, attempt, url: null }],
+});
 /** Gives RUN a profile snapshot; `upsertRun` never rewrites one, so this writes the row directly. */
 const giveProfile = (over: Partial<Profile>): void => {
   const feature = DEFAULT_PROFILES.find((p) => p.name === "feature") as Profile;
@@ -5025,6 +5033,43 @@ describe("the engine runs reviews", () => {
     await h.engine.reconcileRun(RUN);
     await h.engine.reconcileRun(RUN);
     expect(reviewRows()).toHaveLength(1);
+  });
+
+  it("sends a reply to a blocking bot round on the same head back as the next round", async () => {
+    const repo = config.repos[0];
+    if (repo === undefined) throw new Error("missing test repository");
+    repo.review = { kind: "repo-bot", check: "review", verdict: "check" };
+    report();
+    await h.engine.reconcileRun(RUN);
+    setPr(botCheck("failure", "failing", 1));
+    await h.engine.reconcileRun(RUN);
+    await h.engine.reconcileRun(RUN);
+    expect(reviewRows()).toHaveLength(1);
+    clock += 1000;
+    store.addEvidence(RUN, "Ruling: the bot is wrong.", clock);
+    for (let i = 0; i < 4; i++) await h.engine.reconcileRun(RUN);
+    expect(reviewRows()).toMatchObject([
+      { state: "reported", blocking: 1 },
+      { state: "reported", blocking: 1, attempt: 2 },
+    ]);
+  });
+
+  it("raises the last round when a bot check flips fail, pass, fail on one head", async () => {
+    const repo = config.repos[0];
+    if (repo === undefined) throw new Error("missing test repository");
+    repo.review = { kind: "repo-bot", check: "review", verdict: "check" };
+    report();
+    await h.engine.reconcileRun(RUN);
+    for (const [conclusion, state, attempt] of [
+      ["failure", "failing", 1],
+      ["success", "passing", 2],
+      ["failure", "failing", 3],
+    ] as const) {
+      setPr(botCheck(conclusion, state, attempt));
+      await h.engine.reconcileRun(RUN);
+      await h.engine.reconcileRun(RUN);
+    }
+    expect(reviewRows().filter((r) => r.state === "reported")).toMatchObject([{ blocking: 1 }]);
   });
 
   it("raises no bot round from a failing check when the bot's own comment on the head approves", async () => {

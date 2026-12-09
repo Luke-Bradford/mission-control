@@ -2088,7 +2088,7 @@ export function createEngine(deps: EngineDeps): Engine {
           }
           if (verdict === "pending") return;
           // The bot's own comment on this head is the ask. A check status alone raises no round
-          // when that comment approves this head, or the head already has a blocking bot round.
+          // when that comment approves this head, or the head has a blocking bot round the author has not answered.
           if (
             verdict === "changes" &&
             ((pr.repoBotReview?.sha === a.sha && pr.repoBotReview.verdict === "approved") ||
@@ -2099,6 +2099,8 @@ export function createEngine(deps: EngineDeps): Engine {
                     r.seatId === REPO_BOT_SEAT &&
                     r.epoch === cur.epoch &&
                     r.sha === a.sha &&
+                    r.state === "reported" &&
+                    cur.reviewReplyTo !== r.id &&
                     r.blocking > 0,
                 ))
           )
