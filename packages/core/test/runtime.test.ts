@@ -436,6 +436,7 @@ describe("the allowlist in phase 2b", () => {
       setFlightMode: "mcp__mc__set_flight_mode",
       answerDialog: "mcp__mc__answer_dialog",
       allowDependency: "mcp__mc__allow_dependency",
+      clearPush: "mcp__mc__clear_push",
     });
     expect(MC_WRITER_TOOLS).toEqual([MC_TOOLS.commit, MC_TOOLS.syncMain]);
   });
@@ -817,6 +818,7 @@ describe("crew constants", () => {
           "set_flight_mode",
           "answer_dialog",
           "allow_dependency",
+          "clear_push",
         ],
         here: "head agent: assigns, unblocks, brings you decisions",
       },
@@ -984,6 +986,7 @@ describe("mc tool grants", () => {
       "set_flight_mode",
       "answer_dialog",
       "allow_dependency",
+      "clear_push",
     ]);
     expect(MC_TOOL_GRANTS["read-only"].grantable).toEqual([
       "report_plan",

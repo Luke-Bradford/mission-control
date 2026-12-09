@@ -88,6 +88,7 @@ export const MC_TOOL_NAMES = {
   answerDialog: "answer_dialog",
   setFlightMode: "set_flight_mode",
   allowDependency: "allow_dependency",
+  clearPush: "clear_push",
 } as const;
 
 export type McToolName = (typeof MC_TOOL_NAMES)[keyof typeof MC_TOOL_NAMES];
@@ -178,6 +179,7 @@ export const MC_TOOLS = {
   answerDialog: mcTool(MC_TOOL_NAMES.answerDialog),
   setFlightMode: mcTool(MC_TOOL_NAMES.setFlightMode),
   allowDependency: mcTool(MC_TOOL_NAMES.allowDependency),
+  clearPush: mcTool(MC_TOOL_NAMES.clearPush),
 } as const;
 
 /** The longest commit message and operator question the mc tools take. */
@@ -449,6 +451,23 @@ export const pushReferenceText = (sha: string, what: string): string =>
 /** The refusal's lead: a configured check has not passed on the head being pushed. */
 export const MC_PUSH_CHECKS =
   "Not pushed: the repo's checks have not all passed on this exact commit in the seat's clone.";
+/** The refusal's lead: a push changes .github/** on a superuser repo and waits for FLIGHT's clearance. */
+export const MC_PUSH_HOLD =
+  "Not pushed yet: the push changes .github/** and waits for FLIGHT's clearance.";
+export const pushHoldText = (sha: string, files: readonly string[]): string =>
+  `${MC_PUSH_HOLD} Commit ${sha.slice(0, 7)} changes ${files.join(", ")}. FLIGHT has the diff and releases it with ${MC_TOOL_NAMES.clearPush}; nothing reaches GitHub until then. The push is tried again on its own.`;
+/** The message FLIGHT gets for a held push: the diff it is asked to clear. */
+export const pushHoldFlightText = (
+  call: string,
+  sha: string,
+  runId: string,
+  diff: string,
+): string =>
+  `${call}'s push of ${sha.slice(0, 7)} changes workflow files and is held. Read the diff, then clear it with ${MC_TOOL_NAMES.clearPush} { runId: "${runId}", sha: "${sha}" } or send the seat a fix.\n\n${diff}`;
+export const pushClearedText = (call: string, sha: string): string =>
+  `Cleared ${call}'s push of ${sha.slice(0, 7)} to change workflow files; the engine pushes it on its next pass. Recorded in Decided without you.`;
+export const pushClearedDecision = (call: string, sha: string): string =>
+  `Cleared ${call}'s push of ${sha.slice(0, 7)} changing .github/**`;
 /** What `mc push` found for one configured check on the pushed head. */
 export type CheckState = "missing" | "failed";
 const CHECKS_ADVICE =

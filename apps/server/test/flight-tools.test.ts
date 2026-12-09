@@ -204,6 +204,7 @@ import { stageReviewEvidence } from "../src/pr-evidence/review.ts";
 import { type PrEvidenceStore, prEvidenceStore } from "../src/pr-evidence/store.ts";
 import { clearDependencyStateCache } from "../src/queue/dependencies.ts";
 import { runDependencyAllowance } from "../src/repo/dependency-allowance.ts";
+import { clearedPushes } from "../src/repo/push-clearance.ts";
 import { externalReviewKey } from "../src/review/external.ts";
 import type { Cmux } from "../src/runtime/cmux.ts";
 import {
@@ -1785,6 +1786,7 @@ describe("tool list", () => {
       "end_run",
       "accept_ruling",
       "allow_dependency",
+      "clear_push",
       "sync_main",
       "create_ticket",
       "comment_ticket",
@@ -4192,6 +4194,43 @@ describe("accept_ruling", () => {
 
   it("takes no extra arguments", async () => {
     expect((await call("accept_ruling", A({ seat: "guido-1" }))).isError).toBe(true);
+  });
+});
+
+describe("clear_push", () => {
+  const SHA = "a".repeat(40);
+  const A = (over: Record<string, unknown> = {}) => ({
+    runId: "r-g",
+    sha: SHA,
+    basis: "read the workflow diff; no secrets, no new trigger",
+    ...over,
+  });
+  beforeEach(() => {
+    live("guido-1", "r-g", { ticket: "mc#7" });
+  });
+
+  it("clears the run's newest head, and logs the decision", async () => {
+    store.addRunCommit({ runId: "r-g", repoId: "mc", branch: "feature/7-x", sha: SHA, at: 1 });
+    const r = await call("clear_push", A());
+    expect(r.isError).toBeUndefined();
+    expect(clearedPushes(store, "r-g")).toEqual([SHA]);
+    expect(store.flightDecisions(0, 10)[0]).toMatchObject({
+      targetRunId: "r-g",
+      decision: `Cleared GUIDO-1's push of ${SHA.slice(0, 7)} changing .github/**`,
+    });
+  });
+
+  it("refuses a head that is not the run's newest commit", async () => {
+    store.addRunCommit({
+      runId: "r-g",
+      repoId: "mc",
+      branch: "feature/7-x",
+      sha: "b".repeat(40),
+      at: 1,
+    });
+    const r = await call("clear_push", A());
+    expect(r.isError).toBe(true);
+    expect(clearedPushes(store, "r-g")).toEqual([]);
   });
 });
 

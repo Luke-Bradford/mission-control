@@ -109,6 +109,7 @@ export const FLIGHT_TOOLS: readonly McToolName[] = [
   MC_TOOL_NAMES.setFlightMode,
   MC_TOOL_NAMES.answerDialog,
   MC_TOOL_NAMES.allowDependency,
+  MC_TOOL_NAMES.clearPush,
 ];
 
 /**

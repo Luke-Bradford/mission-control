@@ -5,6 +5,7 @@ import {
   crewCliArgs,
   grantDecisionText,
   grantedPath,
+  isWorkflowPath,
   pathGrantProblem,
   pathsNeedingGrant,
   protectedFileRules,
@@ -194,5 +195,34 @@ describe("seatGrantedPath", () => {
     expect(
       seatGrantedPath([".github/workflows/x.yml"], ".github/workflows/x.yml", true, [".github/**"]),
     ).toBe(true);
+  });
+});
+
+describe("workflow paths on a superuser repo", () => {
+  it("refuses a path with a dot segment", () => {
+    for (const p of [
+      ".github/../package.json",
+      ".github/workflows/../../package.json",
+      ".github/./x.yml",
+    ]) {
+      expect(isWorkflowPath(p)).toBe(false);
+      expect(seatGrantedPath([], p, true)).toBe(false);
+    }
+    expect(isWorkflowPath(".github/workflows/x.yml")).toBe(true);
+  });
+
+  it("needs no grant for a ticket Paths line under .github when the repo is open", () => {
+    const paths = [".github/workflows/x.yml", "package.json"];
+    expect(pathsNeedingGrant(["apps/server"], paths)).toEqual(paths);
+    expect(pathsNeedingGrant(["apps/server"], paths, [], true)).toEqual(["package.json"]);
+    // a repo's own protected-file rule over .github still needs a grant
+    expect(pathsNeedingGrant(["apps/server"], paths, [".github/**"], true)).toEqual(paths);
+    expect(pathsNeedingGrant(["apps/server"], ["x/../.github/a.yml"], [], true)).toHaveLength(1);
+  });
+
+  it("does not call a workflow file ungrantable on an open repo", () => {
+    expect(pathGrantProblem(".github/workflows/x.yml")).not.toBeNull();
+    expect(pathGrantProblem(".github/workflows/x.yml", [], false, true)).toBeNull();
+    expect(pathGrantProblem(".husky/pre-commit", [], false, true)).not.toBeNull();
   });
 });

@@ -94,6 +94,7 @@ import {
   liftPark,
   localNotDeletedText,
   MC_PUSH_CHECKS,
+  MC_PUSH_HOLD,
   MC_RUN_ENDED,
   MC_SYNC_DIRTY,
   MC_SYNC_NOT_WORKING,
@@ -1839,6 +1840,11 @@ export function createEngine(deps: EngineDeps): Engine {
             // running checks makes no commit, so the push clock starts over: a full window from the message
             cur.pushStartedAt = at;
           }
+          return;
+        }
+        if (!r.ok && r.text.startsWith(MC_PUSH_HOLD)) {
+          // FLIGHT has the diff: the push waits for its clearance and is tried again each pass
+          cur.lastRefusal = r.text;
           return;
         }
         if (!r.ok) return refused(r);

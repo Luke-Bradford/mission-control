@@ -80,6 +80,7 @@ import {
   MC_PR_UNCLOSED,
   MC_PUSH_CHECKS,
   MC_PUSH_FAILED,
+  MC_PUSH_HOLD,
   MC_PUSH_MERGE,
   MC_PUSH_NO_COMMIT,
   MC_PUSH_ROOT,
@@ -109,6 +110,7 @@ import {
   prNotRunsText,
   prSecretText,
   pushChecksText,
+  pushHoldText,
   pushPrDoneText,
   type ReviewFinding,
   RUN_NOTES_SAVED,
@@ -143,6 +145,7 @@ import {
 import { readPlanAsset } from "../src/plans/assets.ts";
 import { addedDependencies, allowRunDependencies } from "../src/repo/dependency-allowance.ts";
 import { setRunPathGrants } from "../src/repo/path-grants.ts";
+import { clearPush } from "../src/repo/push-clearance.ts";
 import { externalReviewKey } from "../src/review/external-key.ts";
 import { CREW_GIT_SLOW_MS, MC_MERGE_AUTHOR } from "../src/runtime/checkouts.ts";
 import { crewGit } from "../src/runtime/git.ts";
@@ -3163,6 +3166,67 @@ describe("push and draft_pr", () => {
         ],
       ]);
       expect(remoteTip("main")).toBe(git(clone, "rev-parse", "main").trim());
+    });
+
+    describe("a change to .github/**", () => {
+      const open = (): McTool[] => {
+        const c = config();
+        if (c.repos[0]) c.repos[0].flightPowers = "superuser";
+        return ts({ config: c });
+      };
+      const commitWorkflow = async (t: McTool[]) => {
+        write(".github/workflows/x.yml", "on: push\n");
+        const r = await tool("commit", t).call(CTX, { message: "ci: x" });
+        expect(r.text).toMatch(/^Committed /);
+        return head();
+      };
+
+      it("is held on a superuser repo until FLIGHT clears that head, and sends nothing meanwhile", async () => {
+        const t = open();
+        const sha = await commitWorkflow(t);
+        const r = await push(t);
+        expect(r).toEqual({ text: pushHoldText(sha, [".github/workflows/x.yml"]), isError: true });
+        expect(r.text.startsWith(MC_PUSH_HOLD)).toBe(true);
+        expect(remoteTip()).toBeNull();
+        expect(store.runPush(RUN)).toBeNull();
+        // FLIGHT is shown the diff, once per head
+        await push(t);
+        const asked = store.comms(0).filter((m) => m.text.includes("is held"));
+        expect(asked).toHaveLength(1);
+        expect(asked[0]?.text).toContain("+++ b/.github/workflows/x.yml");
+        expect(asked[0]?.text).toContain(`clear_push { runId: "${RUN}", sha: "${sha}" }`);
+      });
+
+      it("goes out once FLIGHT cleared that exact head, and a later commit is held again", async () => {
+        const t = open();
+        const sha = await commitWorkflow(t);
+        clearPush(store, RUN, sha);
+        expect(await push(t)).toEqual({ text: `Pushed ${sha.slice(0, 7)} to ${BRANCH}.` });
+        expect(remoteTip()).toBe(sha);
+        write(".github/workflows/x.yml", "on: [push, pull_request]\n");
+        await tool("commit", t).call(CTX, { message: "ci: y" });
+        const next = head();
+        expect((await push(t)).isError).toBe(true);
+        expect(remoteTip()).toBe(sha);
+        expect(next).not.toBe(sha);
+      });
+
+      it("holds a differently cased folder too, and lets a change elsewhere through", async () => {
+        const t = open();
+        write(".GitHub/workflows/y.yml", "on: push\n");
+        await tool("commit", t).call(CTX, { message: "ci: y" });
+        expect((await push(t)).text.startsWith(MC_PUSH_HOLD)).toBe(true);
+        const plain = await commitOk("apps/a.ts", "a2\n");
+        expect((await push(t)).text.startsWith(MC_PUSH_HOLD)).toBe(true);
+        expect(remoteTip()).toBeNull();
+        expect(plain).toBe(head());
+      });
+
+      it("is not held when the change is outside .github", async () => {
+        const t = open();
+        const sha = await commitOk("apps/a.ts", "a2\n");
+        expect(await push(t)).toEqual({ text: `Pushed ${sha.slice(0, 7)} to ${BRANCH}.` });
+      });
     });
 
     it("refuses a push to a branch whose PR merged or closed, naming the PR, and sends nothing", async () => {
