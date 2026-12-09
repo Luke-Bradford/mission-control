@@ -1261,6 +1261,14 @@ describe("takeNext", () => {
       expect(flightEndHolds(store, REPO, 59)).toBe(true);
     });
 
+    it("holds the ticket when the PR's row was already evicted before FLIGHT ended the run", () => {
+      ended();
+      store.sweepPullRequests(REPO, [], NOW + 1);
+      expect(store.pullRequests(REPO)).toEqual([]);
+      holdAfterFlightEnd(store, defined(store.run("r-old")), NOW);
+      expect(flightEndHolds(store, REPO, 59)).toBe(true);
+    });
+
     it("holds nothing for a run with no open PR", () => {
       ended();
       store.upsertPullRequests(REPO, [openPr("merged")], NOW);

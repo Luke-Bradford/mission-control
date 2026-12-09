@@ -96,8 +96,8 @@ describe("repoProfiles", () => {
     expect(shopApp?.budget).toEqual({
       boardPerHour: 480,
       sweepPerHour: 2010,
-      flowPerHour: 18,
-      totalPerHour: 2508,
+      flowPerHour: 28,
+      totalPerHour: 2518,
     });
     expect(ae?.loops).toEqual([]);
     // No needsYouLabels configured: the collector's default is one label.
@@ -200,7 +200,7 @@ describe("repoPreview", () => {
       loops: [],
     });
     // New repo, default labels (1): 60 * (3 + 3 + 1 + 1 + 1) = 540, sweep 2010, flow 2 * 13 + 5 * 4.
-    expect(p.budget.totalPerHour).toBe(540 + 2010 + 26 + 20);
+    expect(p.budget.totalPerHour).toBe(540 + 2010 + 26 + 10 + 20);
     const now = repoProfiles(config(), store).reduce((n, r) => n + r.budget.totalPerHour, 0);
     expect(p.budgetNow).toBe(now);
   });

@@ -118,7 +118,7 @@ export interface HeldRange {
 export const HUB_UPDATE_HELD_KEY = "hub-update-held";
 /** An Update only a person can run (a shortcut in the change, pnpm, a checkout off main): the operator's at once. */
 export const HUB_UPDATE_PERSON_KEY = "hub-update-person";
-/** Setting: when the current held Update was first held. Kept and cleared with the note; no timer reads it. */
+/** Setting: when the current held Update was first held. Kept and cleared with the note; FLIGHT's wake reads it (heldUpdateSince). */
 export const HUB_UPDATE_HELD_SINCE = "hub-update-held-since";
 /** A held Update that has not been handled in this time wakes FLIGHT once more. */
 export const FLIGHT_UPDATE_WAKE_MS = 5 * 60_000;
@@ -126,6 +126,15 @@ export const FLIGHT_UPDATE_WAKE_MS = 5 * 60_000;
 export const HUB_UPDATE_HELD_STARTS = "hub-update-held-starts";
 /** Setting: the `at` of the held note FLIGHT was woken for, so a hub restart does not wake it again. Cleared with the note. */
 export const HUB_UPDATE_WOKEN = "hub-update-woken";
+
+/**
+ * The seat whose work stops an Update from FLIGHT (a seat or RETRO working, other than FLIGHT's
+ * own seat), or undefined when the crew is idle. `POST /api/update` and FLIGHT's wake share it.
+ */
+export const updateBlockedBy = <T extends { seatId: string }>(
+  busy: readonly T[],
+  actorSeatId: string | undefined,
+): T | undefined => busy.find((b) => b.seatId !== actorSeatId);
 
 /**
  * When this wait for an Update began: HUB_UPDATE_HELD_SINCE, which a range that grows leaves

@@ -3868,7 +3868,7 @@ describe("FLIGHT settles a ruling", () => {
     },
   );
 
-  // an optional check never holds a crew PR, on a moved head or on the ruled one
+  // a pending optional check never holds a crew PR on a moved head; a failing one does, on a moved head or the ruled one
   const optional = (state: "pending" | "failing", headSha?: string) => {
     const repo = config.repos[0];
     if (repo === undefined) throw new Error("missing repo");

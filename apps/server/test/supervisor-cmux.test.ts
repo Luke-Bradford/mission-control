@@ -153,6 +153,22 @@ async function started(
 }
 
 describe("a Claude run in cmux", () => {
+  it("closes an unlisted pane when supervisor reconciliation runs (the control for the app-pane test)", async () => {
+    fakeCmux({
+      workspaces: [
+        { id: "seat", ref: "workspace:2", name: "guido-1 · mc", cwd: clone, command: "zsh" },
+      ],
+      panels: [
+        { id: "session", workspace_id: "seat", type: "terminal" },
+        { id: "live-app", workspace_id: "seat", type: "terminal" },
+      ],
+    });
+    store.setSetting("cmux.seat-workspaces", JSON.stringify({ "guido-1": "seat" }));
+    store.setSetting(cmuxSeatWorkspaceKey("guido-1"), "seat");
+    const { sup } = make({ cmuxState: stateFile(), appLayout: () => ({}) });
+    await sup.reconcileCmuxWorkspaces?.();
+    expect(cmuxState().closedSurfaces ?? []).toContain("live-app");
+  });
   it("keeps a live app pane when supervisor reconciliation runs", async () => {
     fakeCmux({
       workspaces: [

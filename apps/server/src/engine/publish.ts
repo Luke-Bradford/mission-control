@@ -353,6 +353,8 @@ const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 /** The ticket's last reopen, if any: the merge step leaves a ticket reopened since the merge open. */
 const REOPENED_QUERY =
   "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){issue(number:$number){timelineItems(itemTypes:[REOPENED_EVENT],last:1){nodes{...on ReopenedEvent{createdAt}}}}}}";
+/** The close step's refusal when GitHub gives no merge time for a PR whose ticket was reopened. */
+const MERGE_TIME_UNREAD = "gh pr view gave no merge time for the ticket's PR";
 /** The close step's refusal when GitHub says the ticket was reopened but gives no time for it. */
 const REOPEN_UNREAD = "gh api graphql gave no time for the ticket's reopening";
 /** `v` at `keys`, or undefined where a step is not an object. */
@@ -2477,6 +2479,9 @@ export function createPublisher(deps: McToolsDeps): Publisher {
       );
       if (isRefusal(view)) return view;
       if (view.state !== "OPEN") return { ok: true };
+      // no readable merge time: the reopening cannot be compared with it, so never close on a guess
+      if (prNumber !== null && mergedAt === null && view.stateReason === "REOPENED")
+        return transient(MERGE_TIME_UNREAD);
       if (mergedAt !== null && view.stateReason === "REOPENED") {
         // someone reopened the ticket after the merge closed it: it stays open, however often
         // this step runs again

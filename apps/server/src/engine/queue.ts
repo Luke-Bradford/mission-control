@@ -89,7 +89,11 @@ function openPrOf(store: Store, run: Run): number | null {
   if (parsed === null) return null;
   const [, repoId = "", n = ""] = parsed;
   const own = run.loop?.prNumber ?? null;
-  if (own !== null && store.pullRequest(repoId, own)?.state === "open") return own;
+  if (own !== null) {
+    const row = store.pullRequest(repoId, own);
+    // a row the sweep evicted is no proof of a close: the run's own PR still holds the ticket
+    if (row === null || row.state === "open") return own;
+  }
   return (
     store.pullRequestsClosingTicket(repoId, Number(n)).find((p) => p.state === "open")?.number ??
     null

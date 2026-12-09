@@ -40,6 +40,8 @@ export const FLOW_TIMELINE_MAX_PAGES = 5;
  * events (nearly none do); an allowance, not a bound.
  */
 export const FLOW_LONG_TIMELINES = 5;
+/** A flow run may retry this many split batch queries before keeping its cached figures for the hour. */
+export const FLOW_SPLIT_RETRY_CAP = 10;
 
 /** Additive single-select fields on the GitHub Project; the existing Status field is never touched. */
 export const STAGE_FIELD = "Stage";

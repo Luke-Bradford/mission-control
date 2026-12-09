@@ -207,6 +207,7 @@ let endCalls: string[];
 let statusCalls: number;
 let startFails: string | null;
 let sendFails = false;
+let busySeats: { seatId: string; state: "running" }[] = [];
 let facts: SeatFacts | null;
 /** What the supervisor's `sessionAlive` answers for FLIGHT. */
 let alive: boolean | null;
@@ -308,7 +309,7 @@ const makeWatch = (
         listener = fn;
         return () => {};
       },
-      busy: () => [],
+      busy: () => busySeats,
       seatFacts: () => facts,
       startWatch: async (seatId, opts) => {
         startCalls.push({ seatId, first: opts?.first });
@@ -366,6 +367,7 @@ beforeEach(() => {
   statusCalls = 0;
   startFails = null;
   sendFails = false;
+  busySeats = [];
   facts = null;
   alive = null;
   resumeCalls = [];
@@ -1933,6 +1935,31 @@ describe("the FLIGHT watcher", () => {
     nowMs += 5 * MIN;
     await watch.check();
     expect(startCalls).toHaveLength(2);
+  });
+
+  it("starts FLIGHT again for a pending hub-start notice even when no fact changed (#2557)", async () => {
+    liveCrew();
+    let pending: string | null = null;
+    makeWatch({
+      startupNotice: () => pending,
+      clearStartupNotice: () => {
+        pending = null;
+      },
+    });
+    noFlight();
+    await watch.check();
+    expect(startCalls).toHaveLength(1);
+    noFlight();
+    nowMs += 5 * MIN;
+    await watch.check();
+    expect(startCalls).toHaveLength(1);
+    pending = "The hub restarted itself after its watchdog found: spawn EBADF.";
+    noFlight();
+    nowMs += 5 * MIN;
+    await watch.check();
+    expect(startCalls).toHaveLength(2);
+    expect(startCalls[1]?.first).toContain("watchdog found: spawn EBADF");
+    expect(pending).toBeNull();
   });
 
   it("a retiring watch seat is not FLIGHT; a retiring build seat is not free", () => {
@@ -5766,6 +5793,35 @@ describe("a held Update nobody has run", () => {
   /** Auto-Update holds a range beyond the page and docs, as it does on each check. */
   const holdRange = (commits: string[]) =>
     createHeldUpdateNote(store, bus)({ commits, paths: ["apps/server/src/main.ts"] });
+
+  it("does not wake FLIGHT for a held Update while a seat works, and wakes it once when the crew is idle", async () => {
+    liveCrew();
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    busySeats = [{ seatId: "guido-1", state: "running" }];
+    const heldAt = nowMs;
+    holdUpdate();
+    await advanceTo(heldAt + FLIGHT_BATCH_MS + 2 * FLIGHT_UPDATE_WAKE_MS);
+    expect(updateWakes()).toHaveLength(0);
+    // the seat stops: POST /api/update would now accept, so FLIGHT hears of it once
+    busySeats = [];
+    listener?.({ kind: "idle", seatId: "guido-1", runId: "r-guido", resumed: false });
+    await advanceTo(nowMs + FLIGHT_BATCH_MS + FLIGHT_UPDATE_WAKE_MS);
+    expect(updateWakes()).toHaveLength(1);
+  });
+
+  it("wakes FLIGHT once for a held Update when the crew is idle", async () => {
+    liveCrew();
+    watch.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const heldAt = nowMs;
+    holdUpdate();
+    await advanceTo(heldAt + FLIGHT_UPDATE_WAKE_MS + 20_000);
+    expect(updateWakes()).toHaveLength(1);
+    // a second wake would come a debounce or a tick later: look past both
+    await advanceTo(nowMs + FLIGHT_BATCH_MS + FLIGHT_UPDATE_WAKE_MS);
+    expect(updateWakes()).toHaveLength(1);
+  });
 
   it("keeps the first deadline when the waiting range grows before it", async () => {
     liveCrew();

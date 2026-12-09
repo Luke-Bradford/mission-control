@@ -88,7 +88,6 @@ export const CMUX_TRUST_STUCK =
   "Claude waited at its folder-trust prompt and the hub could not answer it";
 /** The file in the run's folder the launcher writes Claude's pid to. */
 export const CMUX_PID_FILE = "claude.pid";
-/** The launcher's record of Claude's exit status, before it returns to the seat shell. */
 /** The launcher script, and FLIGHT's secret environment it sources and removes, in the run's folder. */
 export const CMUX_LAUNCHER_FILE = "launch.zsh";
 export const CMUX_ENV_FILE = "env";

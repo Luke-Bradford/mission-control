@@ -136,6 +136,7 @@ import {
   heldStarts,
   heldUpdateSince,
   startsHeldText,
+  updateBlockedBy,
 } from "../update.ts";
 import { trustedAuthor } from "./collaborators.ts";
 import { controllerDecisions } from "./controller-decisions.ts";
@@ -1648,7 +1649,7 @@ export function flightState(i: {
     memory: store.flightMemoryTitles(session.repoId),
     retrospective: pendingRetrospective(store, session.repoId, now, tz),
     ...auditOf(store, session.repoId),
-    ...heldUpdateOf(store, now),
+    ...heldUpdateOf(store, now, updateBlockedBy(busy, found?.seat.id) !== undefined),
     ...(planned.length > 0 ? { planned } : {}),
     wake: withCovered(
       wakeInputs({
@@ -1870,9 +1871,15 @@ export function flightWake(
 }
 
 /** The `heldUpdate` key of FLIGHT's state: set once the held Update has waited its 5 minutes, until FLIGHT is woken for it. */
-const heldUpdateOf = (store: Store, now: number): Pick<TeamsDigestState, "heldUpdate"> => {
+const heldUpdateOf = (
+  store: Store,
+  now: number,
+  blocked: boolean,
+): Pick<TeamsDigestState, "heldUpdate"> => {
   const note = store.notes().find((n) => n.key === HUB_UPDATE_HELD_KEY);
   if (note === undefined) return {};
+  // POST /api/update would refuse while a seat works: FLIGHT is woken when the crew goes idle
+  if (blocked) return {};
   // one wait, however often its range grows: the deadline and the wake marker both count from its start
   const since = heldUpdateSince(store, note);
   if (now - since < FLIGHT_UPDATE_WAKE_MS) return {};

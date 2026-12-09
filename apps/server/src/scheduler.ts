@@ -980,7 +980,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   const TIMED_STATES: readonly HudState[] = ["running", "stalled", "waiting"];
   const afterLoopTick = () => {
     // a caller that cannot say who watches (a unit test) reads eagerly
-    const inputs = deps.hasViewClients !== undefined ? stateInputs(config, store) : null;
+    const inputs = deps.hasViewClients !== undefined ? stateInputs(config, store, now()) : null;
     // an agent no longer configured keeps its last event, and no row of it changes
     const agents = configuredAgents(config);
     const configured = new Set(agents.map((a) => a.id));

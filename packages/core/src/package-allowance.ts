@@ -434,7 +434,8 @@ export function lockfileProblems(
           !isObject(resolution) ||
           Object.keys(resolution).length !== 1 ||
           !Object.hasOwn(resolution, "integrity") ||
-          typeof resolution.integrity !== "string"
+          typeof resolution.integrity !== "string" ||
+          resolution.integrity.trim() === ""
         ) {
           problems.push(`adds packages ${id} with an unsafe resolution`);
         }
