@@ -1,7 +1,7 @@
 /** Keeps a live seat's development app in panes of that seat's cmux workspace. */
 import {
-  PNPM_STORE_ENV,
   APP_PORT_BLOCK,
+  PNPM_STORE_ENV,
   renderAppPorts,
   SESSION_APP_HEALTH_STATUS_KEY,
   SESSION_APP_STATUS_KEY,
@@ -449,15 +449,15 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
             failedRestarts.delete(seatId);
           })
           .catch((error) => {
-          // a restart that failed to start keeps its time: the next start is still inside the window
-          if (restartedAt !== undefined) failedRestarts.set(seatId, restartedAt);
-          const said = `Could not start ${seatId}'s app panes: ${String(error)}`;
-          const run = runOf(seatId) ?? "";
-          const logged = startFailures.get(seatId) ?? { run, causes: new Set<string>() };
-          if (!logged.causes.has(said)) deps.log?.(said);
-          logged.causes.add(said);
-          startFailures.set(seatId, logged);
-        });
+            // a restart that failed to start keeps its time: the next start is still inside the window
+            if (restartedAt !== undefined) failedRestarts.set(seatId, restartedAt);
+            const said = `Could not start ${seatId}'s app panes: ${String(error)}`;
+            const run = runOf(seatId) ?? "";
+            const logged = startFailures.get(seatId) ?? { run, causes: new Set<string>() };
+            if (!logged.causes.has(said)) deps.log?.(said);
+            logged.causes.add(said);
+            startFailures.set(seatId, logged);
+          });
       for (const seat of deps.seats()) {
         // a repository with no app commands has nothing to start
         if (!repoOf(seat.repoId)?.commands.length) continue;

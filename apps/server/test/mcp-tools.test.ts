@@ -4421,7 +4421,9 @@ describe("push and draft_pr", () => {
       ghState(view());
       const out = await edit("Stage 2.\n\nPart of #42.\n\nCloses #42.");
       expect(out).toMatchObject({ isError: true });
-      expect(out.text).toContain("Not edited: this PR says it is a slice but also closes its ticket");
+      expect(out.text).toContain(
+        "Not edited: this PR says it is a slice but also closes its ticket",
+      );
       expect(edits()).toHaveLength(0);
     });
 

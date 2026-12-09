@@ -17,10 +17,22 @@ describe("closedReader's dependency-state cache", () => {
     const fetchTicket = vi.fn(async () => ({ state: "closed" }));
     const first = await closedReader(none, repo, fetchTicket, BODY, 1000);
     expect(first(5)).toBe(true);
-    const inside = await closedReader(none, repo, fetchTicket, BODY, 1000 + DEPENDENCY_STATE_TTL_MS - 1);
+    const inside = await closedReader(
+      none,
+      repo,
+      fetchTicket,
+      BODY,
+      1000 + DEPENDENCY_STATE_TTL_MS - 1,
+    );
     expect(inside(5)).toBe(true);
     expect(fetchTicket).toHaveBeenCalledTimes(1);
-    const expired = await closedReader(none, repo, fetchTicket, BODY, 1000 + DEPENDENCY_STATE_TTL_MS);
+    const expired = await closedReader(
+      none,
+      repo,
+      fetchTicket,
+      BODY,
+      1000 + DEPENDENCY_STATE_TTL_MS,
+    );
     expect(expired(5)).toBe(true);
     expect(fetchTicket).toHaveBeenCalledTimes(2);
   });

@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import {
   type AccountId,
   type AgentId,
+  APP_COMMANDS_MAX,
   AUDIT_EVERY_HOURS_MAX,
   AUDIT_EVERY_HOURS_MIN,
   type AuditThresholds,
@@ -40,7 +41,6 @@ import {
   ROLE_PROMPT,
   ROLE_PROMPT_DIR,
   type RoleDef,
-  APP_COMMANDS_MAX,
   renderAppPorts,
   resolveSeatDef,
   SANDBOX_DENY_READ_HOME,

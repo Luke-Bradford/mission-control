@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   COLUMN_STATE,
   FLOW_BATCH,
-  FLOW_SPLIT_RETRY_CAP,
   FLOW_LONG_TIMELINES,
+  FLOW_SPLIT_RETRY_CAP,
   FLOW_TIMELINE_MAX_PAGES,
   GITHUB_POINTS_PER_HOUR,
   githubBudget,

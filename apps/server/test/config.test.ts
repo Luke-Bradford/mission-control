@@ -1695,9 +1695,10 @@ describe("guard config", () => {
 
   it("refuses more app commands than a seat's port block holds", () => {
     const entries = (n: number) =>
-      Array.from({ length: n }, () => "      - command: pnpm dev\n        url: http://127.0.0.1:$PORT").join(
-        "\n",
-      );
+      Array.from(
+        { length: n },
+        () => "      - command: pnpm dev\n        url: http://127.0.0.1:$PORT",
+      ).join("\n");
     const withApps = (n: number) =>
       text.replace(FULL_SUITE_BLOCK, `${FULL_SUITE_BLOCK}\n    app_commands:\n${entries(n)}`);
     expect(parse(withApps(9)).repos[2]?.appCommands).toHaveLength(9);
