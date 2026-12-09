@@ -380,6 +380,8 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
   };
   /** One start at a time per seat: a second caller (a tick, a manual start) shares the first's result. */
   const startsInFlight = new Map<string, Promise<void>>();
+  /** When a restart's start failed, by seat: the retry keeps that restart's five-minute window. */
+  const failedRestarts = new Map<string, number>();
   const start = (seatId: string, restartedAt?: number): Promise<void> => {
     const inFlight = startsInFlight.get(seatId);
     if (inFlight) return inFlight;
@@ -441,7 +443,13 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
       for (const [seatId, logged] of startFailures)
         if (runOf(seatId) !== logged.run) startFailures.delete(seatId);
       const tryStart = (seatId: string, restartedAt?: number) =>
-        start(seatId, restartedAt).catch((error) => {
+        start(seatId, restartedAt)
+          .then(() => {
+            failedRestarts.delete(seatId);
+          })
+          .catch((error) => {
+          // a restart that failed to start keeps its time: the next start is still inside the window
+          if (restartedAt !== undefined) failedRestarts.set(seatId, restartedAt);
           const said = `Could not start ${seatId}'s app panes: ${String(error)}`;
           const run = runOf(seatId) ?? "";
           const logged = startFailures.get(seatId) ?? { run, causes: new Set<string>() };
@@ -452,7 +460,8 @@ export function createCrewApps(deps: CrewAppsDeps): CrewApps {
       for (const seat of deps.seats()) {
         // a repository with no app commands has nothing to start
         if (!repoOf(seat.repoId)?.commands.length) continue;
-        if (!running.has(seat.id) && !stopped.has(seat.id)) await tryStart(seat.id);
+        if (!running.has(seat.id) && !stopped.has(seat.id))
+          await tryStart(seat.id, failedRestarts.get(seat.id));
       }
       // a snapshot: a restart adds a new entry, which waits for the next tick
       for (const [seatId, app] of [...running]) {

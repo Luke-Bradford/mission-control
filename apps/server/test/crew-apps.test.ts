@@ -459,6 +459,33 @@ describe("crew apps", () => {
     await apps.tick();
     expect(pane.newPane).toHaveBeenCalledTimes(4);
   });
+  it("keeps the five-minute throttle when the restart attempt itself fails", async () => {
+    let at = 0;
+    const pane = cmux();
+    const log = vi.fn();
+    const apps = createCrewApps({
+      cmux: pane,
+      repos: () => [{ id: "ebull", commands: CREW_APP_DEFAULTS.ebull ?? [] }],
+      seats: () => [seat],
+      now: () => at,
+      probe: vi.fn().mockResolvedValue(false),
+      log,
+    });
+    await apps.start(seat.id);
+    pane.readPane.mockRejectedValue(new Error("pane is gone"));
+    pane.newPane.mockRejectedValueOnce(new Error("cmux is busy"));
+    await apps.tick();
+    // the next tick starts the panes again; they die once more inside the window
+    at = 1000;
+    pane.readPane.mockResolvedValue("");
+    await apps.tick();
+    const opened = pane.newPane.mock.calls.length;
+    pane.readPane.mockRejectedValue(new Error("pane is gone"));
+    at = 2000;
+    await apps.tick();
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("an app stopped again right after"));
+    expect(pane.newPane).toHaveBeenCalledTimes(opened);
+  });
   it("adopts persisted panes after the hub restarts instead of opening duplicate ports", async () => {
     const pane = cmux();
     const state = {

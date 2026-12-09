@@ -333,6 +333,20 @@ describe("lockfileProblems", () => {
     ]);
   });
 
+  it("refuses a new package record whose integrity is blank", () => {
+    const deps = { hyparquet: { specifier: "1.33.2", version: "1.33.2" } };
+    const before = lock({}, {});
+    for (const integrity of ["", "   "]) {
+      const grown = {
+        ...lock(deps, { "hyparquet@1.33.2": { resolution: { integrity } } }),
+        snapshots: { "hyparquet@1.33.2": {} },
+      };
+      expect(lockfileProblems(before, grown, [HYP])).toEqual([
+        "adds packages hyparquet@1.33.2 with an unsafe resolution",
+      ]);
+    }
+  });
+
   it("refuses a changed or removed package record, and accepts new ones", () => {
     const deps = { hyparquet: { specifier: "1.33.2", version: "1.33.2" } };
     const packages = { "zod@4.1.0": { resolution: { integrity: "sha512-good" } } };
