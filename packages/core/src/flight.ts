@@ -676,6 +676,9 @@ export const passNeedsBriefText = (id: number): string =>
   `Not passed: a seat's question reaches the operator only with your brief. Call mc brief_item { key: "ask:${id}", for: "operator", ask, assessment, recommendation, options?, basis }.`;
 export const answerMessageText = (answer: string): string => `FLIGHT answers: ${answer}`;
 export const notSentText = (why: string): string => `Not sent: ${why}`;
+/** FLIGHT sent this seat's current run the same text already (#2557). */
+export const alreadySentText = (call: string): string =>
+  `Not sent: you already sent ${call} that exact message on its current run. Wait for its reply, or say something new.`;
 export const answeredText = (call: string): string => `Answered ${call}.`;
 /** FLIGHT's answer a cmux prompt has not typed yet: stored, and the question closes once typed. */
 export const answerQueuedText = (call: string): string =>
