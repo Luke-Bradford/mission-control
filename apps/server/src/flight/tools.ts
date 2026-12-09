@@ -2931,7 +2931,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
       at: now(),
     };
     if (structured.for === "operator") {
-      const problem = completeBriefError(candidate);
+      const problem = completeBriefError(candidate, true);
       if (problem) return fail(problem);
     }
     const ids = (options ?? []).flatMap((o) => (o.id ? [o.id] : []));

@@ -87,7 +87,7 @@ export function DecisionFacts({
         <p className="s qtext">
           {why ? (
             <>
-              <b>{WHY_OPERATOR_LABEL[why.kind]}.</b> {why.explanation}
+              <b>{WHY_OPERATOR_LABEL[why.kind] ?? why.kind}.</b> {why.explanation}
             </>
           ) : (
             "Within FLIGHT's standing authority"

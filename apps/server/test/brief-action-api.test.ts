@@ -156,6 +156,24 @@ const post = (
     payload,
   });
 
+it("2595 still lets the operator answer a brief saved with a reason principle 2 has since retired", async () => {
+  const request = await brief({ kind: "record-decision" });
+  const saved = required(store.briefs().get(KEY));
+  store.addBrief({
+    key: KEY,
+    ...saved,
+    decision: {
+      ...required(saved.decision),
+      whyOperator: { kind: "security-exception" as never, explanation: "Saved before the change." },
+    },
+  });
+  const response = await post(app(), {
+    ...request,
+    briefId: required(store.briefs().get(KEY)?.id),
+  });
+  expect(response.statusCode, response.body).toBe(200);
+});
+
 it("records a displayed floor grant only through the authenticated existing operator route", async () => {
   const request = await brief({
     kind: "floor-grant",
