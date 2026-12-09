@@ -191,6 +191,8 @@ describe("seatGrantedPath", () => {
 
   it("does not open .github over a repo's own protected-file rule", () => {
     expect(seatGrantedPath([], ".github/workflows/x.yml", true, [".github/**"])).toBe(false);
-    expect(seatGrantedPath([".github/workflows/x.yml"], ".github/workflows/x.yml", true, [".github/**"])).toBe(true);
+    expect(
+      seatGrantedPath([".github/workflows/x.yml"], ".github/workflows/x.yml", true, [".github/**"]),
+    ).toBe(true);
   });
 });

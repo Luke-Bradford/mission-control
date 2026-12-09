@@ -2625,7 +2625,10 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
             isProtectedPath(p, extra, workflowsOpen)
           ) {
             kept.push(p);
-          } else if (!seatGrantedPath(grants, p, workflowsOpen, extra) && !pathInArea(seat.area, p)) {
+          } else if (
+            !seatGrantedPath(grants, p, workflowsOpen, extra) &&
+            !pathInArea(seat.area, p)
+          ) {
             const owner = writers.find((w) => pathInArea(w.area, p));
             if (owner === undefined) {
               outside.push(p);
