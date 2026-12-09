@@ -163,7 +163,7 @@ describe("FLIGHT's full profile", () => {
     "cp a.yml .github/workflows/ci.yml",
     "sed -i s/a/b/ .github/workflows/ci.yml",
     "target=.github/workflows/ci.yml; echo x > $target",
-    "t=.github/workflows/ci.yml && cp a.yml ${t}",
+    't=.github/workflows/ci.yml && cp a.yml "$t"',
     "echo x > `echo .github/workflows/ci.yml`",
   ])("a seat's shell write to workflows follows the repo's powers: %s", (command) => {
     expect(ruleOf(bash(command), writer)).toBe("repo-rules");
