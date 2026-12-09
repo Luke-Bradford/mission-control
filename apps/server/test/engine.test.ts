@@ -5179,6 +5179,78 @@ describe("the engine runs reviews", () => {
     expect(h.sent[0]?.text).toContain("The retry loop never ends.");
   });
 
+  it("records a bot round about the code as a quality failure, not a spec failure", async () => {
+    const repo = config.repos[0];
+    if (repo === undefined) throw new Error("missing test repository");
+    repo.review = { kind: "repo-bot", check: "review", verdict: "check" };
+    report();
+    await h.engine.reconcileRun(RUN);
+    const botPr = (summary: string) => ({
+      ci: "passing" as const,
+      checks: [
+        {
+          name: "review",
+          state: "passing" as const,
+          kind: "check" as const,
+          conclusion: "SUCCESS",
+          attempt: 1,
+          url: null,
+        },
+      ],
+      repoBotReview: {
+        actor: "github-actions",
+        sha: SHA,
+        verdict: "changes" as const,
+        blocks: true as const,
+        findings: [{ file: "apps/a.ts", line: 3, summary, scenario: "it breaks", fix: "fix it" }],
+      },
+    });
+    setPr(botPr("[BLOCKING] The retry loop never ends."));
+    await h.engine.reconcileRun(RUN);
+    await h.engine.reconcileRun(RUN);
+    expect(first().verdict).toEqual({ spec: "pass", quality: "fail" });
+    expect(store.findingsOf(first().id).map((x) => x.category)).toEqual(["correctness"]);
+  });
+
+  it("records a bot round that names the ticket as a spec failure", async () => {
+    const repo = config.repos[0];
+    if (repo === undefined) throw new Error("missing test repository");
+    repo.review = { kind: "repo-bot", check: "review", verdict: "check" };
+    report();
+    await h.engine.reconcileRun(RUN);
+    setPr({
+      ci: "passing",
+      checks: [
+        {
+          name: "review",
+          state: "passing",
+          kind: "check",
+          conclusion: "SUCCESS",
+          attempt: 1,
+          url: null,
+        },
+      ],
+      repoBotReview: {
+        actor: "github-actions",
+        sha: SHA,
+        verdict: "changes",
+        blocks: true,
+        findings: [
+          {
+            file: "apps/a.ts",
+            line: 3,
+            summary: "The ticket's done-when line 2 is not delivered.",
+            scenario: "nothing does it",
+            fix: "do it",
+          },
+        ],
+      },
+    });
+    await h.engine.reconcileRun(RUN);
+    await h.engine.reconcileRun(RUN);
+    expect(first().verdict).toEqual({ spec: "fail", quality: "pass" });
+  });
+
   it("parks the run when the configured bot check never appears on the PR", async () => {
     const repo = config.repos[0];
     if (repo === undefined) throw new Error("missing test repository");

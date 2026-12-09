@@ -1101,7 +1101,7 @@ Setup's board action also creates the board's fields and the repo's type labels,
   and the like; "Verdict: NEEDS DISCUSSION" or a `[BLOCKING]` item asks for changes). The GraphQL API the hub reads reports bot logins without the `[bot]` suffix
   (`github-actions`). The bot check is not also a CI gate: a failed check becomes an Important
   finding for the author, and approval plus the remaining green CI skips the crew reviewer. The
-  bot gets at most three blocking rounds before FLIGHT decides. Add these live-config settings for
+  bot gets at most three blocking rounds before FLIGHT decides. Each finding of a round that asked for changes is categorised from the bot's own words (`classifyBotFinding`): `spec` or `scope` when it names the ticket's ask, `test-missing`, `security`, else `correctness`. The round's verdict fails spec only when a finding is about the ticket; otherwise it fails quality, so Audit's spec-failed count is not inflated by code bugs. Add these live-config settings for
   the current repositories:
 
   ```yaml

@@ -1,4 +1,11 @@
-import { checkState, type PrCheck, type PullRequestView, REVIEW_STATUS_CONTEXT } from "@mc/core";
+import {
+  checkState,
+  type FindingCategory,
+  type PrCheck,
+  type PullRequestView,
+  REVIEW_STATUS_CONTEXT,
+  type ReviewVerdict,
+} from "@mc/core";
 import type { CcConfig } from "../config.ts";
 
 export const REPO_BOT_SEAT = "repo-bot";
@@ -108,4 +115,42 @@ export function repoBotCheckMissing(
   if (since === null || now - since < REPO_BOT_CHECK_MISSING_MS) return null;
   const names = [...new Set(checks.map((c) => c.name))].join(", ");
   return `The review check '${review.check}' is not on this PR. Its checks are: ${names}.`;
+}
+
+/** Bot text about the ticket's own ask. Scope is tried first: "out of scope" is the sharper claim. */
+const BOT_SCOPE =
+  /out(?:side)? (?:of )?(?:the )?(?:ticket|scope)|beyond (?:the )?(?:ticket|scope)|scope creep|unrequested|not asked for/i;
+const BOT_SPEC =
+  /done[- ]when|acceptance criteri|\bticket\b|\bthe (?:issue|spec|requirement)s?\b|requirement (?:is |was )?(?:not|missing)|not (?:delivered|implemented)/i;
+const BOT_TEST =
+  /\b(?:no|missing|lacks?|without|untested|not covered by) (?:\w+ )?tests?\b|\btest coverage\b|\buntested\b/i;
+const BOT_SECURITY =
+  /\b(?:injection|xss|csrf|vulnerab|secret|credential|auth(?:entication|orization)?\b|sanitis|sanitiz)/i;
+
+/**
+ * The category of one repo-bot finding, from the bot's own words. The bot reviews the code, so
+ * what it says is a bug unless it names the ticket's ask, a missing test or a security hole.
+ */
+export function classifyBotFinding(finding: {
+  summary: string;
+  scenario: string;
+  fix: string;
+}): FindingCategory {
+  const text = `${finding.summary}\n${finding.scenario}\n${finding.fix}`;
+  if (BOT_SCOPE.test(text)) return "scope";
+  if (BOT_SPEC.test(text)) return "spec";
+  if (BOT_SECURITY.test(text)) return "security";
+  if (BOT_TEST.test(text)) return "test-missing";
+  return "correctness";
+}
+
+/**
+ * The verdict of a bot round that asked for changes: a failed spec only when a finding is about
+ * the ticket's ask, else a failed quality. Audit counts failed specs as ticket failures, so a bug
+ * the bot found in the code must not read as one. No findings is the bot gate itself: spec.
+ */
+export function repoBotReviewVerdict(categories: readonly FindingCategory[]): ReviewVerdict {
+  const aboutTicket =
+    categories.length === 0 || categories.some((c) => c === "spec" || c === "scope");
+  return aboutTicket ? { spec: "fail", quality: "pass" } : { spec: "pass", quality: "fail" };
 }

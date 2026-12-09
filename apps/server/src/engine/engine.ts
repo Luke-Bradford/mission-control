@@ -187,7 +187,13 @@ import type { Move, MoveResult } from "../github/board.ts";
 import { issueOf } from "../mcp/tools.ts";
 import type { PrEvidence } from "../pr-evidence/capture.ts";
 import { type ExternalReviews, isExternalReview } from "../review/external.ts";
-import { REPO_BOT_SEAT, repoBotCheckMissing, repoBotVerdict } from "../review/repo-bot.ts";
+import {
+  classifyBotFinding,
+  REPO_BOT_SEAT,
+  repoBotCheckMissing,
+  repoBotReviewVerdict,
+  repoBotVerdict,
+} from "../review/repo-bot.ts";
 import { type RelayRecovery, type Supervisor, SupervisorError } from "../runtime/supervisor.ts";
 import type { Store } from "../store.ts";
 import { MACHINE_CAPACITY_DEFAULTS, storedMachineCapacity } from "../telemetry/machine-capacity.ts";
@@ -2114,7 +2120,7 @@ export function createEngine(deps: EngineDeps): Engine {
                     ? `${finding.scenario}\nBot check: ${checkUrl}`
                     : finding.scenario,
                   severity: "Important",
-                  category: "spec",
+                  category: classifyBotFinding(finding),
                 }))
               : [
                   {
@@ -2133,7 +2139,7 @@ export function createEngine(deps: EngineDeps): Engine {
             verdict:
               verdict === "approved"
                 ? { spec: "pass", quality: "pass" }
-                : { spec: "fail", quality: "pass" },
+                : repoBotReviewVerdict(changes.map((c) => c.category ?? "spec")),
             summary:
               verdict === "approved"
                 ? `${repo.review.check} approved this head.`
