@@ -1279,7 +1279,14 @@ export async function pushRun(deps: McToolsDeps, runId: string): Promise<Result>
               senderKind: "seat",
               to: flightSeat(deps.config)?.seat.id ?? COMMS_CAPCOM,
               ticket: run.ticket ?? null,
-              text: pushHoldFlightText(seatCallSign(seat.id), sha, runId, session.checkout, held),
+              text: pushHoldFlightText(
+                seatCallSign(seat.id),
+                sha,
+                runId,
+                session.checkout,
+                held,
+                not,
+              ),
             });
             bus.emit("attention");
           }

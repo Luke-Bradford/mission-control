@@ -3194,10 +3194,39 @@ describe("push and draft_pr", () => {
         await push(t);
         const asked = store.comms(0).filter((m) => m.text.includes("is held"));
         expect(asked).toHaveLength(1);
-        expect(asked[0]?.text).toContain(`git -C ${clone} show ${sha} -- .github`);
+        expect(asked[0]?.text).toContain(
+          `git -C ${clone} log -p --remerge-diff --no-renames ${sha} --not `,
+        );
+        expect(asked[0]?.text).toContain(" -- .github, then");
         expect(asked[0]?.text).toContain(".github/workflows/x.yml");
         expect(asked[0]?.text).toContain("secrets.*");
         expect(asked[0]?.text).toContain(`clear_push { runId: "${RUN}", sha: "${sha}" }`);
+      });
+
+      it("names the whole outbound range when the workflow change is in an earlier commit", async () => {
+        const t = open();
+        const first = await commitWorkflow(t);
+        const last = await commitOk("apps/a.ts", "a2\n");
+        expect(last).not.toBe(first);
+        await push(t);
+        const text = store.comms(0).find((m) => m.text.includes("is held"))?.text ?? "";
+        const base = git(clone, "rev-parse", "main").trim();
+        expect(text).toContain(`${last} --not ${base}`);
+        // that command shows the earlier commit's workflow change although the head has none
+        const shown = git(
+          clone,
+          "log",
+          "-p",
+          "--remerge-diff",
+          "--no-renames",
+          last,
+          "--not",
+          base,
+          "--",
+          ".github",
+        );
+        expect(shown).toContain("+++ b/.github/workflows/x.yml");
+        expect(git(clone, "show", last, "--", ".github").trim()).toBe("");
       });
 
       it("asks FLIGHT again after 30 minutes without a clearance", async () => {

@@ -463,8 +463,9 @@ export const pushHoldFlightText = (
   runId: string,
   clone: string,
   files: readonly string[],
+  base: readonly string[],
 ): string =>
-  `${call}'s push of ${sha.slice(0, 7)} changes workflow files (${files.join(", ")}) and is held. Read the full diff with git -C ${clone} show ${sha} -- .github, then clear it with ${MC_TOOL_NAMES.clearPush} { runId: "${runId}", sha: "${sha}" } or send the seat a fix. Refuse a change that adds secrets.*, writes permissions or adds triggers unless the ticket asks for it.`;
+  `${call}'s push of ${sha.slice(0, 7)} changes workflow files (${files.join(", ")}) and is held. Read every workflow change that would leave, from all the unpushed commits and not only the head, with git -C ${clone} log -p --remerge-diff --no-renames ${sha} --not ${base.join(" ")} -- .github, then clear it with ${MC_TOOL_NAMES.clearPush} { runId: "${runId}", sha: "${sha}" } or send the seat a fix. Refuse a change that adds secrets.*, writes permissions or adds triggers unless the ticket asks for it.`;
 /** A push changes .github/** on a repo whose seats may not: refused, never held. */
 export const pushWorkflowRefusedText = (sha: string, files: readonly string[]): string =>
   `Not pushed: commit ${sha.slice(0, 7)} changes ${files.join(", ")}, and a seat on this repo may not change .github/**. Take the change out of the branch and push again; the operator makes workflow changes here.`;
