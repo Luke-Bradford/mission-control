@@ -96,7 +96,7 @@ async function brief(action: BriefAction, key = KEY) {
     checked: [],
     decision: {
       whyOperator: {
-        kind: "floor-approval",
+        kind: "reserved-approval",
         explanation: "This action needs the operator's explicit choice.",
       },
       consulted: [],

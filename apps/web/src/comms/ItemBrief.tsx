@@ -28,10 +28,11 @@ export const BRIEF_FOLD_AFTER = 12;
 
 export const WHY_OPERATOR_LABEL: Record<BriefOperatorReason, string> = {
   money: "Money",
-  "product-direction": "Product direction",
-  "security-exception": "Security exception",
-  irreversible: "Cannot be undone",
-  "floor-approval": "Floor approval",
+  "in-person": "Needs you in person",
+  "unrebuildable-loss": "Cannot be rebuilt",
+  "outside-access": "Outside access",
+  "product-conflict": "Product conflict",
+  "reserved-approval": "Reserved approval",
 };
 
 export const REVERSIBILITY_LABEL = {

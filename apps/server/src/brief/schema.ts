@@ -1,6 +1,7 @@
 import {
   BRIEF_INPUT_MAX,
   BRIEF_LABEL_MAX,
+  BRIEF_OPERATOR_REASONS,
   BRIEF_OPTIONS_MAX,
   BRIEF_OPTIONS_MIN,
   COMMS_MESSAGE_MAX,
@@ -85,17 +86,26 @@ export const BriefActionInput = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("record-decision") }),
 ]);
 
+/** Principle 2 of docs/direction.md, named in each refusal so FLIGHT sees which rule it broke. */
+const PRINCIPLE_2 = `docs/direction.md principle 2 allows only these reasons for the operator: ${BRIEF_OPERATOR_REASONS.join(", ")}. Anything else is yours to decide and report.`;
+
 export const BriefDecisionInput = z.strictObject({
   whyOperator: z
     .strictObject({
-      kind: z.enum([
-        "money",
-        "product-direction",
-        "security-exception",
-        "irreversible",
-        "floor-approval",
-      ]),
+      kind: z.enum(BRIEF_OPERATOR_REASONS, {
+        error: `Not an operator reason. ${PRINCIPLE_2}`,
+      }),
       explanation: text,
+      rebuild: text.optional(),
+    })
+    .superRefine((why, ctx) => {
+      if (why.kind === "unrebuildable-loss" && !why.rebuild)
+        ctx.addIssue({
+          code: "custom",
+          path: ["rebuild"],
+          message:
+            "unrebuildable-loss needs rebuild: why code, a public source or a backup cannot rebuild what is lost (docs/direction.md principle 2).",
+        });
     })
     .optional(),
   consulted: z
@@ -151,6 +161,22 @@ export const CompleteBriefContent = z
         code: "custom",
         path: ["recommendedOptionId"],
         message: "Identify one option by its ID.",
+      });
+    const why = value.decision.whyOperator?.kind;
+    const recommended = value.options.find((option) => option.id === value.recommendedOptionId);
+    // a reversible recommendation keeps the safety floor, so FLIGHT decides it (principle 2);
+    // only a reserved approval or money stays the operator's whatever the recommendation
+    if (
+      why !== undefined &&
+      why !== "reserved-approval" &&
+      why !== "money" &&
+      recommended?.reversibility.kind === "reversible"
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["recommendedOptionId"],
+        message:
+          "You recommend a reversible option that keeps the safety floor, so this is yours to decide and report, not the operator's (docs/direction.md principle 2). Take it and carry on.",
       });
     for (const [index, option] of value.options.entries()) {
       const action = option.action;

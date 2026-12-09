@@ -849,7 +849,7 @@ it("1389 binds an external controller choice to the actual current PR and shares
     basis: "Controlled external fixture",
     decision: {
       whyOperator: {
-        kind: "floor-approval",
+        kind: "reserved-approval",
         explanation: "Independent controller check required.",
       },
       consulted: [],
