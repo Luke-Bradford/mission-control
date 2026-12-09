@@ -6,6 +6,7 @@ import {
   REVIEW_STATUS_CONTEXT,
   type ReviewVerdict,
 } from "@mc/core";
+import { blockingAsks } from "../collectors/github.ts";
 import type { CcConfig } from "../config.ts";
 
 export const REPO_BOT_SEAT = "repo-bot";
@@ -117,11 +118,14 @@ export function repoBotCheckMissing(
   return `The review check '${review.check}' is not on this PR. Its checks are: ${names}.`;
 }
 
+/** The file a whole-comment bot finding carries (set in collectors/github.ts). */
+const BOT_COMMENT_FILE = ".github/pull-request";
+
 /** Bot text about the ticket's own ask. Scope is tried first: "out of scope" is the sharper claim. */
 const BOT_SCOPE =
   /out(?:side)? (?:of )?(?:the )?(?:ticket|scope)|beyond (?:the )?(?:ticket|scope)|scope creep|unrequested|not asked for/i;
 const BOT_SPEC =
-  /done[- ]when|acceptance criteri|\bticket\b|\bthe (?:issue|spec|requirement)s?\b|requirement (?:is |was )?(?:not|missing)|not (?:delivered|implemented)/i;
+  /done[- ]when|acceptance criteri|ticket(?:'s)? (?:asks|requires|says)|not in the ticket|requirement (?:is |was )?(?:not|missing)/i;
 const BOT_TEST =
   /\b(?:no|missing|lacks?|without|untested|not covered by) (?:\w+ )?tests?\b|\btest coverage\b|\buntested\b/i;
 const BOT_SECURITY =
@@ -132,11 +136,16 @@ const BOT_SECURITY =
  * what it says is a bug unless it names the ticket's ask, a missing test or a security hole.
  */
 export function classifyBotFinding(finding: {
+  file?: string;
   summary: string;
   scenario: string;
   fix: string;
 }): FindingCategory {
-  const text = `${finding.summary}\n${finding.scenario}\n${finding.fix}`;
+  // A whole-comment finding holds the bot's prose too; only its blocking asks count.
+  const text =
+    finding.file === BOT_COMMENT_FILE
+      ? blockingAsks(finding.fix)
+      : `${finding.summary}\n${finding.scenario}\n${finding.fix}`;
   if (BOT_SCOPE.test(text)) return "scope";
   if (BOT_SPEC.test(text)) return "spec";
   if (BOT_SECURITY.test(text)) return "security";

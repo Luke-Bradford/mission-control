@@ -5212,6 +5212,48 @@ describe("the engine runs reviews", () => {
     expect(store.findingsOf(first().id).map((x) => x.category)).toEqual(["correctness"]);
   });
 
+  it("records an eBull whole-comment bot round with a code bug as a quality failure", async () => {
+    const repo = config.repos[0];
+    if (repo === undefined) throw new Error("missing test repository");
+    repo.review = { kind: "repo-bot", check: "review", verdict: "check" };
+    report();
+    await h.engine.reconcileRun(RUN);
+    const body =
+      "This PR implements the ticket.\n- [BLOCKING] The retry loop never ends.\n- Nit (out of scope): rename x.\n### Verdict\n**REQUEST CHANGES**";
+    setPr({
+      ci: "passing",
+      checks: [
+        {
+          name: "review",
+          state: "passing",
+          kind: "check",
+          conclusion: "SUCCESS",
+          attempt: 1,
+          url: null,
+        },
+      ],
+      repoBotReview: {
+        actor: "github-actions",
+        sha: SHA,
+        verdict: "changes",
+        blocks: true,
+        findings: [
+          {
+            file: ".github/pull-request",
+            line: 0,
+            summary: "The repository bot requested changes.",
+            scenario: body,
+            fix: body,
+          },
+        ],
+      },
+    });
+    await h.engine.reconcileRun(RUN);
+    await h.engine.reconcileRun(RUN);
+    expect(first().verdict).toEqual({ spec: "pass", quality: "fail" });
+    expect(store.findingsOf(first().id).map((x) => x.category)).toEqual(["correctness"]);
+  });
+
   it("records a bot round that names the ticket as a spec failure", async () => {
     const repo = config.repos[0];
     if (repo === undefined) throw new Error("missing test repository");

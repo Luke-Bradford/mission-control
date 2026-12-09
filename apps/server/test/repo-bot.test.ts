@@ -334,6 +334,26 @@ describe("classifyBotFinding", () => {
     expect(classifyBotFinding(f("[BLOCKING] The retry loop never ends."))).toBe("correctness");
   });
 
+  it("does not read a bare 'issue' or 'ticket' as a spec failure", () => {
+    expect(classifyBotFinding(f("The issue is that the loop never exits."))).toBe("correctness");
+    expect(classifyBotFinding(f("This ticket's helper throws on empty input."))).toBe(
+      "correctness",
+    );
+  });
+
+  it("reads only the blocking asks of a whole-comment finding", () => {
+    const body =
+      "This PR implements the ticket.\n- [BLOCKING] The retry loop never ends.\n- Nit (out of scope): rename x.\n### Verdict\n**REQUEST CHANGES**";
+    expect(
+      classifyBotFinding({
+        file: ".github/pull-request",
+        summary: "The repository bot requested changes.",
+        scenario: body,
+        fix: body,
+      }),
+    ).toBe("correctness");
+  });
+
   it("calls a missing test test-missing", () => {
     expect(classifyBotFinding(f("No test covers the new branch."))).toBe("test-missing");
   });
