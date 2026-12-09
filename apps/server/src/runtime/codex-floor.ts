@@ -11,11 +11,11 @@ import {
   type CrewSandboxInput,
   codexCommand,
   type GuardEvent,
-  seatGrantedPath,
   isProtectedPath,
   MC_MCP_SERVER,
   pathInArea,
   sandboxReadDenies,
+  seatGrantedPath,
   tomlString,
 } from "@mc/core";
 

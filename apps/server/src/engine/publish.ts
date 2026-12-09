@@ -16,7 +16,6 @@ import {
   type CiStuckStep,
   EVIDENCE_HEADING,
   globMatches,
-  seatGrantedPath,
   isProtectedPath,
   MC_PR_BODY_MAX,
   MC_PR_EDIT_FAILED,
@@ -45,6 +44,7 @@ import {
   type Run,
   reportIsPartOf,
   STDERR_TEXT_MAX,
+  seatGrantedPath,
   withSection,
 } from "@mc/core";
 import { activeAway } from "../away.ts";
