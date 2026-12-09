@@ -39,6 +39,26 @@ export function narrowAffected(
   return affected.filter((test) => changedSet.has(test) || named(test) || importsChanged(test));
 }
 
+const CODE_FILE = /\.[cm]?[jt]sx?$/;
+
+/**
+ * Tests that read a changed non-code file (roles/FLIGHT.md, a fixture) at run time. Vitest's import
+ * graph cannot see these, so match the test source against the file's path or name.
+ */
+export function referencingTests(
+  changed: string[],
+  tests: string[],
+  read: (path: string) => string,
+): string[] {
+  const needles = changed.filter((path) => !CODE_FILE.test(path));
+  if (needles.length === 0) return [];
+  const names = needles.flatMap((path) => [path, basename(path)]);
+  return tests.filter((test) => {
+    const source = read(test);
+    return names.some((name) => source.includes(name));
+  });
+}
+
 /** The test files Vitest would run for this diff, from its own import graph. */
 export function affectedTests(cwd: string, base: string, projects: string[]): string[] {
   const out = execFileSync(
@@ -51,7 +71,13 @@ export function affectedTests(cwd: string, base: string, projects: string[]): st
       `--changed=${base}`,
       ...projects.map((project) => `--project=${project}`),
     ],
-    { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 16 * 1024 * 1024 },
+    {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      maxBuffer: 16 * 1024 * 1024,
+      timeout: 5 * 60 * 1000,
+    },
   );
   const files = out
     .split("\n")

@@ -10,7 +10,7 @@ import {
   relatedProjects,
 } from "../../../scripts/check-related.ts";
 
-import { narrowAffected, RELATED_FILE_CAP } from "../src/related-narrow.ts";
+import { narrowAffected, RELATED_FILE_CAP, referencingTests } from "../src/related-narrow.ts";
 
 const passedReport = {
   numFailedTests: 0,
@@ -496,4 +496,116 @@ it("does not match a test whose import only shares a prefix with a changed file"
     path === near ? `import "../src/guard-extra.ts";` : "",
   );
   expect(narrowed).toEqual([]);
+});
+
+it("selects tests that read a changed non-code file by its path or name", () => {
+  const reader = "apps/server/test/flight-role.test.ts";
+  const other = "apps/server/test/other.test.ts";
+  const sources: Record<string, string> = {
+    [reader]: `readFileSync(join(root, "roles/FLIGHT.md"))`,
+    [other]: `import "../src/x.ts";`,
+  };
+  const read = (path: string) => sources[path] ?? "";
+  expect(referencingTests(["roles/FLIGHT.md"], [reader, other], read)).toEqual([reader]);
+  expect(referencingTests(["packages/core/src/guard.ts"], [reader, other], read)).toEqual([]);
+});
+
+/** A fake pnpm: `list` prints the given lines (or fails); a test run records its args. */
+async function runWithFakePnpm(
+  commits: string[],
+  list: { lines: string[] } | "fail",
+  sources: Record<string, string> = {},
+): Promise<{ code: number; args: string[] | undefined; base: string }> {
+  const { dir, commit } = relatedFixture();
+  const path = process.env.PATH;
+  try {
+    for (const file of commits) commit(file);
+    for (const [file, text] of Object.entries(sources)) {
+      mkdirSync(join(dir, file, ".."), { recursive: true });
+      writeFileSync(join(dir, file), text);
+    }
+    execFileSync("git", ["add", "."], { cwd: dir });
+    if (Object.keys(sources).length)
+      execFileSync(
+        "git",
+        ["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "sources"],
+        { cwd: dir },
+      );
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    const listing =
+      list === "fail"
+        ? "process.exit(1);"
+        : `console.log(${JSON.stringify(list.lines.join("\n"))}); process.exit(0);`;
+    writeFileSync(
+      join(bin, "pnpm"),
+      `#!/usr/bin/env node\nimport { writeFileSync } from "node:fs";\nif (process.argv.includes("list")) { ${listing} }\nconst report = process.argv.find((arg) => arg.startsWith("--outputFile.json="))?.slice("--outputFile.json=".length);\nif (report) writeFileSync(report, ${JSON.stringify(JSON.stringify(passedReport))});\nwriteFileSync("args", JSON.stringify(process.argv.slice(2)));\n`,
+    );
+    chmodSync(join(bin, "pnpm"), 0o700);
+    process.env.PATH = `${bin}:${path ?? ""}`;
+    const base = relatedBase(dir);
+    const code = await checkRelated(dir);
+    let args: string[] | undefined;
+    try {
+      args = JSON.parse(readFileSync(join(dir, "args"), "utf8"));
+    } catch {}
+    return { code, args, base };
+  } finally {
+    process.env.PATH = path;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const listed = (count: number, extra: string[] = []) => [
+  ...Array.from(
+    { length: count - extra.length },
+    (_, i) => `[core] packages/core/test/w${i}.test.ts`,
+  ),
+  ...extra.map((file) => `[core] ${file}`),
+];
+
+it("runs only the narrowed files, with no --changed, over the cap", async () => {
+  const guardTest = "packages/core/test/guard.test.ts";
+  const { code, args } = await runWithFakePnpm(["packages/core/src/guard.ts"], {
+    lines: listed(71, [guardTest]),
+  });
+  expect(code).toBe(0);
+  expect(args?.some((arg) => arg.startsWith("--changed="))).toBe(false);
+  expect(args?.at(-1)).toBe(guardTest);
+});
+
+it("narrows a wide set even when a file outside apps and packages also changed", async () => {
+  const guardTest = "packages/core/test/guard.test.ts";
+  const { code, args } = await runWithFakePnpm(["packages/core/src/guard.ts", "roles/FLIGHT.md"], {
+    lines: listed(71, [guardTest]),
+  });
+  expect(code).toBe(0);
+  expect(args?.some((arg) => arg.startsWith("--changed="))).toBe(false);
+  expect(args?.at(-1)).toBe(guardTest);
+});
+
+it("passes without running tests when narrowing leaves nothing", async () => {
+  const { code, args } = await runWithFakePnpm(["packages/core/src/guard.ts"], {
+    lines: listed(61),
+  });
+  expect(code).toBe(0);
+  expect(args).toBeUndefined();
+});
+
+it("falls back to the changed-file run when the listing fails", async () => {
+  const { code, args, base } = await runWithFakePnpm(["packages/core/src/guard.ts"], "fail");
+  expect(code).toBe(0);
+  expect(args).toContain(`--changed=${base}`);
+});
+
+it("runs a test that reads a changed roles file though Vitest selects none", async () => {
+  const reader = "apps/server/test/flight-role.test.ts";
+  const { code, args } = await runWithFakePnpm(
+    ["roles/FLIGHT.md"],
+    { lines: [] },
+    { [reader]: `readFileSync("roles/FLIGHT.md");\n` },
+  );
+  expect(code).toBe(0);
+  expect(args?.some((arg) => arg.startsWith("--changed="))).toBe(false);
+  expect(args?.at(-1)).toBe(reader);
 });
