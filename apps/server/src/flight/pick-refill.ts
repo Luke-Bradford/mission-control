@@ -363,8 +363,13 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
       const since = state.repeats[ref] ?? at;
       state.repeats[ref] = since;
       if (at - since < FLIGHT_PICK_EMPTY_WAKE_MS) continue;
+      // a dismissed note comes back one wake later: the card is still unpickable
+      const key = auditRepeatNoteKey(ref);
+      const open = store.notes().find((n) => n.key === key);
+      if (open?.dismissedAt != null && at - open.dismissedAt >= FLIGHT_PICK_EMPTY_WAKE_MS)
+        store.clearNote(key, at);
       store.raiseNote({
-        key: auditRepeatNoteKey(ref),
+        key,
         kind: "flag",
         runId: null,
         seatId: null,

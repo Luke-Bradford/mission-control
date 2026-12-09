@@ -700,6 +700,22 @@ describe("an Audit repeat ticket left unlabelled in the backlog (#2578)", () => 
     expect(note()?.repoId).toBe("mc");
   });
 
+  it("raises a dismissed note again one wake later while the card stays unready", async () => {
+    store.replaceBoard("mc", [repeat()]);
+    const refill = make();
+    await refill.tick();
+    nowMs = T0 + FLIGHT_PICK_EMPTY_WAKE_MS;
+    await refill.tick();
+    store.dismissNote(key, nowMs);
+    nowMs += MIN;
+    await refill.tick();
+    expect(note()?.dismissedAt).not.toBeNull();
+    nowMs += FLIGHT_PICK_EMPTY_WAKE_MS;
+    await refill.tick();
+    expect(note()).toBeDefined();
+    expect(note()?.dismissedAt ?? null).toBeNull();
+  });
+
   it("raises nothing for an ordinary unlabelled card or a labelled repeat with its Size", async () => {
     current = { ...rules, needs: ["size"] };
     store.replaceBoard("mc", [
