@@ -10,7 +10,7 @@ import {
 } from "@mc/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { prView } from "../../web/test/fixtures.ts";
-import { buildAuditPack } from "../src/audit/pack.ts";
+import { buildAuditPack, readBlockerComments } from "../src/audit/pack.ts";
 import type { CcConfig } from "../src/config.ts";
 import type { Store } from "../src/store.ts";
 import { auditConfig, card, HOUR, NOW, newStore, runRow } from "./audit-fixtures.ts";
@@ -134,6 +134,39 @@ describe("the AUDIT pack", () => {
     expect(pack.board.byColumn).toEqual({ Backlog: 1, Blocked: 2, "In review": 2, Ready: 1 });
     // what FLIGHT may start stays visible as its own figure
     expect(pack.board.startable).toBe(1);
+  });
+
+  it("lists each Blocked card with its latest Blocked: comment, cut and wrapped, or no blocker recorded", async () => {
+    store.replaceBoard("mc", [
+      card(2, "Blocked", NOW - HOUR),
+      card(3, "Blocked", NOW - HOUR),
+      card(4, "Blocked", NOW - HOUR),
+      card(5, "Backlog", NOW - HOUR),
+    ]);
+    const comments: Record<number, string> = {
+      2: "Blocked: waits on X",
+      3: "just a note",
+      4: `Blocked: ${"y".repeat(400)}`,
+    };
+    const blockers = await readBlockerComments(
+      [2, 3, 4].map((n) => ({ issueNumber: n })),
+      async (n) => ({ body: comments[n] as string }),
+    );
+    const pack = JSON.parse(
+      buildAuditPack({ config: auditConfig(), store, busy: [], now: NOW, seatId: SEAT, blockers }),
+    );
+    expect(pack.blocked).toHaveLength(3);
+    const by = (n: number) => pack.blocked.find((b: { ticket: number }) => b.ticket === n);
+    expect(by(2).blocker).toContain("Blocked: waits on X");
+    expect(by(2).blocker).toContain("<pasted_content");
+    expect(by(3).blocker).toBe("no blocker recorded");
+    expect(by(4).blocker).not.toContain("y".repeat(301));
+    expect(by(4).blocker).toContain("y".repeat(280));
+    // without the comments read, every card says so rather than guessing
+    const bare = JSON.parse(
+      buildAuditPack({ config: auditConfig(), store, busy: [], now: NOW, seatId: SEAT }),
+    );
+    expect(bare.blocked[0].blocker).toBe("no blocker recorded");
   });
 
   it("carries FLIGHT's repeated decisions, scope findings and thrown-away reviews", () => {

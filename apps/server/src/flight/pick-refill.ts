@@ -106,7 +106,7 @@ export interface PickRefill {
 const refOf = (repoId: string, issue: number): string => `${repoId}#${issue}`;
 
 /** A Blocked card whose newest comment starts with this has its blocker recorded there. */
-const BLOCKED_COMMENT_PREFIX = "Blocked:";
+export const BLOCKED_COMMENT_PREFIX = "Blocked:";
 
 /** The reason the ticket's newest run was parked with, if any: a Blocked card's recorded blocker. */
 const parkedReason = (runs: readonly Run[]): string | null => {

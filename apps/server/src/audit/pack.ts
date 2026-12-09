@@ -8,6 +8,7 @@ import {
 } from "@mc/core";
 import type { CcConfig } from "../config.ts";
 import { flightSeat } from "../flight/seat.ts";
+import { BLOCKED_COMMENT_PREFIX } from "../flight/pick-refill.ts";
 import { flightState } from "../flight/state.ts";
 import type { SeatBusy } from "../runtime/supervisor.ts";
 import { wasteCounts, wasteReport } from "../spend/waste.ts";
@@ -31,6 +32,45 @@ const spendRow = (s: WasteSpend) => ({
   perMergeUsd: s.perMergeUsd,
   buildingShareTokens: s.buildingShareTokens,
 });
+
+/** The most of a Blocked card's comment the pack carries. */
+const BLOCKER_CHARS_MAX = 300;
+const NO_BLOCKER = "no blocker recorded";
+
+/** The open Blocked cards of the AUDIT seat's repo, as the pack lists them. */
+export const blockedCardsOf = (
+  store: Store,
+  repoId: string,
+): { issueNumber: number; title: string }[] =>
+  repoId === ""
+    ? []
+    : store
+        .board(repoId)
+        .filter((b) => !b.closed && hudColumnOf(b) === "Blocked")
+        .map((b) => ({ issueNumber: b.issueNumber, title: b.title }));
+
+/**
+ * Each Blocked card's newest "Blocked:" comment (the one pick-refill reads), by issue number; null
+ * when there is none or it cannot be read.
+ */
+export async function readBlockerComments(
+  cards: readonly { issueNumber: number }[],
+  lastComment: (issue: number) => Promise<{ body: string } | null>,
+): Promise<Map<number, string | null>> {
+  const out = new Map<number, string | null>();
+  await Promise.all(
+    cards.map(async (c) => {
+      try {
+        const last = await lastComment(c.issueNumber);
+        const body = last?.body.trimStart() ?? "";
+        out.set(c.issueNumber, body.startsWith(BLOCKED_COMMENT_PREFIX) ? body : null);
+      } catch {
+        out.set(c.issueNumber, null);
+      }
+    }),
+  );
+  return out;
+}
 
 /** A report as the next one reads it: the verdict and each finding's problem, never its evidence again. */
 const previousOf = (r: AuditReport | null, now: number) =>
@@ -59,6 +99,8 @@ export function buildAuditPack(i: {
   now: number;
   /** The AUDIT seat the pack is for: its session's repo, seats and board are what the pack shows. */
   seatId: string;
+  /** Each Blocked card's latest "Blocked:" comment by issue number, read by readBlockerComments. */
+  blockers?: ReadonlyMap<number, string | null>;
 }): string {
   const { store, busy, now } = i;
   const session = i.config.crew?.sessions.find((s) => s.seats.some((seat) => seat.id === i.seatId));
@@ -148,6 +190,24 @@ export function buildAuditPack(i: {
       idle: buildSeats.filter((s) => s.free).length,
     },
     board: { open: openCards.length, byColumn, startable: state.tickets.length },
+    // why each Blocked card waits: its latest "Blocked:" comment, outside text
+    blocked: top(
+      openCards
+        .filter((b) => hudColumnOf(b) === "Blocked")
+        .map((b) => {
+          const text = i.blockers?.get(b.issueNumber);
+          return {
+            ticket: b.issueNumber,
+            title: wrapExternalText(b.title),
+            blocker:
+              text == null
+                ? NO_BLOCKER
+                : wrapExternalText(
+                    text.length > BLOCKER_CHARS_MAX ? text.slice(0, BLOCKER_CHARS_MAX) : text,
+                  ),
+          };
+        }),
+    ),
     prs: top(
       rows
         .slice()
