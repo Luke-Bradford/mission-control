@@ -16,6 +16,12 @@ import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { readVitestReportTotals, vitestVerdict } from "../apps/server/src/ci-vitest.ts";
+import {
+  affectedTests,
+  narrowAffected,
+  RELATED_FILE_CAP,
+  referencingTests,
+} from "../apps/server/src/related-narrow.ts";
 
 // Widely imported server modules can need more than ten minutes to finish their affected tests.
 // Keep the cap so an orphaned run still receives a verdict, but give a healthy run time to finish.
@@ -139,16 +145,59 @@ export async function checkRelated(
   const dir = mkdtempSync(join(tmpdir(), "mc-related-output-"));
   const report = join(dir, "report.json");
   const scope = relatedProjects(cwd, base);
+  // A wide affected set (a core or guard change) is narrowed to the tests most likely to break, and
+  // tests that read a changed non-code file at run time are added: Vitest's import graph misses them.
+  let narrowed: string[] | undefined;
+  let extras: string[] = [];
+  if (!scope.everyTest) {
+    try {
+      const read = (path: string) => {
+        try {
+          return readFileSync(join(cwd, path), "utf8");
+        } catch {
+          return ""; // a deleted or unreadable file cannot import or name anything
+        }
+      };
+      const lines = (...gitArgs: string[]) =>
+        execFileSync("git", gitArgs, {
+          cwd,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        })
+          .split("\n")
+          .filter(Boolean);
+      const changed = lines("diff", "--name-only", `${base}...HEAD`, "--");
+      if (changed.length === 0) throw new Error("nothing changed");
+      const affected = affectedTests(cwd, base, scope.projects);
+      extras = referencingTests(changed, lines("ls-files", "--", "*.test.ts", "*.test.tsx"), read);
+      if (affected.length > RELATED_FILE_CAP || extras.length > 0) {
+        narrowed = [...new Set([...narrowAffected(changed, affected, read), ...extras])];
+        console.log(`Affected tests: ${affected.length} files, running ${narrowed.length}.`);
+        if (narrowed.length === 0) {
+          rmSync(dir, { recursive: true, force: true });
+          return 0;
+        }
+      }
+    } catch (error) {
+      console.error(
+        `Affected-test narrowing skipped: ${error instanceof Error ? error.message : error}`,
+      );
+      narrowed = undefined; // fall back to the full affected run
+      extras = [];
+    }
+  }
   const args = [
     "-s",
     "test",
-    ...(scope.everyTest ? [] : [`--changed=${base}`]),
+    ...(scope.everyTest || narrowed ? [] : [`--changed=${base}`]),
     "--reporter=dot",
     "--reporter=json",
     `--outputFile.json=${report}`,
     "--silent=passed-only",
   ];
-  args.push(...scope.projects.map((project) => `--project=${project}`));
+  // Extra files may sit in any project, so a run that names them is not limited to the scope.
+  if (extras.length === 0) args.push(...scope.projects.map((project) => `--project=${project}`));
+  if (narrowed) args.push(...narrowed);
   const fd = openSync(join(dir, "output"), "w+", 0o600);
   try {
     const result = await runRelated(cwd, args, fd, timeoutMs);
