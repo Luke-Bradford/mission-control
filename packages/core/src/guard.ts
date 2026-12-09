@@ -2120,6 +2120,16 @@ function ghApiRefusal(args: readonly string[]): { rule: GuardRule; text: string 
   return null;
 }
 
+/** Whether a shell command redirects into, or runs a file writer on, `.github/`. */
+function shellWritesWorkflows(command: string, program: string, args: readonly string[]): boolean {
+  return (
+    /(?:^|[^>])>>?\s*["']?[^\s;&|"']*\.github\//.test(command) ||
+    ((FILE_WRITERS.has(program) ||
+      (["sed", "perl"].includes(program) && args.some((a) => /^-[a-zA-Z]*i/.test(a)))) &&
+      args.some((a) => /(?:^|\/)\.github(?:\/|$)/.test(normPath(a))))
+  );
+}
+
 /** FLIGHT retains repository floors, not the crew's shell/tool restrictions. */
 function flightGuardDecision(e: GuardEvent, ctx: GuardContext, depth = 0): GuardVerdict {
   if (depth > 8)
@@ -2258,13 +2268,7 @@ function flightGuardDecision(e: GuardEvent, ctx: GuardContext, depth = 0): Guard
       if (args.some((arg) => /\/pulls\/\d+\/merge(?:[/?]|$)/.test(normPath(arg))))
         return deny("merge-push", "merge through mc merge_pr");
     }
-    if (
-      /(?:^|[^>])>>?\s*["']?[^\s;&|"']*\.github\//.test(command) ||
-      ((FILE_WRITERS.has(program) ||
-        (["sed", "perl"].includes(program) && args.some((a) => /^-[a-zA-Z]*i/.test(a)))) &&
-        args.some((a) => /(?:^|\/)\.github(?:\/|$)/.test(normPath(a))))
-    )
-      return deny("repo-rules", ".github/**");
+    if (shellWritesWorkflows(command, program, args)) return deny("repo-rules", ".github/**");
     if (
       flightShellWrite(command) &&
       /CLAUDE\.md/.test(command) &&
@@ -2335,6 +2339,13 @@ export function guardDecision(
   } of lineCommands(e.input.command ?? "", walk)) {
     const [program, ...args] = argv;
     if (program === undefined) continue;
+    // a standard repo's seat may not write workflows; on a superuser repo the merge gate is the control
+    if (
+      !ctx.fullAccess &&
+      ctx.flightPowers !== "superuser" &&
+      shellWritesWorkflows(e.input.command ?? "", program, args)
+    )
+      return deny("repo-rules", ".github/**");
     if (background) backgrounded = true;
     if (program === TOO_LONG) {
       return { kind: "deny", rule: "unreadable", text: GUARD_TOO_LONG_TEXT };

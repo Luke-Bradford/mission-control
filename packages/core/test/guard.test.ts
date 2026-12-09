@@ -158,6 +158,15 @@ describe("FLIGHT's full profile", () => {
     expect(ruleOf(bash(command), flightFull)).toBe(rule);
   });
 
+  it.each([
+    "echo x > .github/workflows/ci.yml",
+    "cp a.yml .github/workflows/ci.yml",
+    "sed -i s/a/b/ .github/workflows/ci.yml",
+  ])("a seat's shell write to workflows follows the repo's powers: %s", (command) => {
+    expect(ruleOf(bash(command), writer)).toBe("repo-rules");
+    expect(ruleOf(bash(command), { ...writer, flightPowers: "superuser" })).toBe("allow");
+  });
+
   it("allows commits on feature branches and refuses main using the actual checkout", () => {
     expect(
       guardDecision(bash("git commit -m x"), { ...flightFull, flightGitBranch: () => "feature/x" }),
