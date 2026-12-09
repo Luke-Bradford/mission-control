@@ -36,6 +36,12 @@ const spendRow = (s: WasteSpend) => ({
 /** The most of a Blocked card's comment the pack carries. */
 const BLOCKER_CHARS_MAX = 300;
 const NO_BLOCKER = "no blocker recorded";
+/** The comment could not be read: not the same as none, so Audit must not call the card stuck. */
+const BLOCKER_UNAVAILABLE =
+  "blocker not readable now (comment read failed): do not report this card as stuck";
+/** What the read of one card's comments found: its blocker text, none, or a failed read. */
+export const READ_FAILED = Symbol("blocker comment read failed");
+export type BlockerRead = string | null | typeof READ_FAILED;
 
 /** The open Blocked cards of the AUDIT seat's repo, as the pack lists them. */
 export const blockedCardsOf = (
@@ -56,8 +62,8 @@ export const blockedCardsOf = (
 export async function readBlockerComments(
   cards: readonly { issueNumber: number }[],
   lastComment: (issue: number) => Promise<{ body: string } | null>,
-): Promise<Map<number, string | null>> {
-  const out = new Map<number, string | null>();
+): Promise<Map<number, BlockerRead>> {
+  const out = new Map<number, BlockerRead>();
   await Promise.all(
     cards.map(async (c) => {
       try {
@@ -65,7 +71,7 @@ export async function readBlockerComments(
         const body = last?.body.trimStart() ?? "";
         out.set(c.issueNumber, body.startsWith(BLOCKED_COMMENT_PREFIX) ? body : null);
       } catch {
-        out.set(c.issueNumber, null);
+        out.set(c.issueNumber, READ_FAILED);
       }
     }),
   );
@@ -100,7 +106,7 @@ export function buildAuditPack(i: {
   /** The AUDIT seat the pack is for: its session's repo, seats and board are what the pack shows. */
   seatId: string;
   /** Each Blocked card's latest "Blocked:" comment by issue number, read by readBlockerComments. */
-  blockers?: ReadonlyMap<number, string | null>;
+  blockers?: ReadonlyMap<number, BlockerRead>;
 }): string {
   const { store, busy, now } = i;
   const session = i.config.crew?.sessions.find((s) => s.seats.some((seat) => seat.id === i.seatId));
@@ -191,23 +197,25 @@ export function buildAuditPack(i: {
     },
     board: { open: openCards.length, byColumn, startable: state.tickets.length },
     // why each Blocked card waits: its latest "Blocked:" comment, outside text
-    blocked: top(
-      openCards
-        .filter((b) => hudColumnOf(b) === "Blocked")
-        .map((b) => {
-          const text = i.blockers?.get(b.issueNumber);
-          return {
-            ticket: b.issueNumber,
-            title: wrapExternalText(b.title),
-            blocker:
-              text == null
+    // every one: the board count and this list agree, however many there are
+    blocked: openCards
+      .filter((b) => hudColumnOf(b) === "Blocked")
+      .map((b) => {
+        // a card the read never covered is unread, not blocker-less
+        const read = i.blockers?.has(b.issueNumber)
+          ? (i.blockers.get(b.issueNumber) as BlockerRead)
+          : READ_FAILED;
+        return {
+          ticket: b.issueNumber,
+          title: wrapExternalText(b.title),
+          blocker:
+            read === READ_FAILED
+              ? BLOCKER_UNAVAILABLE
+              : read === null
                 ? NO_BLOCKER
-                : wrapExternalText(
-                    text.length > BLOCKER_CHARS_MAX ? text.slice(0, BLOCKER_CHARS_MAX) : text,
-                  ),
-          };
-        }),
-    ),
+                : wrapExternalText(read.slice(0, BLOCKER_CHARS_MAX)),
+        };
+      }),
     prs: top(
       rows
         .slice()

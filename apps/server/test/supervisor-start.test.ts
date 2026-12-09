@@ -3535,6 +3535,30 @@ describe("repo guidance at launch", () => {
     await sup.endRun("audit-1");
   });
 
+  it("waits for an asynchronous AUDIT pack and puts the resolved pack in the first brief", async () => {
+    const AUDIT: CrewSeatConfig = { ...FLIGHT, id: "audit-1", role: "AUDIT" };
+    let release: (pack: string) => void = () => {};
+    const pending = new Promise<string>((resolve) => {
+      release = resolve;
+    });
+    const { sup } = make({ extraSeat: AUDIT, auditPack: () => pending });
+    sup.start();
+    const started = sup.startAudit("audit-1");
+    let done = false;
+    void started.then(() => {
+      done = true;
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    // the pack is still being read: no start, nothing sent
+    expect(done).toBe(false);
+    expect(userLines()).toHaveLength(0);
+    release('{"blocked":[{"ticket":7,"blocker":"waits on the async read"}]}');
+    await started;
+    await until(() => expect(userLines()).toHaveLength(1));
+    expect(userLines()[0] as string).toContain("waits on the async read");
+    await sup.endRun("audit-1");
+  });
+
   it("gives Claude FLIGHT guidance only, without changing its prompt or tool grants", async () => {
     // the two launches land in different seconds, as a slow machine can make them
     let clock = Date.parse("2026-10-30T23:35:40.100Z");

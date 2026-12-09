@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
+  AUDIT_PACK_ROWS_MAX,
   CI_FAILED_EVENT_PREFIX,
   CI_FLAKED_EVENT_PREFIX,
   CI_PASSED_EVENT_PREFIX,
@@ -166,7 +167,45 @@ describe("the AUDIT pack", () => {
     const bare = JSON.parse(
       buildAuditPack({ config: auditConfig(), store, busy: [], now: NOW, seatId: SEAT }),
     );
-    expect(bare.blocked[0].blocker).toBe("no blocker recorded");
+    expect(bare.blocked[0].blocker).not.toBe("no blocker recorded");
+    expect(bare.blocked[0].blocker).toContain("not readable");
+  });
+
+  it("never says no blocker recorded when the comment read fails", async () => {
+    store.replaceBoard("mc", [card(2, "Blocked", NOW - HOUR), card(3, "Blocked", NOW - HOUR)]);
+    const blockers = await readBlockerComments(
+      [{ issueNumber: 2 }, { issueNumber: 3 }],
+      async (n) => {
+        if (n === 2) throw new Error("token expired");
+        return { body: "Blocked: waits on Y" };
+      },
+    );
+    const pack = JSON.parse(
+      buildAuditPack({ config: auditConfig(), store, busy: [], now: NOW, seatId: SEAT, blockers }),
+    );
+    const by = (n: number) => pack.blocked.find((b: { ticket: number }) => b.ticket === n);
+    expect(by(2).blocker).toContain("not readable");
+    expect(by(2).blocker).not.toContain("no blocker recorded");
+    expect(by(3).blocker).toContain("waits on Y");
+  });
+
+  it("lists every Blocked card, past the usual row cap, with its blocker", async () => {
+    const n = AUDIT_PACK_ROWS_MAX + 5;
+    store.replaceBoard(
+      "mc",
+      Array.from({ length: n }, (_, k) => card(k + 1, "Blocked", NOW - HOUR)),
+    );
+    const cards = Array.from({ length: n }, (_, k) => ({ issueNumber: k + 1 }));
+    const blockers = await readBlockerComments(cards, async (k) => ({
+      body: `Blocked: waits on ${k}`,
+    }));
+    const pack = JSON.parse(
+      buildAuditPack({ config: auditConfig(), store, busy: [], now: NOW, seatId: SEAT, blockers }),
+    );
+    expect(pack.board.byColumn.Blocked).toBe(n);
+    expect(pack.blocked).toHaveLength(n);
+    const last = pack.blocked.find((b: { ticket: number }) => b.ticket === n);
+    expect(last.blocker).toContain(`waits on ${n}`);
   });
 
   it("carries FLIGHT's repeated decisions, scope findings and thrown-away reviews", () => {
