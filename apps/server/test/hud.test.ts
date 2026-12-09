@@ -2231,6 +2231,41 @@ describe("crew seats in the rows", () => {
     });
   });
 
+  describe("a seat's error once it is dealt with (#2577)", () => {
+    const ended = (): Run => crewRun({ endedAt: NOW - 2 * MIN, status: "failed" });
+    const errored = (over: Partial<SeatSessionRow> = {}): SeatSessionRow =>
+      seat({ state: "error", reason: "the Claude process in cmux ended", ...over });
+
+    it("reads idle once FLIGHT dismisses the error item", () => {
+      const c = withCrew();
+      store.upsertRun(ended());
+      store.setSeatSession(errored({ updatedAt: NOW - MIN }));
+      expect(rowOf(c, "GUIDO-1")?.hudState).toBe("error");
+      store.ack([`error:GUIDO-1:${NOW - MIN}`], NOW);
+      expect(rowOf(c, "GUIDO-1")?.hudState).toBe("idle");
+    });
+
+    it("reads idle 30 minutes after the error, not before", () => {
+      const c = withCrew();
+      store.upsertRun(ended());
+      store.setSeatSession(
+        errored({ updatedAt: NOW - 30 * MIN + 1, errorSince: NOW - 30 * MIN + 1 }),
+      );
+      expect(rowOf(c, "GUIDO-1")?.hudState).toBe("error");
+      store.setSeatSession(seat({ state: "idle" }));
+      store.setSeatSession(errored({ updatedAt: NOW - 30 * MIN }));
+      expect(rowOf(c, "GUIDO-1")?.hudState).toBe("idle");
+    });
+
+    it("leaves an errored seat with a live run unchanged", () => {
+      const c = withCrew();
+      store.upsertRun(crewRun());
+      store.setSeatSession(errored({ updatedAt: NOW - 2 * HOUR, errorSince: NOW - 2 * HOUR }));
+      store.ack([`error:GUIDO-1:${NOW - 2 * HOUR}`], NOW);
+      expect(rowOf(c, "GUIDO-1")?.hudState).toBe("error");
+    });
+  });
+
   it("an error seat is an error attention item; a stalled one a stall item", () => {
     const c = withCrew();
     store.upsertRun(crewRun());
