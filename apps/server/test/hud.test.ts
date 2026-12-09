@@ -54,6 +54,7 @@ import {
   NOTE_KEY,
   pinned,
   stalledText,
+  stateInputs,
 } from "../src/hud/hud.ts";
 import { INSTRUCTION_FOCUS_NOTE_PREFIX } from "../src/instructions/notices.ts";
 import { PREFIX as QUEUE_REORDER_PREFIX } from "../src/queue/queue-reorder.ts";
@@ -2312,6 +2313,20 @@ describe("crew seats in the rows", () => {
       store.setSeatSession(seat({ state: "idle" }));
       store.setSeatSession(errored({ updatedAt: NOW - 30 * MIN }));
       expect(rowOf(c, "GUIDO-1")?.hudState).toBe("idle");
+    });
+
+    it("turns stateInputs when the error is dismissed or ages out, so the scheduler records the idle turn", () => {
+      const c = withCrew();
+      store.upsertRun(ended());
+      store.setSeatSession(errored({ updatedAt: NOW - MIN, errorSince: NOW - MIN }));
+      const shown = stateInputs(c, store, NOW);
+      expect(stateInputs(c, store, NOW)).toBe(shown);
+      store.ack([`error:GUIDO-1:${NOW - MIN}`], NOW);
+      const dismissed = stateInputs(c, store, NOW);
+      expect(dismissed).not.toBe(shown);
+      store.setSeatSession(errored({ updatedAt: NOW - MIN, errorSince: NOW - MIN, reason: "x" }));
+      store.setSeatSession(errored({ updatedAt: NOW - 2 * MIN, errorSince: NOW - 2 * MIN }));
+      expect(stateInputs(c, store, NOW + 30 * MIN)).not.toBe(stateInputs(c, store, NOW));
     });
 
     it("leaves an errored seat with a live run unchanged", () => {
