@@ -128,6 +128,15 @@ export const HUB_UPDATE_HELD_STARTS = "hub-update-held-starts";
 export const HUB_UPDATE_WOKEN = "hub-update-woken";
 
 /**
+ * The seat whose work stops an Update from FLIGHT (a seat or RETRO working, other than FLIGHT's
+ * own seat), or undefined when the crew is idle. `POST /api/update` and FLIGHT's wake share it.
+ */
+export const updateBlockedBy = <T extends { seatId: string }>(
+  busy: readonly T[],
+  actorSeatId: string | undefined,
+): T | undefined => busy.find((b) => b.seatId !== actorSeatId);
+
+/**
  * When this wait for an Update began: HUB_UPDATE_HELD_SINCE, which a range that grows leaves
  * alone, else the note's own time (a store from before the setting was kept).
  */
