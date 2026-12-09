@@ -494,6 +494,8 @@ export function skillPluginManifest(repoName: string): string {
 
 /** The CI workflow folder: protected for a seat, except on a superuser repo (`workflowsOpen`). */
 export const WORKFLOW_GLOB = ".github/**";
+/** A `.github` folder below the top: never opened with the root one. */
+const NESTED_WORKFLOW_GLOB = "*/**/.github/**";
 
 /**
  * Files the Edit and Write tools may not touch: build, install and CI config, git's own pointer,
@@ -806,9 +808,13 @@ function protectedGlobs(extra: readonly string[], workflowsOpen = false): readon
   checkProtectedGlobs(extra);
   return [
     ...new Set(
-      [...PROTECTED_FILES.filter((f) => !workflowsOpen || f !== WORKFLOW_GLOB), ...extra].flatMap(
-        (f) => (f.startsWith("**/") ? [f] : [f, `**/${f}`]),
-      ),
+      [
+        // open workflows free the root `.github/**` only; a nested `.github` folder stays protected
+        ...PROTECTED_FILES.flatMap((f) =>
+          workflowsOpen && f === WORKFLOW_GLOB ? [NESTED_WORKFLOW_GLOB] : [f],
+        ),
+        ...extra,
+      ].flatMap((f) => (f.startsWith("**/") || f === NESTED_WORKFLOW_GLOB ? [f] : [f, `**/${f}`])),
     ),
   ];
 }

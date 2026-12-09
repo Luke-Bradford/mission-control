@@ -1849,7 +1849,7 @@ export function createPublisher(deps: McToolsDeps): Publisher {
         const workflowsOpen = flightPowersOf(deps.config, run.repoId) === "superuser";
         const strays = names.filter(
           (p) =>
-            !seatGrantedPath(grants, p, workflowsOpen) &&
+            !seatGrantedPath(grants, p, workflowsOpen, extra) &&
             (!pathInArea(seat.area, p) || isProtectedPath(p, extra, workflowsOpen)),
         );
         return {

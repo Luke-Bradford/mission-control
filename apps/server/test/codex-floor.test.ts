@@ -578,6 +578,10 @@ describe("Codex seat floor", () => {
       true,
     );
     expect(codexEditAllowed(".codex/config.toml", cwd, ["apps/web/**"], [], [], true)).toBe(false);
+    // the repo's own .github/** protected rule still wins
+    expect(
+      codexEditAllowed(".github/workflows/x.yml", cwd, ["apps/web/**"], [".github/**"], [], true),
+    ).toBe(false);
     expect(codexEditAllowed("apps/web/a.ts", cwd, [], ["apps/web/a.ts"])).toBe(false);
     symlinkSync(join(cwd, "package.json"), join(cwd, "apps/web/alias.ts"));
     writeFileSync(join(cwd, "package.json"), "{}");

@@ -2401,7 +2401,7 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
             continue;
           }
           if (
-            !seatGrantedPath(grants, p, workflowsOpen) &&
+            !seatGrantedPath(grants, p, workflowsOpen, extra) &&
             isProtectedPath(p, extra, workflowsOpen)
           ) {
             kept.push(p);
@@ -2417,7 +2417,7 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
           else if (h === "none" && w === "missing") missing.push(p);
           else if (
             h === "file" &&
-            !seatGrantedPath(grants, p, workflowsOpen) &&
+            !seatGrantedPath(grants, p, workflowsOpen, extra) &&
             !pathInArea(seat.area, p)
           ) {
             const owner = writers.find((x) => pathInArea(x.area, p));
@@ -2621,11 +2621,11 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
             if (special.has(p)) links.push(p);
             else allowedDeps.push(p);
           } else if (
-            !seatGrantedPath(grants, p, workflowsOpen) &&
+            !seatGrantedPath(grants, p, workflowsOpen, extra) &&
             isProtectedPath(p, extra, workflowsOpen)
           ) {
             kept.push(p);
-          } else if (!seatGrantedPath(grants, p, workflowsOpen) && !pathInArea(seat.area, p)) {
+          } else if (!seatGrantedPath(grants, p, workflowsOpen, extra) && !pathInArea(seat.area, p)) {
             const owner = writers.find((w) => pathInArea(w.area, p));
             if (owner === undefined) {
               outside.push(p);

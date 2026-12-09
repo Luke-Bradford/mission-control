@@ -187,7 +187,7 @@ export function codexEditAllowed(
       !rel.split("/").includes("..") &&
       [rel, real].every(
         (p) =>
-          seatGrantedPath(granted, p, workflowsOpen) ||
+          seatGrantedPath(granted, p, workflowsOpen, protectedFiles) ||
           (pathInArea(area, p) && !isProtectedPath(p, protectedFiles, workflowsOpen)),
       )
     );

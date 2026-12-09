@@ -165,6 +165,9 @@ describe("FLIGHT's full profile", () => {
     "target=.github/workflows/ci.yml; echo x > $target",
     't=.github/workflows/ci.yml && cp a.yml "$t"',
     "echo x > `echo .github/workflows/ci.yml`",
+    "echo x > .GitHub/workflows/ci.yml",
+    "t=.GitHub/workflows/ci.yml; echo x > $t",
+    "cp a.yml .GITHUB/workflows/ci.yml",
   ])("a seat's shell write to workflows follows the repo's powers: %s", (command) => {
     expect(ruleOf(bash(command), writer)).toBe("repo-rules");
     expect(ruleOf(bash(command), { ...writer, flightPowers: "superuser" })).toBe("allow");

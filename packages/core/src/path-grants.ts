@@ -131,8 +131,13 @@ export function seatGrantedPath(
   grants: readonly string[],
   path: string,
   workflowsOpen: boolean,
+  extra: readonly string[] = [],
 ): boolean {
-  return grantedPath(grants, path) || (workflowsOpen && isWorkflowPath(path));
+  // a repo's own protected-file rule over .github/ still wins over the open workflows
+  return (
+    grantedPath(grants, path) ||
+    (workflowsOpen && isWorkflowPath(path) && !isProtectedPath(path, extra, true))
+  );
 }
 
 /** The words of the FLIGHT decision that approves `paths` for `ref`; `approvedGrantPaths` reads them back. */

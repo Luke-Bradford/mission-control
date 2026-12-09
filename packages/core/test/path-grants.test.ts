@@ -186,5 +186,11 @@ describe("seatGrantedPath", () => {
     expect(seatGrantedPath([], ".github", true)).toBe(false);
     expect(seatGrantedPath([], ".husky/pre-commit", true)).toBe(false);
     expect(seatGrantedPath(["a.json"], "a.json", false)).toBe(true);
+    expect(seatGrantedPath([], "apps/.github/x.yml", true)).toBe(false);
+  });
+
+  it("does not open .github over a repo's own protected-file rule", () => {
+    expect(seatGrantedPath([], ".github/workflows/x.yml", true, [".github/**"])).toBe(false);
+    expect(seatGrantedPath([".github/workflows/x.yml"], ".github/workflows/x.yml", true, [".github/**"])).toBe(true);
   });
 });

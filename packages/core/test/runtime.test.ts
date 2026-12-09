@@ -1656,6 +1656,8 @@ describe("workflowsOpen (superuser repo)", () => {
     expect(isProtectedPath(".github/workflows/x.yml")).toBe(true);
     expect(isProtectedPath(".github/workflows/x.yml", [], true)).toBe(false);
     expect(isProtectedPath(".github", [], true)).toBe(true);
+    expect(isProtectedPath("apps/.github/workflows/x.yml", [], true)).toBe(true);
+    expect(isProtectedPath("apps/web/.GitHub/x.yml", [], true)).toBe(true);
     expect(isProtectedPath(".husky/pre-commit", [], true)).toBe(true);
     expect(isProtectedPath(".github/x.yml", [".github/**"], true)).toBe(true);
   });
@@ -1663,7 +1665,9 @@ describe("workflowsOpen (superuser repo)", () => {
   it("drops the .github Edit/Write denies and allows the folder, only when open", () => {
     expect(protectedFileRules("/w/x")).toContain("Edit(//w/x/.github/**)");
     const open = protectedFileRules("/w/x", [], [], true);
-    expect(open.some((r) => r.includes(".github"))).toBe(false);
+    expect(open).not.toContain("Edit(//w/x/.github/**)");
+    // a nested .github folder stays denied
+    expect(open.some((r) => r.includes("/.github/"))).toBe(true);
     expect(open).toContain("Edit(//w/x/.husky/**)");
   });
 });

@@ -2121,10 +2121,17 @@ function ghApiRefusal(args: readonly string[]): { rule: GuardRule; text: string 
 }
 
 /** Whether a shell command redirects into, or runs a file writer on, `.github/`. */
-function shellWritesWorkflows(command: string, program: string, args: readonly string[]): boolean {
+function shellWritesWorkflows(
+  rawCommand: string,
+  program: string,
+  rawArgs: readonly string[],
+): boolean {
+  // APFS reads `.GitHub` as `.github`
+  const command = rawCommand.toLowerCase();
+  const args = rawArgs.map((a) => a.toLowerCase());
   const writer =
     FILE_WRITERS.has(program) ||
-    (["sed", "perl"].includes(program) && args.some((a) => /^-[a-zA-Z]*i/.test(a)));
+    (["sed", "perl"].includes(program) && rawArgs.some((a) => /^-[a-zA-Z]*i/.test(a)));
   return (
     /(?:^|[^>])>>?\s*["']?[^\s;&|"']*\.github\//.test(command) ||
     (writer && args.some((a) => /(?:^|\/)\.github(?:\/|$)/.test(normPath(a)))) ||
@@ -2335,7 +2342,7 @@ export function guardDecision(
   let unknownCwd = false;
   let expandedCwd = false;
   let backgrounded = e.input.run_in_background === true;
-  const namesWorkflows = (e.input.command ?? "").includes(".github");
+  const namesWorkflows = (e.input.command ?? "").toLowerCase().includes(".github");
   for (const {
     argv,
     braces,
