@@ -118,6 +118,14 @@ export function buildAuditPack(i: {
     at: now,
     repo: state.repo,
     flightMissing: found === null,
+    // The role prompts are Mission Control's: only its own checkout has `roles/`.
+    rolePrompts:
+      i.config.hubRepo === undefined || repoId === i.config.hubRepo
+        ? { applicable: true, dir: "roles" }
+        : {
+            applicable: false,
+            why: "the role prompts live in Mission Control's checkout, not this repo's: skip the Prompts and models lens and report nothing about it",
+          },
     seats: top(
       state.seats.map((s) => ({
         id: s.id,

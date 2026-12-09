@@ -1254,6 +1254,12 @@ function verdictValues(body: string): string[] {
 /** A finding line marked [BLOCKING], but not "[BLOCKING]: none" or "No [BLOCKING] items". */
 const BLOCKING_ITEM = /^[\s>*_#+\d.)-]*\[blocking\](?![\s*_:-]*(?:none|n\/a|0)\b)/im;
 
+/** The [BLOCKING] item lines and verdict values of a bot comment: what it asks for, not its prose. */
+export function blockingAsks(body: string): string {
+  const items = body.split("\n").filter((line) => BLOCKING_ITEM.test(line));
+  return [...items, ...verdictValues(body)].join("\n");
+}
+
 /**
  * The bot's own text asks for changes, whatever its check or the rest of the text says: a verdict
  * value that starts with NEEDS DISCUSSION or REQUEST CHANGES, or a [BLOCKING] item.
