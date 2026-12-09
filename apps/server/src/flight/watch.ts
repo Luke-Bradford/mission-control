@@ -603,7 +603,26 @@ export function createFlightWatch(deps: FlightWatchDeps): FlightWatch {
         crewAreas: await crewAreas(config, deps.areas),
         conflicts: await deps.conflicts?.(found.session.repoId),
       });
-      // the next try is booked before this one, so a start that throws still gets one
+      // A fresh session re-reads the whole crew and is paid for: with a wake already delivered and
+      // nothing new in the facts since, only an operator's message, a hub-start notice or a deliberate
+      // rotation (a hung run, a handover, a stale tool set) starts it (#2557).
+      if (
+        lastFacts !== "" &&
+        !retrying &&
+        !lastStartThrew &&
+        !due &&
+        !operatorWaiting &&
+        !rotating &&
+        !rotationRequested
+      ) {
+        const wake = modeFacts(wakeFacts(state));
+        if (onlySettled(lastFacts, wake)) lastFacts = wake;
+        if (wake === lastFacts || !hasFacts(wake)) {
+          if (!hasFacts(wake)) lastFacts = wake;
+          if ((deps.startupNotice?.() ?? "") === "") return;
+        }
+      }
+      // the next try is booked before this one, so a start that threw still gets one
       if (retrying) writeGuard({ ...guard, retryAt: t + FLIGHT_GUARD_COOLDOWN_MS });
       if (!rotating) starts.push(t);
       else rotations.push(t);
