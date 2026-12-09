@@ -2122,11 +2122,16 @@ function ghApiRefusal(args: readonly string[]): { rule: GuardRule; text: string 
 
 /** Whether a shell command redirects into, or runs a file writer on, `.github/`. */
 function shellWritesWorkflows(command: string, program: string, args: readonly string[]): boolean {
+  const writer =
+    FILE_WRITERS.has(program) ||
+    (["sed", "perl"].includes(program) && args.some((a) => /^-[a-zA-Z]*i/.test(a)));
   return (
     /(?:^|[^>])>>?\s*["']?[^\s;&|"']*\.github\//.test(command) ||
-    ((FILE_WRITERS.has(program) ||
-      (["sed", "perl"].includes(program) && args.some((a) => /^-[a-zA-Z]*i/.test(a)))) &&
-      args.some((a) => /(?:^|\/)\.github(?:\/|$)/.test(normPath(a))))
+    (writer && args.some((a) => /(?:^|\/)\.github(?:\/|$)/.test(normPath(a)))) ||
+    // fails closed: a command that names .github and writes through an expansion (`t=.github/x; echo > $t`)
+    (command.includes(".github") &&
+      (/(?:^|[^>])>>?\s*["']?[^\s;&|"']*[$`]/.test(command) ||
+        (writer && args.some((a) => /[$`]/.test(a)))))
   );
 }
 
