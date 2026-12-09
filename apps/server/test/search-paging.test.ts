@@ -43,7 +43,7 @@ interface Call {
   v: Record<string, unknown>;
 }
 const isSearch = (c: Call) => c.q.includes("search(");
-const isCommentsPage = (c: Call) => !isSearch(c) && c.q.includes("comments(last");
+const isCommentsPage = (c: Call) => !isSearch(c) && c.q.includes("query Comments(");
 
 /** `pages(q, n)` is page n (0-based) of the search for `q`; `comments(v)` answers a backwards page. */
 function searching(
@@ -63,7 +63,7 @@ function searching(
         },
       };
     }
-    if (q.includes("comments(last")) return comments?.(v);
+    if (q.includes("query Comments(")) return comments?.(v);
     if (q.includes("milestones")) return { repository: { milestones: { nodes: [] } } };
     if (q.includes("OpenIssues")) {
       return {
