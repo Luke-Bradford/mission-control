@@ -4,9 +4,11 @@ import {
   AUDIT_KIND_TIERS,
   AUDIT_TIERS,
   auditHrefOk,
+  auditRepeatUpdate,
   auditTier,
   classifyOveruse,
   groupOveruse,
+  isAuditRepeatComment,
   overusePrevention,
   tokenBaselines,
 } from "../src/audit.ts";
@@ -153,5 +155,31 @@ describe("audit risk tiers", () => {
   it("keeps cli-update the only Auto kind", () => {
     const auto = Object.entries(AUDIT_KIND_TIERS).filter(([, t]) => t === "auto");
     expect(auto.map(([k]) => k)).toEqual(["cli-update"]);
+  });
+});
+
+describe("isAuditRepeatComment", () => {
+  const report = { id: 99, repoId: "mc", runId: "r", at: 0, verdict: "v", findings: [] };
+  const finding = {
+    rank: 1,
+    area: "crew",
+    key: "idle-seats",
+    problem: "p",
+    evidence: "seats idle",
+    cause: "c",
+    links: [],
+    owner: "flight",
+  } as unknown as Parameters<typeof auditRepeatUpdate>[1];
+
+  it("recognises the comment auditRepeatUpdate writes", () => {
+    expect(isAuditRepeatComment(auditRepeatUpdate(report, finding))).toBe(true);
+  });
+
+  it("refuses other comments, even one that quotes the opening", () => {
+    expect(isAuditRepeatComment("Blocked: waits on the key")).toBe(false);
+    expect(isAuditRepeatComment("See: Audit report 99 names `idle-seats` again.")).toBe(false);
+    expect(isAuditRepeatComment("Audit report 99 names `idle-seats` again, so I stopped.")).toBe(
+      false,
+    );
   });
 });

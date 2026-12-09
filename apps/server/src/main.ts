@@ -52,7 +52,7 @@ import { CliHold } from "./cli/update.ts";
 import {
   fetchBoard,
   fetchCardNow,
-  fetchNewestComment,
+  fetchRecentComments,
   fetchQueueCard,
   fetchTicket,
   githubToken,
@@ -1536,10 +1536,10 @@ export async function main(): Promise<void> {
       if (repo === undefined) return null;
       return fetchTicket(repo, issue, makeGql(await githubToken()));
     },
-    newestComment: async (repoId, issue) => {
+    recentComments: async (repoId, issue) => {
       const repo = config.repos.find((r) => r.id === repoId);
-      if (repo === undefined) return null;
-      return fetchNewestComment(repo, issue, makeGql(await githubToken()));
+      if (repo === undefined) return [];
+      return fetchRecentComments(repo, issue, makeGql(await githubToken()));
     },
     board: engineBoard,
     hubLogin,

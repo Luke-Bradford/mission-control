@@ -18,7 +18,7 @@ import {
   describeGqlErrors,
   EMPTY_BOARD_GRACE_MS,
   fetchCardNow,
-  fetchNewestComment,
+  fetchRecentComments,
   fetchQueueCard,
   fetchTicket,
   GqlError,
@@ -257,32 +257,36 @@ describe("fetchTicket repos", () => {
   });
 });
 
-describe("fetchNewestComment", () => {
-  it("asks for the issue's last comment and returns its body", async () => {
+describe("fetchRecentComments", () => {
+  it("asks for the issue's last comments and returns their bodies, oldest first", async () => {
     let seenQuery = "";
     let seenVars: Record<string, unknown> = {};
-    const body = await fetchNewestComment(repo, 7, async (query, vars) => {
+    const bodies = await fetchRecentComments(repo, 7, async (query, vars) => {
       seenQuery = query;
       seenVars = vars;
-      return { repository: { issue: { comments: { nodes: [{ body: "Blocked: needs a key" }] } } } };
+      return {
+        repository: {
+          issue: { comments: { nodes: [{ body: "Blocked: needs a key" }, { body: "again" }] } },
+        },
+      };
     });
-    expect(body).toBe("Blocked: needs a key");
+    expect(bodies).toEqual(["Blocked: needs a key", "again"]);
     expect(seenVars).toEqual({ owner: "octo-org", name: "shop-app", number: 7 });
     expect(seenQuery).toMatch(
-      /issue\(number: \$number\) \{ comments\(last: 1\) \{ nodes \{ body \} \} \}/,
+      /issue\(number: \$number\) \{ comments\(last: \d+\) \{ nodes \{ body \} \} \}/,
     );
   });
 
-  it("returns null for an issue with no comments", async () => {
+  it("returns none for an issue with no comments", async () => {
     const gql: Gql = async () => ({ repository: { issue: { comments: { nodes: [] } } } });
-    expect(await fetchNewestComment(repo, 7, gql)).toBeNull();
+    expect(await fetchRecentComments(repo, 7, gql)).toEqual([]);
   });
 
-  it("returns null for an issue GitHub cannot find", async () => {
+  it("returns none for an issue GitHub cannot find", async () => {
     const gql: Gql = async () => {
       throw new Error("Could not resolve to an Issue with the number of 7.");
     };
-    expect(await fetchNewestComment(repo, 7, gql)).toBeNull();
+    expect(await fetchRecentComments(repo, 7, gql)).toEqual([]);
   });
 });
 

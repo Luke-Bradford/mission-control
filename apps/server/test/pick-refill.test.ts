@@ -68,7 +68,7 @@ let current: RepoRules;
 let enabled: boolean;
 let fetched: number;
 let ticketOf: (issue: number) => { body: string; prototypeProblem?: string | null };
-let commentOf: (issue: number) => string | null;
+let commentOf: (issue: number) => string | string[] | null;
 let commentReads: number[];
 
 const card = (n: number, status: string, over: Partial<BoardItem> = {}): BoardItem => ({
@@ -105,9 +105,10 @@ const make = () =>
       fetched += 1;
       return ticketOf(issue);
     },
-    newestComment: async (_repo, issue) => {
+    recentComments: async (_repo, issue) => {
       commentReads.push(issue);
-      return commentOf(issue);
+      const c = commentOf(issue);
+      return c === null ? [] : Array.isArray(c) ? c : [c];
     },
     board: {
       move: async (m) => {
@@ -572,6 +573,36 @@ describe("an empty pick column with an idle seat and no promotable card", () => 
     const told = triageCalls();
     expect(told).toHaveLength(2);
     expect(told[1]).toContain("Blocked cards with no recorded blocker: 1 (mc#1)");
+  });
+
+  it("keeps a Blocked: note recorded when only Audit repeat comments follow it", async () => {
+    store.replaceBoard("mc", [card(1, "Blocked", { labels: [] })]);
+    commentOf = () => [
+      "Blocked: waits on the operator's API key",
+      "Audit report 98 names `idle-seats` again.\n\nLatest: x",
+      "Audit report 99 names `idle-seats` again.\n\nLatest: y",
+    ];
+    const refill = make();
+    for (let m = 0; m <= 90; m++) {
+      nowMs = T0 + m * MIN;
+      await refill.tick();
+    }
+    expect(calls()).toEqual([]);
+  });
+
+  it("does not count a Blocked: note that someone else's comment follows", async () => {
+    store.replaceBoard("mc", [card(1, "Blocked", { labels: [] })]);
+    commentOf = () => [
+      "Blocked: waits on the operator's API key",
+      "Audit report 99 names `idle-seats` again.\n\nLatest: y",
+      "The key arrived, carry on.",
+    ];
+    const refill = make();
+    for (let m = 0; m <= 15; m++) {
+      nowMs = T0 + m * MIN;
+      await refill.tick();
+    }
+    expect(triageCalls()[0]).toContain("Blocked cards with no recorded blocker: 1 (mc#1)");
   });
 
   it("does not count a Blocked card whose newest comment says something else", async () => {
