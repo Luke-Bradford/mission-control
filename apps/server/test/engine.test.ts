@@ -4998,6 +4998,62 @@ describe("the engine runs reviews", () => {
     expect(h.sent[0]?.text).toContain("review bot did not approve this head");
   });
 
+  it("raises no second bot round when the check re-runs on a head that already has one", async () => {
+    const repo = config.repos[0];
+    if (repo === undefined) throw new Error("missing test repository");
+    repo.review = { kind: "repo-bot", check: "review", verdict: "check" };
+    report();
+    await h.engine.reconcileRun(RUN);
+    const failing = (attempt: number) => ({
+      ci: "passing" as const,
+      checks: [
+        {
+          name: "review",
+          state: "failing" as const,
+          kind: "check" as const,
+          conclusion: "failure",
+          attempt,
+          url: null,
+        },
+      ],
+    });
+    setPr(failing(1));
+    await h.engine.reconcileRun(RUN);
+    await h.engine.reconcileRun(RUN);
+    expect(reviewRows()).toHaveLength(1);
+    setPr(failing(2));
+    await h.engine.reconcileRun(RUN);
+    await h.engine.reconcileRun(RUN);
+    expect(reviewRows()).toHaveLength(1);
+  });
+
+  it("raises no bot round from a failing check when the bot's own comment on the head approves", async () => {
+    const repo = config.repos[0];
+    if (repo === undefined) throw new Error("missing test repository");
+    repo.review = { kind: "repo-bot", check: "review", verdict: "check" };
+    report();
+    await h.engine.reconcileRun(RUN);
+    setPr({
+      ...{
+        ci: "passing" as const,
+        checks: [
+          {
+            name: "review",
+            state: "failing" as const,
+            kind: "check" as const,
+            conclusion: "failure",
+            attempt: 1,
+            url: null,
+          },
+        ],
+      },
+      repoBotReview: { actor: "github-actions", sha: SHA, verdict: "approved", findings: [] },
+    });
+    await h.engine.reconcileRun(RUN);
+    await h.engine.reconcileRun(RUN);
+    expect(reviewRows()).toEqual([]);
+  });
+
   it("sends a neutral output-verdict check that requested changes for rework", async () => {
     const repo = config.repos[0];
     if (repo === undefined) throw new Error("missing test repository");
