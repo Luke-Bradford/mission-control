@@ -936,11 +936,7 @@ const report = (note = "Changed the thing", sha = SHA) => {
   store.addEvidence(RUN, note, clock);
   clock += 1000;
 };
-const botCheck = (
-  conclusion: string,
-  state: "failing" | "passing",
-  attempt: number,
-) => ({
+const botCheck = (conclusion: string, state: "failing" | "passing", attempt: number) => ({
   ci: "passing" as const,
   checks: [{ name: "review", state, kind: "check" as const, conclusion, attempt, url: null }],
 });
