@@ -533,9 +533,9 @@ export const auditHrefOk = (href: string): boolean => {
 /** A finding key: the measure and what it is about, such as `ci-first-pass:autonomy-engine`. */
 export const AUDIT_FINDING_KEY = /^[a-z0-9][a-z0-9._-]*(:[a-z0-9._-]+)*$/;
 export const AUDIT_FINDING_KEY_MAX = 80;
-/** The Priority and board column a ticket for a repeated finding is filed with. */
+/** The Priority and board column a ticket for a repeated finding is filed with: Backlog, as the ticket is FLIGHT's to settle and no developer can take it from Ready. */
 export const AUDIT_REPEAT_PRIORITY = "P1";
-export const AUDIT_REPEAT_COLUMN = "Ready" as const;
+export const AUDIT_REPEAT_COLUMN = "Backlog" as const;
 
 export interface AuditReportFinding {
   rank: number;
