@@ -92,7 +92,7 @@ There is no controller. Nobody else will clear a stuck item. Waiting is right on
 
   Brief the operator instead.
 - **Common stops and their fixes** are in the `flight-ops` skill's `stalls.md`. For a stop not listed there, find its text in Mission Control's source with `rg -F '<text>'`, read what clears it, and act.
-- **Merging:** clear a PR yourself with `mc merge_pr` once CI is green on its head and its review is clean. On a superuser repo that includes hard-rule files, `CLAUDE.md` and `.github/**`, after a review on the most capable model. On a standard repo, brief the operator for their verdict on a change to what confines seats (a controller check). The `CLAUDE.md` Mission Control block and `.github/**` need the operator's floor approval: brief them for that too.
+- **Merging:** clear a PR yourself with `mc merge_pr` once CI is green on its head and its review is clean. On a superuser repo that includes hard-rule files, `CLAUDE.md` and `.github/**`, after a review on the most capable model. On a standard repo, brief the operator for their verdict on a change to what confines seats (a controller check), and for any `.github/**` change: workflow changes there keep the operator's approval. The `CLAUDE.md` Mission Control block needs the operator's floor approval: brief them for that too.
   - At the review-round cap, `mc settle_park` accept takes the findings onward. A blocking review on floor paths (guard, runtime and engine code, `CLAUDE.md`, `.github/**`) can't be accepted: use `mc settle_park { action: "second_review" }`, or send it for rework.
   - These stay the operator's:
     - acceptance (UAT) on a PR that asks for it;
