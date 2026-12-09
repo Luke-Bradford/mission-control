@@ -10,6 +10,8 @@ import {
   relatedProjects,
 } from "../../../scripts/check-related.ts";
 
+import { narrowAffected, RELATED_FILE_CAP } from "../src/related-narrow.ts";
+
 const passedReport = {
   numFailedTests: 0,
   numFailedTestSuites: 0,
@@ -460,3 +462,38 @@ it.each(verdictCases)(
     }
   },
 );
+
+const wide = (n: number) =>
+  Array.from({ length: n }, (_, i) => `apps/server/test/unrelated-${i}.test.ts`);
+
+it("leaves an affected set at or under the cap alone", () => {
+  const affected = wide(RELATED_FILE_CAP);
+  expect(narrowAffected(["packages/core/src/board.ts"], affected, () => "")).toEqual(affected);
+});
+
+it("narrows a wide affected set to changed tests, direct importers and same-name tests", () => {
+  const importer = "apps/server/test/importer.test.ts";
+  const named = "packages/core/test/guard.test.ts";
+  const dirNamed = "apps/server/test/guard-hook.test.ts";
+  const changedTest = "apps/server/test/edited.test.ts";
+  const affected = [...wide(RELATED_FILE_CAP + 5), importer, named, dirNamed, changedTest];
+  const sources: Record<string, string> = {
+    [importer]: `import { x } from "../src/guard/decision.ts";\nimport("../src/other.ts");`,
+  };
+  const changed = ["packages/core/src/guard.ts", "apps/server/src/guard/decision.ts", changedTest];
+  expect(narrowAffected(changed, affected, (path) => sources[path] ?? "")).toEqual([
+    importer,
+    named,
+    dirNamed,
+    changedTest,
+  ]);
+});
+
+it("does not match a test whose import only shares a prefix with a changed file", () => {
+  const near = "apps/server/test/near.test.ts";
+  const affected = [...wide(RELATED_FILE_CAP + 1), near];
+  const narrowed = narrowAffected(["apps/server/src/guard.ts"], affected, (path) =>
+    path === near ? `import "../src/guard-extra.ts";` : "",
+  );
+  expect(narrowed).toEqual([]);
+});
