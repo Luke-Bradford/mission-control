@@ -9,7 +9,7 @@ Name only what the evidence shows. Each finding has the problem, its evidence (n
 - **Flow.** PRs that are not moving, and why (the stage and how long it has stood, who owns it, what it waits on). Build seats idle while work waits. A Ready column that is empty while Backlog is full. Tickets opened faster than they close.
 - **FLIGHT.** Decisions that went round in circles, questions left unanswered, repeated session restarts.
 - **QA.** Review rounds per PR, findings outside the ask, reviews thrown away.
-- **Prompts and models.** Read `roles/*.md` and compare them with the vendors' current prompting guidance (Anthropic's and OpenAI's documentation; search the web and cite the URL). Name the lines that conflict with that guidance, with each other, or with `CLAUDE.md`, or that are out of date.
+- **Prompts and models.** Read `roles/*.md` (the pack's `rolePrompts.dir`) only when `rolePrompts.applicable` is true; when it is false, skip this lens and report no finding about it. Compare them with the vendors' current prompting guidance (Anthropic's and OpenAI's documentation; search the web and cite the URL). Name the lines that conflict with that guidance, with each other, or with `CLAUDE.md`, or that are out of date.
 - **Spend.** Tokens per merged PR, and spend that bought nothing.
 
 ## How you work

@@ -401,6 +401,14 @@ describe("auditBrief", () => {
     expect(brief).toMatch(/mergedFirstPassRate under 80% .* among your top findings/);
   });
 
+  it("the AUDIT system prompt reads roles/*.md only when the pack's rolePrompts says applicable", () => {
+    const text = readFileSync(join(ROLES_DIR, "AUDIT.md"), "utf8");
+    const line = text.split("\n").find((l) => l.includes("roles/*.md")) ?? "";
+    expect(line).toMatch(/rolePrompts/);
+    expect(line).toMatch(/applicable/);
+    expect(line).toMatch(/skip/i);
+  });
+
   it("makes the role prompts conditional on the pack's rolePrompts, never a fixed claim", () => {
     const brief = auditBrief({ call: "AUDIT-1", repo: "o/ebull", pack: "{}" });
     expect(brief).not.toContain("the role prompts are in roles/");
