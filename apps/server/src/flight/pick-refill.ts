@@ -85,8 +85,12 @@ export interface PickRefillDeps {
     repoId: string,
     issue: number,
   ) => Promise<{ body: string; prototypeProblem?: string | null } | null>;
-  /** The bodies of the issue's newest comments, oldest first; none when it has none. */
-  recentComments: (repoId: string, issue: number) => Promise<string[]>;
+  /** The issue's newest comment that `skip` does not pass over; null when there is none. */
+  lastComment: (
+    repoId: string,
+    issue: number,
+    skip: (c: { author: string | null; body: string }) => boolean,
+  ) => Promise<{ author: string | null; body: string } | null>;
   board: { move: (m: Move) => Promise<MoveResult> };
   hubLogin: string | null;
   now: () => number;
@@ -468,7 +472,7 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
   }
 
   /**
-   * The card's newest comment that is not the hub's Audit repeat comment starts with "Blocked:",
+   * The card's newest comment that is not one of the hub's own Audit repeat comments starts with "Blocked:",
    * read once per change to the card.
    */
   const blockerInComment = async (repoId: string, c: BoardItem): Promise<boolean> => {
@@ -476,9 +480,12 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
     const known = blockedComments.get(ref);
     if (known?.updatedAt === c.updatedAt) return known.recorded;
     try {
-      const comments = await deps.recentComments(repoId, c.issueNumber);
-      const body = comments.findLast((b) => !isAuditRepeatComment(b));
-      const recorded = body?.trimStart().startsWith(BLOCKED_COMMENT_PREFIX) === true;
+      const last = await deps.lastComment(
+        repoId,
+        c.issueNumber,
+        (x) => deps.hubLogin !== null && x.author === deps.hubLogin && isAuditRepeatComment(x.body),
+      );
+      const recorded = last?.body.trimStart().startsWith(BLOCKED_COMMENT_PREFIX) === true;
       blockedComments.set(ref, { updatedAt: c.updatedAt, recorded });
       return recorded;
     } catch (e) {

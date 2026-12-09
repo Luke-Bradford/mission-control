@@ -68,7 +68,7 @@ let current: RepoRules;
 let enabled: boolean;
 let fetched: number;
 let ticketOf: (issue: number) => { body: string; prototypeProblem?: string | null };
-let commentOf: (issue: number) => string | string[] | null;
+let commentOf: (issue: number) => string | (string | { author: string; body: string })[] | null;
 let commentReads: number[];
 
 const card = (n: number, status: string, over: Partial<BoardItem> = {}): BoardItem => ({
@@ -105,10 +105,13 @@ const make = () =>
       fetched += 1;
       return ticketOf(issue);
     },
-    recentComments: async (_repo, issue) => {
+    lastComment: async (_repo, issue, skip) => {
       commentReads.push(issue);
       const c = commentOf(issue);
-      return c === null ? [] : Array.isArray(c) ? c : [c];
+      const all = (c === null ? [] : Array.isArray(c) ? c : [c]).map((x) =>
+        typeof x === "string" ? { author: "someone", body: x } : x,
+      );
+      return all.findLast((x) => !skip(x)) ?? null;
     },
     board: {
       move: async (m) => {
@@ -122,7 +125,7 @@ const make = () =>
         return { ok: true, changed: true };
       },
     },
-    hubLogin: null,
+    hubLogin: "mc-hub",
     now: () => nowMs,
     log: () => {},
     attention: () => {
@@ -575,12 +578,16 @@ describe("an empty pick column with an idle seat and no promotable card", () => 
     expect(told[1]).toContain("Blocked cards with no recorded blocker: 1 (mc#1)");
   });
 
-  it("keeps a Blocked: note recorded when only Audit repeat comments follow it", async () => {
+  const auditRepeat = (n: number, author = "mc-hub") => ({
+    author,
+    body: `Audit report ${n} names \`idle-seats\` again.\n\n- Latest (report ${n}, 2026-12-09T17:15:00.000Z): seats idle`,
+  });
+
+  it("keeps a Blocked: note recorded when only the hub's Audit repeat comments follow it, however many", async () => {
     store.replaceBoard("mc", [card(1, "Blocked", { labels: [] })]);
     commentOf = () => [
       "Blocked: waits on the operator's API key",
-      "Audit report 98 names `idle-seats` again.\n\nLatest: x",
-      "Audit report 99 names `idle-seats` again.\n\nLatest: y",
+      ...Array.from({ length: 25 }, (_, i) => auditRepeat(70 + i)),
     ];
     const refill = make();
     for (let m = 0; m <= 90; m++) {
@@ -590,11 +597,22 @@ describe("an empty pick column with an idle seat and no promotable card", () => 
     expect(calls()).toEqual([]);
   });
 
+  it("does not skip an Audit-looking comment another author wrote", async () => {
+    store.replaceBoard("mc", [card(1, "Blocked", { labels: [] })]);
+    commentOf = () => ["Blocked: waits on the operator's API key", auditRepeat(99, "someone")];
+    const refill = make();
+    for (let m = 0; m <= 15; m++) {
+      nowMs = T0 + m * MIN;
+      await refill.tick();
+    }
+    expect(triageCalls()[0]).toContain("Blocked cards with no recorded blocker: 1 (mc#1)");
+  });
+
   it("does not count a Blocked: note that someone else's comment follows", async () => {
     store.replaceBoard("mc", [card(1, "Blocked", { labels: [] })]);
     commentOf = () => [
       "Blocked: waits on the operator's API key",
-      "Audit report 99 names `idle-seats` again.\n\nLatest: y",
+      auditRepeat(99),
       "The key arrived, carry on.",
     ];
     const refill = make();

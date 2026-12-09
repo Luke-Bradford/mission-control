@@ -152,12 +152,12 @@ const ISSUE_QUERY = `query Ticket($owner: String!, $name: String!, $number: Int!
   }
 }`;
 
-/** How many of an issue's newest comments the hub reads. */
-const RECENT_COMMENTS_READ = 10;
+/** How many comments one page of an issue's comment history reads, newest first. */
+const COMMENTS_PAGE = 50;
 
-const RECENT_COMMENTS_QUERY = `query RecentComments($owner: String!, $name: String!, $number: Int!) {
+const RECENT_COMMENTS_QUERY = `query RecentComments($owner: String!, $name: String!, $number: Int!, $before: String) {
   ${RATE_LIMIT_SELECTION}
-  repository(owner: $owner, name: $name) { issue(number: $number) { comments(last: ${RECENT_COMMENTS_READ}) { nodes { body } } } }
+  repository(owner: $owner, name: $name) { issue(number: $number) { comments(last: ${COMMENTS_PAGE}, before: $before) { pageInfo { hasPreviousPage startCursor } nodes { author { login } body } } } }
 }`;
 
 const CARD_NOW_QUERY = `query CardNow($owner: String!, $name: String!, $number: Int!) {
@@ -843,24 +843,48 @@ function repoIdOf(repos: CcConfig["repos"], node: Record<string, unknown>): Repo
   return repos.find((r) => r.github.toLowerCase() === slug)?.id ?? null;
 }
 
-/** The bodies of an issue's newest comments, oldest first; none when it has none or GitHub has no such issue. */
-export async function fetchRecentComments(
+/** One issue comment: who wrote it (null for a deleted account) and what it says. */
+export interface IssueComment {
+  author: string | null;
+  body: string;
+}
+
+/**
+ * The issue's newest comment that `skip` does not pass over, reading back through its comment pages
+ * until one is found; null when every comment is skipped, it has none, or GitHub has no such issue.
+ */
+export async function fetchLastComment(
   repo: CcConfig["repos"][number],
   number: number,
   gql: Gql,
-): Promise<string[]> {
+  skip: (c: IssueComment) => boolean,
+): Promise<IssueComment | null> {
   const [owner = "", name = ""] = repo.github.split("/");
-  let data: unknown;
-  try {
-    data = await call(gql, RECENT_COMMENTS_QUERY, { owner, name, number });
-  } catch (e) {
-    // GitHub reports a missing issue as a GraphQL error (NOT_FOUND), which makeGql throws
-    if (/could not resolve to an issue/i.test(errMsg(e))) return [];
-    throw e;
+  let before: string | null = null;
+  for (;;) {
+    let data: unknown;
+    try {
+      data = await call(gql, RECENT_COMMENTS_QUERY, { owner, name, number, before });
+    } catch (e) {
+      // GitHub reports a missing issue as a GraphQL error (NOT_FOUND), which makeGql throws
+      if (/could not resolve to an issue/i.test(errMsg(e))) return null;
+      throw e;
+    }
+    const comments = path(data, "repository", "issue", "comments");
+    const nodes = path(comments, "nodes");
+    if (!Array.isArray(nodes)) return null;
+    for (const n of nodes.filter(isObj).reverse()) {
+      if (typeof n.body !== "string") continue;
+      const author = path(n, "author", "login");
+      const c = { author: typeof author === "string" ? author : null, body: n.body };
+      if (!skip(c)) return c;
+    }
+    const cursor = path(comments, "pageInfo", "startCursor");
+    if (path(comments, "pageInfo", "hasPreviousPage") !== true || typeof cursor !== "string") {
+      return null;
+    }
+    before = cursor;
   }
-  const nodes = path(data, "repository", "issue", "comments", "nodes");
-  if (!Array.isArray(nodes)) return [];
-  return nodes.flatMap((n) => (isObj(n) && typeof n.body === "string" ? [n.body] : []));
 }
 
 /**

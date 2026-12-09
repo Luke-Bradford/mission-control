@@ -181,5 +181,10 @@ describe("isAuditRepeatComment", () => {
     expect(isAuditRepeatComment("Audit report 99 names `idle-seats` again, so I stopped.")).toBe(
       false,
     );
+    // the opening alone, or with text that is not the evidence line, is not the hub's comment
+    expect(isAuditRepeatComment("Audit report 99 names `idle-seats` again.")).toBe(false);
+    expect(isAuditRepeatComment("Audit report 99 names `idle-seats` again.\n\nI agree.")).toBe(
+      false,
+    );
   });
 });
