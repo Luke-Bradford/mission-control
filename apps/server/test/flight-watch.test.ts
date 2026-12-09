@@ -1892,6 +1892,49 @@ describe("the FLIGHT watcher", () => {
     expect(digest.facts.q).toEqual([]);
   });
 
+  it("does not start FLIGHT again when nothing it may act on changed since its last wake (#2557)", async () => {
+    liveCrew();
+    noFlight();
+    await watch.check();
+    expect(startCalls).toHaveLength(1);
+    // its run ended with the board as it was: each pass would start a fresh, paid session
+    for (let i = 0; i < 3; i++) {
+      noFlight();
+      nowMs += 5 * MIN;
+      await watch.check();
+    }
+    expect(startCalls).toHaveLength(1);
+    // a question is new to it: FLIGHT starts again
+    ask();
+    noFlight();
+    nowMs += 5 * MIN;
+    await watch.check();
+    expect(startCalls).toHaveLength(2);
+    // the same board a minute later does not start it a third time
+    noFlight();
+    nowMs += MIN;
+    await watch.check();
+    expect(startCalls).toHaveLength(2);
+  });
+
+  it("starts FLIGHT again for an operator message even when no fact changed (#2557)", async () => {
+    liveCrew();
+    noFlight();
+    await watch.check();
+    expect(startCalls).toHaveLength(1);
+    store.addComms({
+      at: nowMs,
+      from: COMMS_CAPCOM,
+      to: "flight-1",
+      ticket: null,
+      text: "status?",
+    });
+    noFlight();
+    nowMs += 5 * MIN;
+    await watch.check();
+    expect(startCalls).toHaveLength(2);
+  });
+
   it("a retiring watch seat is not FLIGHT; a retiring build seat is not free", () => {
     const cfg = structuredClone(config);
     const seats = cfg.crew?.sessions[0]?.seats ?? [];
@@ -2073,6 +2116,7 @@ describe("the FLIGHT watcher", () => {
   it("a FLIGHT that starts and dies 3 times is started again by the hub after 6 hours, and the note clears once it is live (#2215)", async () => {
     // every start works, and FLIGHT is gone again by the next check
     for (let i = 0; i < 4; i++) {
+      ask(); // new work each time: an unchanged board would not start FLIGHT (#2557)
       await watch.check();
       noFlight();
     }
@@ -2100,6 +2144,7 @@ describe("the FLIGHT watcher", () => {
 
   it("a hub retry whose session dies again waits another 6 hours (#2215)", async () => {
     for (let i = 0; i < 4; i++) {
+      ask(); // new work each time: an unchanged board would not start FLIGHT (#2557)
       await watch.check();
       noFlight();
     }
@@ -3111,6 +3156,7 @@ describe("the FLIGHT watcher", () => {
     expect(startCalls).toHaveLength(1);
     startFails = "boom";
     noFlight();
+    ask(); // new work: an unchanged board would not start FLIGHT (#2557)
     for (let i = 0; i < 3; i++) await watch.check();
     expect(startCalls).toHaveLength(4);
     expect(notesOpen()).toEqual([]);
@@ -3525,6 +3571,7 @@ describe("the FLIGHT watcher", () => {
 
     startFails = "boom";
     noFlight();
+    ask(); // new work: an unchanged board would not start FLIGHT (#2557)
     for (let i = 0; i < 3; i++) await watch.check();
     expect(startCalls).toHaveLength(4);
     expect(notesOpen()).toEqual([]);
