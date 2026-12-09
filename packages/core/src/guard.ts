@@ -2335,6 +2335,7 @@ export function guardDecision(
   let unknownCwd = false;
   let expandedCwd = false;
   let backgrounded = e.input.run_in_background === true;
+  const namesWorkflows = (e.input.command ?? "").includes(".github");
   for (const {
     argv,
     braces,
@@ -2346,6 +2347,7 @@ export function guardDecision(
     if (program === undefined) continue;
     // a standard repo's seat may not write workflows; on a superuser repo the merge gate is the control
     if (
+      namesWorkflows &&
       !ctx.fullAccess &&
       ctx.flightPowers !== "superuser" &&
       shellWritesWorkflows(e.input.command ?? "", program, args)
