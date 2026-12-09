@@ -609,6 +609,21 @@ export const auditPlainText = (text: string): string =>
 export const auditRepeatTitle = (f: AuditReportFinding, repoId: string): string =>
   `Audit finding repeats on ${repoId}: ${auditPlainText(f.problem)}`.slice(0, 120);
 
+const AUDIT_REPEAT_TITLE_PREFIX = "Audit finding repeats on ";
+/** A card the hub filed for a repeated Audit finding. */
+export const isAuditRepeatTitle = (title: string): boolean =>
+  title.startsWith(AUDIT_REPEAT_TITLE_PREFIX);
+
+const AUDIT_REPEAT_NOTE_PREFIX = "audit-repeat:";
+/** The note that puts an unlabelled Audit repeat card in FLIGHT's triage (#2578). */
+export const auditRepeatNoteKey = (ref: string): string => `${AUDIT_REPEAT_NOTE_PREFIX}${ref}`;
+export const isAuditRepeatNoteKey = (key: string): boolean =>
+  key.startsWith(AUDIT_REPEAT_NOTE_PREFIX);
+
+/** What the triage item says: the three ways FLIGHT settles the card. */
+export const auditRepeatTriageText = (ref: string, title: string, missing: string): string =>
+  `${ref} (${title}) is an Audit repeat ticket still in the backlog with ${missing}, so no developer can take it. Settle it now: fold it into an open ticket and close it, label it with one area label${missing.includes("Size") ? " and a Size" : ""} and promote it, or close it with evidence.`;
+
 const evidenceLine = (label: string, report: AuditReport, f: AuditReportFinding): string =>
   `- ${label} (report ${report.id}, ${new Date(report.at).toISOString()}): ${auditPlainText(f.evidence)}`;
 
