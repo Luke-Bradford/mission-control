@@ -99,6 +99,24 @@ describe("the AUDIT pack", () => {
     expect(pack.previous).toBeNull();
   });
 
+  it("marks the role-prompts lens not applicable on a repo that is not the hub's, applicable on the hub's own", () => {
+    const pack = (hubRepo: string) =>
+      JSON.parse(
+        buildAuditPack({
+          config: auditConfig({ hubRepo }),
+          store,
+          busy: [],
+          now: NOW,
+          seatId: SEAT,
+        }),
+      );
+    expect(pack("other").rolePrompts).toEqual({
+      applicable: false,
+      why: expect.stringContaining("Mission Control"),
+    });
+    expect(pack("mc").rolePrompts).toEqual({ applicable: true, dir: "roles" });
+  });
+
   it("counts every open ticket on the board, Blocked and In review too, not only the startable ones", () => {
     store.replaceBoard("mc", [
       card(1, "Backlog", NOW - HOUR),
