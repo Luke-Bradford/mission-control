@@ -2931,7 +2931,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
       at: now(),
     };
     if (structured.for === "operator") {
-      const problem = completeBriefError(candidate);
+      const problem = completeBriefError(candidate, true);
       if (problem) return fail(problem);
     }
     const ids = (options ?? []).flatMap((o) => (o.id ? [o.id] : []));
@@ -2974,10 +2974,15 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
       return fail(PROTECTED_ITEM_REFUSED);
     // an item FLIGHT holds a tool for is FLIGHT's to settle, never the operator's (#1510)
     if (structured.for === "operator" && !hubAlert(item, store)) {
-      // a money, security, irreversible or floor decision is the operator's whatever the seat's words
-      const ownCall = ["money", "security-exception", "irreversible", "floor-approval"].includes(
-        structured.decision?.whyOperator?.kind ?? "",
-      );
+      // a money, in-person, unrebuildable-loss, outside-access or reserved-approval decision is the
+      // operator's whatever the seat's words; a product-conflict one still yields to the repo's direction
+      const ownCall = [
+        "money",
+        "in-person",
+        "unrebuildable-loss",
+        "outside-access",
+        "reserved-approval",
+      ].includes(structured.decision?.whyOperator?.kind ?? "");
       // the item's key names a hub-internal note outright; its words only suggest a tool, and a
       // protected item's words never override the operator's stop
       const tool =

@@ -490,7 +490,7 @@ async function boundPersonChoice(kind: "person-post" | "person-handled", teams =
     did: [],
     decision: {
       whyOperator: {
-        kind: "irreversible",
+        kind: "outside-access",
         explanation: "The operator must approve the external reply or record copying.",
       },
       consulted: [],
