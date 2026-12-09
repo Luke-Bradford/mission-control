@@ -400,6 +400,13 @@ describe("auditBrief", () => {
     expect(brief).toMatch(/firstPassRate under 60%/);
     expect(brief).toMatch(/mergedFirstPassRate under 80% .* among your top findings/);
   });
+
+  it("makes the role prompts conditional on the pack's rolePrompts, never a fixed claim", () => {
+    const brief = auditBrief({ call: "AUDIT-1", repo: "o/ebull", pack: "{}" });
+    expect(brief).not.toContain("the role prompts are in roles/");
+    expect(brief).toMatch(/rolePrompts/);
+    expect(brief).toMatch(/applicable is false.*skip the Prompts and models lens.*no finding/s);
+  });
 });
 
 describe("role briefs", () => {
