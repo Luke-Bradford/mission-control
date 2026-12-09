@@ -21,6 +21,8 @@ let closed: boolean;
 let closeReason: string | null;
 let closeComments: string[];
 let replacementOpen: boolean;
+/** Open issues the test gh lists, as a ticket FLIGHT wrote would be. */
+let openIssues: { number: number; title: string; body: string }[];
 /** Issues the test gh has transferred: `owner/repo/issues/n` to the new issue's URL. */
 let transferred: Map<string, string>;
 
@@ -29,6 +31,7 @@ beforeEach(() => {
   closeReason = null;
   closeComments = [];
   replacementOpen = true;
+  openIssues = [];
   transferred = new Map();
   store = newStore();
   calls = [];
@@ -58,6 +61,8 @@ const gh: GhRunner = async (args) => {
       stderr: "",
     };
   }
+  if (args[0] === "issue" && args[1] === "list")
+    return { code: 0, stdout: JSON.stringify(openIssues), stderr: "" };
   if (args[0] === "issue" && args[1] === "create") {
     const repo = args.find((a) => a.startsWith("--repo="))?.slice("--repo=".length) ?? "o/mc";
     return { code: 0, stdout: `https://github.com/${repo}/issues/${nextIssue++}\n`, stderr: "" };
@@ -279,6 +284,32 @@ describe("Audit findings that repeat", () => {
     expect(created()).toHaveLength(1);
     expect(moves).toHaveLength(2);
     expect(edits).toHaveLength(2);
+  });
+
+  describe("a key an open ticket FLIGHT wrote already owns", () => {
+    it("gets the evidence on that ticket, not a new one, and keeps it for later reports", async () => {
+      openIssues = [
+        { number: 300, title: "Fix repeated decisions", body: `Owns \`${KEY}\` for good.` },
+      ];
+      await report([keyed()]);
+      await report([keyed({ evidence: "50% over 7 days" })]);
+      expect(created()).toHaveLength(0);
+      const onOwner = comments().filter((c) => c[2] === "300");
+      expect(onOwner).toHaveLength(1);
+      expect(onOwner[0]?.join(" ")).toContain("50% over 7 days");
+      expect(store.auditTickets("mc")).toMatchObject([{ key: KEY, issue: 300, state: "open" }]);
+      expect(moves).toHaveLength(0);
+      await report([keyed()]);
+      expect(created()).toHaveLength(0);
+      expect(comments().filter((c) => c[2] === "300")).toHaveLength(2);
+    });
+
+    it("does not take a ticket that only names a longer key", async () => {
+      openIssues = [{ number: 300, title: "x", body: `About \`${KEY}-other\`` }];
+      await report([keyed()]);
+      await report([keyed()]);
+      expect(created()).toHaveLength(1);
+    });
   });
 
   describe("a ticket closed as a duplicate", () => {

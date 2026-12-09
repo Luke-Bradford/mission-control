@@ -215,6 +215,37 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
     return next?.state === "OPEN" ? replacement : null;
   };
   /**
+   * The open issue on `repo` that already owns the key (its title or body names the key), else
+   * null. Tickets FLIGHT wrote have no audit row, so GitHub is asked. A failed read counts as none.
+   */
+  const ownerOf = async (repo: Repo, key: string): Promise<number | null> => {
+    const r = await gh(
+      [
+        "issue",
+        "list",
+        `--repo=${repo.github}`,
+        "--state=open",
+        `--search=${JSON.stringify(key)} in:title,body`,
+        "--json",
+        "number,title,body",
+        "--limit=30",
+      ],
+      { cwd },
+    );
+    if (r.code !== 0) return null;
+    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const named = new RegExp(`(^|[^\\w:-])${escaped}($|[^\\w:-])`);
+    try {
+      const rows = JSON.parse(r.stdout) as { number?: number; title?: string; body?: string }[];
+      const hit = rows.find(
+        (x) => typeof x.number === "number" && named.test(`${x.title ?? ""}\n${x.body ?? ""}`),
+      );
+      return hit?.number ?? null;
+    } catch {
+      return null;
+    }
+  };
+  /**
    * Moves a ticket filed on a product repo to the hub repo: its card comes off that repo's board
    * first, so no developer is left a card it may not take, then the issue is transferred and its
    * row follows. A step that fails leaves the ticket where it is, for the next report.
@@ -394,6 +425,22 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
         { report, finding: f },
         { report: previous, finding: before },
       );
+      // a ticket FLIGHT wrote may already own the key: it gets the evidence, and Audit keeps it
+      const owner = await ownerOf(filed, f.key);
+      if (owner !== null) {
+        if (!(await comment(repo, filed, owner, auditRepeatUpdate(report, f), f.key))) continue;
+        store.openAuditTicket({
+          repoId: repo.id,
+          key: f.key,
+          issue: owner,
+          filedRepo: filed.id,
+          reportId: report.id,
+          at: i.now(),
+        });
+        // the owner's card is its own: Audit does not move it to Backlog
+        store.placedAuditTicket(repo.id, f.key, true);
+        continue;
+      }
       if (!(await allowed(repo, filed, `${title}\n\n${body}`, null, f.key))) continue;
       const created = await gh(
         ["issue", "create", `--repo=${filed.github}`, `--title=${title}`, `--body=${body}`],
