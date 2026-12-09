@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   AWAY_SETTING,
+  auditRepeatNoteKey,
   type BoardItem,
   DEFAULT_REPO_RULES,
   FLIGHT_PICK_EMPTY_PROMOTE_MS,
@@ -671,5 +672,85 @@ describe("cards In progress with no live run", () => {
     expect(told[0]).toContain("mc#1");
     expect(told[0]).not.toContain("mc#2");
     expect(told[0]).not.toContain("mc#3");
+  });
+});
+
+describe("an Audit repeat ticket left unlabelled in the backlog (#2578)", () => {
+  const key = auditRepeatNoteKey("mc#7");
+  const repeat = (over: Partial<BoardItem> = {}) =>
+    card(7, "Backlog", {
+      title: "Audit finding repeats on mc: CI first pass is low",
+      labels: [],
+      ...over,
+    });
+  const note = () => store.notes().find((n) => n.key === key);
+
+  it("raises a FLIGHT triage note after one wake, naming the three ways to settle it", async () => {
+    store.replaceBoard("mc", [repeat()]);
+    const refill = make();
+    await refill.tick();
+    nowMs = T0 + FLIGHT_PICK_EMPTY_WAKE_MS - 1;
+    await refill.tick();
+    expect(note()).toBeUndefined();
+    nowMs = T0 + FLIGHT_PICK_EMPTY_WAKE_MS;
+    await refill.tick();
+    expect(note()?.text).toMatch(
+      /fold it into an open ticket.*label it.*promote it.*close it with evidence/s,
+    );
+    expect(note()?.repoId).toBe("mc");
+  });
+
+  it("raises a dismissed note again one wake later while the card stays unready", async () => {
+    store.replaceBoard("mc", [repeat()]);
+    const refill = make();
+    await refill.tick();
+    nowMs = T0 + FLIGHT_PICK_EMPTY_WAKE_MS;
+    await refill.tick();
+    store.dismissNote(key, nowMs);
+    nowMs += MIN;
+    await refill.tick();
+    expect(note()?.dismissedAt).not.toBeNull();
+    nowMs += FLIGHT_PICK_EMPTY_WAKE_MS;
+    await refill.tick();
+    expect(note()).toBeDefined();
+    expect(note()?.dismissedAt ?? null).toBeNull();
+  });
+
+  it("raises nothing for an ordinary unlabelled card or a labelled repeat with its Size", async () => {
+    current = { ...rules, needs: ["size"] };
+    store.replaceBoard("mc", [
+      card(1, "Backlog", { labels: [] }),
+      repeat({ labels: ["area:server"], size: "S" }),
+    ]);
+    const refill = make();
+    await refill.tick();
+    nowMs = T0 + 2 * FLIGHT_PICK_EMPTY_WAKE_MS;
+    await refill.tick();
+    expect(store.notes()).toEqual([]);
+  });
+
+  it.each([
+    [
+      "labelling it with one area label and a Size",
+      { labels: ["area:server"], size: "S" as const },
+    ],
+    ["closing it (folded or closed with evidence)", { closed: true }],
+  ])("settles the note on %s", async (_name, change) => {
+    current = { ...rules, needs: ["size"] };
+    store.replaceBoard("mc", [repeat()]);
+    const refill = make();
+    await refill.tick();
+    nowMs = T0 + FLIGHT_PICK_EMPTY_WAKE_MS;
+    await refill.tick();
+    expect(note()).toBeDefined();
+    // a label alone is not enough while the repo needs a Size
+    store.replaceBoard("mc", [repeat({ labels: ["area:server"] })]);
+    nowMs += MIN;
+    await refill.tick();
+    expect(note()).toBeDefined();
+    store.replaceBoard("mc", [repeat(change)]);
+    nowMs += MIN;
+    await refill.tick();
+    expect(note()).toBeUndefined();
   });
 });
