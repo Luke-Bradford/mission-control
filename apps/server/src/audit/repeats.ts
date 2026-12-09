@@ -425,20 +425,11 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
         { report, finding: f },
         { report: previous, finding: before },
       );
-      // a ticket FLIGHT wrote may already own the key: it gets the evidence, and Audit keeps it
+      // a ticket FLIGHT wrote may already own the key: it gets the evidence. It is not recorded as
+      // Audit's ticket, so Audit never reopens or moves it, and it is looked up again each report
       const owner = await ownerOf(filed, f.key);
       if (owner !== null) {
-        if (!(await comment(repo, filed, owner, auditRepeatUpdate(report, f), f.key))) continue;
-        store.openAuditTicket({
-          repoId: repo.id,
-          key: f.key,
-          issue: owner,
-          filedRepo: filed.id,
-          reportId: report.id,
-          at: i.now(),
-        });
-        // the owner's card is its own: Audit does not move it to Backlog
-        store.placedAuditTicket(repo.id, f.key, true);
+        await comment(repo, filed, owner, auditRepeatUpdate(report, f), f.key);
         continue;
       }
       if (!(await allowed(repo, filed, `${title}\n\n${body}`, null, f.key))) continue;

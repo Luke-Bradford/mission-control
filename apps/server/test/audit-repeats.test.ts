@@ -287,7 +287,7 @@ describe("Audit findings that repeat", () => {
   });
 
   describe("a key an open ticket FLIGHT wrote already owns", () => {
-    it("gets the evidence on that ticket, not a new one, and keeps it for later reports", async () => {
+    it("gets the evidence on that ticket, not a new one, at each report", async () => {
       openIssues = [
         { number: 300, title: "Fix repeated decisions", body: `Owns \`${KEY}\` for good.` },
       ];
@@ -297,11 +297,24 @@ describe("Audit findings that repeat", () => {
       const onOwner = comments().filter((c) => c[2] === "300");
       expect(onOwner).toHaveLength(1);
       expect(onOwner[0]?.join(" ")).toContain("50% over 7 days");
-      expect(store.auditTickets("mc")).toMatchObject([{ key: KEY, issue: 300, state: "open" }]);
       expect(moves).toHaveLength(0);
       await report([keyed()]);
       expect(created()).toHaveLength(0);
       expect(comments().filter((c) => c[2] === "300")).toHaveLength(2);
+    });
+
+    it("never reopens or moves that ticket once it is closed: a normal repeat is filed", async () => {
+      openIssues = [{ number: 300, title: "Audit churn", body: `e.g. \`${KEY}\` was refiled` }];
+      await report([keyed()]);
+      await report([keyed()]);
+      openIssues = [];
+      closed = true;
+      closeReason = "COMPLETED";
+      await report([keyed()]);
+      expect(calls.filter((c) => c[0] === "issue" && c[1] === "reopen")).toHaveLength(0);
+      expect(created()).toHaveLength(1);
+      expect(moves.map((m) => m.issue)).toEqual([100]);
+      expect(store.auditTickets("mc")).toMatchObject([{ key: KEY, issue: 100, state: "open" }]);
     });
 
     it("does not take a ticket that only names a longer key", async () => {
