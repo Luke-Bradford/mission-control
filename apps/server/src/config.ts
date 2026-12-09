@@ -40,6 +40,7 @@ import {
   ROLE_PROMPT,
   ROLE_PROMPT_DIR,
   type RoleDef,
+  APP_COMMANDS_MAX,
   renderAppPorts,
   resolveSeatDef,
   SANDBOX_DENY_READ_HOME,
@@ -670,6 +671,7 @@ const fileSchema = z
               }, "must be a 127.0.0.1 HTTP URL"),
             }),
           )
+          .max(APP_COMMANDS_MAX, `at most ${APP_COMMANDS_MAX} app commands: one port each`)
           .default([]),
         terminal_commands: z.array(nonEmpty).optional(),
         required_checks: z

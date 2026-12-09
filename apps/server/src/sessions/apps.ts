@@ -1,6 +1,7 @@
 /** Keeps a live seat's development app in panes of that seat's cmux workspace. */
 import {
   PNPM_STORE_ENV,
+  APP_PORT_BLOCK,
   renderAppPorts,
   SESSION_APP_HEALTH_STATUS_KEY,
   SESSION_APP_STATUS_KEY,
@@ -14,7 +15,7 @@ export class CrewAppError extends Error {}
 export const APP_RESTART_MS = 5 * 60_000;
 export const APP_PORT_START = 5173;
 export const CREW_APP_STATE_SETTING = "crew-app-panes";
-const PORT_BLOCK = 10;
+const PORT_BLOCK = APP_PORT_BLOCK;
 /** Each seat's backend listens on the last port of its block; its panes take the first ones. */
 const BACKEND_OFFSET = PORT_BLOCK - 1;
 export const CREW_APP_DEFAULTS: Readonly<Record<string, readonly CrewAppCommand[]>> = {
