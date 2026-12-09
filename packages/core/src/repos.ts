@@ -1,6 +1,7 @@
 import {
   FLOW_BATCH,
   FLOW_LONG_TIMELINES,
+  FLOW_SPLIT_RETRY_CAP,
   FLOW_TIMELINE_MAX_PAGES,
   PR_SWEEP_MAX_REQUESTS,
 } from "./board.ts";
@@ -93,10 +94,13 @@ export function githubBudget(i: {
   const perPoll = Math.ceil(i.items / 100) + 3 + i.needsYouLabels + 1 + 1;
   const boardPerHour = (3600 / i.githubSeconds) * perPoll;
   const sweepPerHour = PR_SWEEP_MAX_REQUESTS;
-  // Two batched reads, plus the later timeline pages of the few long issues, one call each.
+  // Two batched reads, the extra queries a failing batch splits into (capped per run), and the
+  // later timeline pages of the few long issues, one call each.
   const longIssues = Math.min(i.items, FLOW_LONG_TIMELINES);
   const flowPerHour =
-    2 * Math.ceil(i.items / FLOW_BATCH) + longIssues * (FLOW_TIMELINE_MAX_PAGES - 1);
+    2 * Math.ceil(i.items / FLOW_BATCH) +
+    FLOW_SPLIT_RETRY_CAP +
+    longIssues * (FLOW_TIMELINE_MAX_PAGES - 1);
   return {
     boardPerHour,
     sweepPerHour,

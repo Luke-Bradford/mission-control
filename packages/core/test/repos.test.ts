@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   COLUMN_STATE,
   FLOW_BATCH,
+  FLOW_SPLIT_RETRY_CAP,
   FLOW_LONG_TIMELINES,
   FLOW_TIMELINE_MAX_PAGES,
   GITHUB_POINTS_PER_HOUR,
@@ -118,18 +119,18 @@ describe("githubBudget", () => {
     expect(FLOW_BATCH).toBe(20);
     expect(FLOW_TIMELINE_MAX_PAGES).toBe(5);
     // poll: ceil(250/100)=3 pages + 3 markers + 1 label + 1 milestones + 1 PR page = 9; 60 polls/h.
-    // flow: 2 * ceil(250/20) = 26 batch calls, plus 4 more timeline pages for each of the 5
+    // flow: 2 * ceil(250/20) = 26 batch calls, 10 split retries, plus 4 more timeline pages for each of the 5
     // issues allowed a long timeline.
     expect(FLOW_LONG_TIMELINES).toBe(5);
     expect(githubBudget({ items: 250, needsYouLabels: 1, githubSeconds: 60 })).toEqual({
       boardPerHour: 540,
       sweepPerHour: 2010,
-      flowPerHour: 46,
-      totalPerHour: 2596,
+      flowPerHour: 56,
+      totalPerHour: 2606,
     });
     // Fewer items than the allowance: no more long issues than items.
     expect(githubBudget({ items: 2, needsYouLabels: 1, githubSeconds: 60 }).flowPerHour).toBe(
-      2 + 2 * 4,
+      2 + FLOW_SPLIT_RETRY_CAP + 2 * 4,
     );
   });
 });
