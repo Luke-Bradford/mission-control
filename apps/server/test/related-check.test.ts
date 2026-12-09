@@ -609,3 +609,15 @@ it("runs a test that reads a changed roles file though Vitest selects none", asy
   expect(args?.some((arg) => arg.startsWith("--changed="))).toBe(false);
   expect(args?.at(-1)).toBe(reader);
 });
+
+it("drops the --project flags when a test reads a changed file under a project", async () => {
+  const reader = "apps/server/test/reads-fixture.test.ts";
+  const { code, args } = await runWithFakePnpm(
+    ["packages/core/src/fixture.json"],
+    { lines: [] },
+    { [reader]: `readFileSync("packages/core/src/fixture.json");\n` },
+  );
+  expect(code).toBe(0);
+  expect(args?.some((arg) => arg.startsWith("--project="))).toBe(false);
+  expect(args?.at(-1)).toBe(reader);
+});
