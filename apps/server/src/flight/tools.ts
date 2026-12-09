@@ -4678,14 +4678,17 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     ),
     superTool(
       MC_TOOL_NAMES.dismissItem,
-      "Dismiss any open attention item you can find, or settle a resolved comms-open question or blocker from any seat in this repo with a basis. Operator approvals, guard, budget, account and Update holds, another lane's items and items you briefed for the operator remain protected.",
+      "Dismiss any open attention item you can find, or settle a resolved comms-open question or blocker from any seat of a repo the crew runs with a basis. Operator approvals, guard, budget, account and Update holds, another lane's items and items you briefed for the operator remain protected.",
       z.strictObject({ key: text(200), basis: basisArg }),
       "dismiss",
-      async (a, repo, ctx) => {
+      async (a, _repo, ctx) => {
         const notFound = "No open item with that key was found.";
         const protectedItem =
           "This item is protected: an operator approval, a guard, budget, account or Update hold, or a hold on the operator's rules.";
-        const otherRepo = "This item belongs to another repo.";
+        const otherRepo = "This item belongs to a repo outside the crew.";
+        /** FLIGHT runs every repo's crew: an item of any repo the crew runs is its to settle. */
+        const crewRepo = (repoId: string): boolean =>
+          config.crew?.sessions.some((s) => s.repoId === repoId) === true;
         /** The refusal for an item FLIGHT may not dismiss, or null: it must be found, and not another lane's or briefed for the operator. */
         const dismissProblem = (item: AttentionItem | undefined, own = false): string | null => {
           if (item === undefined) return notFound;
@@ -4715,7 +4718,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
             (candidate) => candidate.key === a.key,
           );
           if (message === undefined) return fail(notFound);
-          if (ticketRepoId !== undefined && ticketRepoId !== repo.id) return fail(otherRepo);
+          if (ticketRepoId !== undefined && !crewRepo(ticketRepoId)) return fail(otherRepo);
           // only FLIGHT's own message or a seat's: the operator's own questions stay theirs
           const senderRepoId = config.crew?.sessions.find((s) =>
             s.seats.some((seat) => seat.id === message.from),
@@ -4723,19 +4726,19 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
           if (message.from !== ctx.seatId) {
             if (senderRepoId === undefined)
               return fail("This question is not from a seat in this repo.");
-            if (senderRepoId !== repo.id) return fail(otherRepo);
+            if (!crewRepo(senderRepoId)) return fail(otherRepo);
           }
           // a question on a ticket the repo's always_ask rules send to the operator stays theirs
           const asked = /#(\d+)$/.exec(message.ticket ?? "")?.[1];
-          if (asked !== undefined && ticketRepoId === repo.id) {
-            const rules = await deps.rules(repo.id);
+          if (asked !== undefined && ticketRepoId !== undefined) {
+            const rules = await deps.rules(ticketRepoId);
             if (rules instanceof Error) return fail("Cannot read repo rules.");
             // the live card: the operator may have labelled it since the cache was filled
             let card: BoardItem | null;
             try {
               card =
-                (await deps.board.read?.(repo.id, Number(asked))) ??
-                store.boardItem(repo.id, Number(asked));
+                (await deps.board.read?.(ticketRepoId, Number(asked))) ??
+                store.boardItem(ticketRepoId, Number(asked));
             } catch {
               return fail("Cannot read the ticket's card.");
             }
@@ -4749,7 +4752,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
           // even when briefed up; the protected kinds are still refused
           const problem = dismissProblem(item, true);
           if (problem !== null) return fail(problem);
-          if (item?.repoId != null && item.repoId !== repo.id) return fail(otherRepo);
+          if (item?.repoId != null && !crewRepo(item.repoId)) return fail(otherRepo);
           if (!store.settleCommsItem(messageId, ctx.seatId, a.basis, now()))
             return fail("The item could not be settled; it may already be settled.");
           bus.emit("attention");
@@ -4762,7 +4765,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
           const item = attentionItems(config, store, now(), NO_LOCK, rows, deps.login).find(
             (i) => i.key === a.key,
           );
-          if (item !== undefined && item.repoId !== null && item.repoId !== repo.id)
+          if (item !== undefined && item.repoId !== null && !crewRepo(item.repoId))
             return fail(otherRepo);
           const problem = dismissProblem(item);
           if (problem !== null) return fail(problem);
@@ -4778,7 +4781,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
           .find(
             (n) =>
               n.key === key &&
-              (hubUpdate || n.repoId === null || n.repoId === repo.id) &&
+              (hubUpdate || n.repoId === null || crewRepo(n.repoId)) &&
               n.dismissedAt === null,
           );
         if (!note || key.startsWith(GUARD_ACK_PREFIX) || hubUpdate || note.kind === "ratelimit")
