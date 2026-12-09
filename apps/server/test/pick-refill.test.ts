@@ -694,7 +694,9 @@ describe("an Audit repeat ticket left unlabelled in the backlog (#2578)", () => 
     expect(note()).toBeUndefined();
     nowMs = T0 + FLIGHT_PICK_EMPTY_WAKE_MS;
     await refill.tick();
-    expect(note()?.text).toMatch(/fold it into an open ticket.*label it.*promote it.*close it with evidence/s);
+    expect(note()?.text).toMatch(
+      /fold it into an open ticket.*label it.*promote it.*close it with evidence/s,
+    );
     expect(note()?.repoId).toBe("mc");
   });
 
@@ -712,7 +714,10 @@ describe("an Audit repeat ticket left unlabelled in the backlog (#2578)", () => 
   });
 
   it.each([
-    ["labelling it with one area label and a Size", { labels: ["area:server"], size: "S" as const }],
+    [
+      "labelling it with one area label and a Size",
+      { labels: ["area:server"], size: "S" as const },
+    ],
     ["closing it (folded or closed with evidence)", { closed: true }],
   ])("settles the note on %s", async (_name, change) => {
     current = { ...rules, needs: ["size"] };

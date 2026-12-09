@@ -9,9 +9,9 @@
  */
 import {
   areaLabelsFor,
+  areaLabelsOf,
   auditRepeatNoteKey,
   auditRepeatTriageText,
-  areaLabelsOf,
   type BoardItem,
   claimedByOther,
   FLIGHT_PICK_EMPTY_PROMOTE_MS,
@@ -360,7 +360,8 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
         store.clearNote(auditRepeatNoteKey(ref), at);
       }
     for (const [ref, { card, missing }] of pending) {
-      const since = (state.repeats[ref] ??= at);
+      const since = state.repeats[ref] ?? at;
+      state.repeats[ref] = since;
       if (at - since < FLIGHT_PICK_EMPTY_WAKE_MS) continue;
       store.raiseNote({
         key: auditRepeatNoteKey(ref),
