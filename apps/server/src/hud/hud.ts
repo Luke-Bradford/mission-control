@@ -253,6 +253,21 @@ export function stateInputs(config: CcConfig, store: Store): string {
   ]);
 }
 
+/** How long a seat shows Error with nothing running before it reads Idle (#2577). */
+const SEAT_ERROR_SHOWN_MS = 30 * 60_000;
+
+/**
+ * An errored seat whose error is dealt with: FLIGHT dismissed its item, or it is SEAT_ERROR_SHOWN_MS
+ * old. The row keeps its error in the store; only the HUD reads it as idle.
+ */
+function errorSettled(row: SeatSessionRow, store: Store, now: number): boolean {
+  if (row.state !== "error") return false;
+  return (
+    now - (row.errorSince ?? row.updatedAt) >= SEAT_ERROR_SHOWN_MS ||
+    store.acks().has(`error:${row.seatId}:${row.updatedAt}`)
+  );
+}
+
 function loopViews(
   config: CcConfig,
   store: Store,
@@ -267,9 +282,13 @@ function loopViews(
   const escalations = store.escalations();
   return configuredAgents(config).map((agent) => {
     const runs = runsByAgent?.get(agent.id) ?? store.runs(agent.id, AGENT_RUNS);
-    const seatRow =
+    const storedRow =
       agent.kind === "crew" ? (seatRows?.get(agent.id) ?? store.seatSession(agent.id)) : null;
-    const held = runs.find((run) => run.id === seatRow?.runId && run.agentId === agent.id);
+    const held = runs.find((run) => run.id === storedRow?.runId && run.agentId === agent.id);
+    const seatRow =
+      storedRow !== null && held?.endedAt !== null && errorSettled(storedRow, store, now)
+        ? { ...storedRow, state: "idle" as const, reason: null }
+        : storedRow;
     const latest = held?.endedAt === null ? held : (runs[0] ?? null);
     const lastOutput = latest
       ? lastOutputAt(
