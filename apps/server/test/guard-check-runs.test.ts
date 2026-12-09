@@ -593,6 +593,25 @@ describe("why the recorder dropped a check call", () => {
     expect(await r.admit?.(key("t9"), TYPES)).toBeNull();
   });
 
+  it("frees a run's reservation and started calls when its seat is interrupted, even with its process alive", async () => {
+    const r = createCheckRecorder({
+      store: { addCheckRun: (row) => void rows.push(row) },
+      checks: async () => CHECKS,
+      state: async () => state,
+      worktree: async () => "/work/trees/guido-1-9",
+      processAlive: async () => true, // the wedged check's process is still there
+      pollMs: 5,
+    });
+    const key = (id: string) => ({ runId: "r1", toolUseId: id });
+    expect(await r.admit?.(key("t1"), RELATED)).toBeNull();
+    await r.begin(key("t1"), LINT);
+    expect(await r.admit?.(key("t2"), "pnpm -s vitest run a.test.ts")).toBe(RELATED);
+    r.interrupted?.("r1");
+    expect(r.pending("r1")).toEqual([]);
+    expect(await r.admit?.(key("t3"), "pnpm -s vitest run a.test.ts")).toBeNull();
+    expect(await r.admit?.({ runId: "r2", toolUseId: "o" }, TYPES)).toBeNull();
+  });
+
   describe("a check whose tool handed back before its process ended", () => {
     const WORKTREE = "/work/trees/guido-1-9";
     const watching = (

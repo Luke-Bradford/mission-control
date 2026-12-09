@@ -157,6 +157,11 @@ export interface CheckRecorder {
   release?(key: CallKey): void;
   /** The run has no call in flight (its turn ended): forget the ones that never reported an end. */
   dropRun(runId: string): void;
+  /**
+   * The seat was interrupted mid-turn: its calls are cancelled whatever its processes still do, so
+   * free the checkout and forget the started calls at once (no watching for a process to end).
+   */
+  interrupted?(runId: string): void;
   /** Codex confirmed this command's exec cell or process is gone before it reported an exit code. */
   lost(runId: string, command: string): boolean;
   /** The check calls of this run the hub saw start and did not count, oldest first, each with its reason. */
@@ -460,6 +465,11 @@ export function createCheckRecorder(d: CheckRecorderDeps): CheckRecorder {
         return;
       }
       for (const call of started.values()) if (call.runId === runId) forget(call, "turn-ended");
+      reservations.delete(runId);
+    },
+    interrupted(runId) {
+      for (const call of [...started.values()])
+        if (call.runId === runId) forget(call, "turn-ended");
       reservations.delete(runId);
     },
     lost(runId, command) {

@@ -2519,6 +2519,8 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         onSuccess: () => {
           // Codex reports interrupted turns separately from failed ones.
           if (l.run.vendor !== "codex") l.interrupted = true;
+          // The cancelled call's check reservation must not outlive it (its process may linger).
+          deps.checks?.interrupted?.(l.run.id);
         },
       });
     } catch (e) {
