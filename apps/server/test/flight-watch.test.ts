@@ -5818,6 +5818,9 @@ describe("a held Update nobody has run", () => {
     holdUpdate();
     await advanceTo(heldAt + FLIGHT_UPDATE_WAKE_MS + 20_000);
     expect(updateWakes()).toHaveLength(1);
+    // a second wake would come a debounce or a tick later: look past both
+    await advanceTo(nowMs + FLIGHT_BATCH_MS + FLIGHT_UPDATE_WAKE_MS);
+    expect(updateWakes()).toHaveLength(1);
   });
 
   it("keeps the first deadline when the waiting range grows before it", async () => {
