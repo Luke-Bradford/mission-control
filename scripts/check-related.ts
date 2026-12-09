@@ -16,6 +16,11 @@ import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { readVitestReportTotals, vitestVerdict } from "../apps/server/src/ci-vitest.ts";
+import {
+  affectedTests,
+  narrowAffected,
+  RELATED_FILE_CAP,
+} from "../apps/server/src/related-narrow.ts";
 
 // Widely imported server modules can need more than ten minutes to finish their affected tests.
 // Keep the cap so an orphaned run still receives a verdict, but give a healthy run time to finish.
@@ -139,16 +144,43 @@ export async function checkRelated(
   const dir = mkdtempSync(join(tmpdir(), "mc-related-output-"));
   const report = join(dir, "report.json");
   const scope = relatedProjects(cwd, base);
+  // A wide affected set (a core or guard change) is narrowed to the tests most likely to break.
+  let narrowed: string[] | undefined;
+  if (!scope.everyTest && scope.projects.length > 0) {
+    try {
+      const affected = affectedTests(cwd, base, scope.projects);
+      if (affected.length > RELATED_FILE_CAP) {
+        const changed = execFileSync("git", ["diff", "--name-only", `${base}...HEAD`, "--"], {
+          cwd,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        })
+          .split("\n")
+          .filter(Boolean);
+        narrowed = narrowAffected(changed, affected, (path) =>
+          readFileSync(join(cwd, path), "utf8"),
+        );
+        console.log(`Affected tests: ${affected.length} files, narrowed to ${narrowed.length}.`);
+        if (narrowed.length === 0) {
+          rmSync(dir, { recursive: true, force: true });
+          return 0;
+        }
+      }
+    } catch {
+      narrowed = undefined; // fall back to the full affected run
+    }
+  }
   const args = [
     "-s",
     "test",
-    ...(scope.everyTest ? [] : [`--changed=${base}`]),
+    ...(scope.everyTest || narrowed ? [] : [`--changed=${base}`]),
     "--reporter=dot",
     "--reporter=json",
     `--outputFile.json=${report}`,
     "--silent=passed-only",
   ];
   args.push(...scope.projects.map((project) => `--project=${project}`));
+  if (narrowed) args.push(...narrowed);
   const fd = openSync(join(dir, "output"), "w+", 0o600);
   try {
     const result = await runRelated(cwd, args, fd, timeoutMs);
