@@ -487,6 +487,7 @@ import {
   UPDATE_RUNNING,
   UpdateError,
   type Updater,
+  updateBlockedBy,
 } from "./update.ts";
 import { webHandler } from "./web.ts";
 
@@ -6270,7 +6271,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
           }
           // FLIGHT decides when to retry a held Update. Do not make idle build seats wait for it:
           // a hard-rule change may still need the operator or controller after this first check.
-          const working = (supervisor?.busy() ?? []).find((b) => b.seatId !== actor.seatId);
+          const working = updateBlockedBy(supervisor?.busy() ?? [], actor.seatId);
           if (working !== undefined)
             return reply.code(409).send({
               error: `${seatCallSign(working.seatId)} is working: run Update once the crew is idle.`,
