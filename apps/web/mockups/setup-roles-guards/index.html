@@ -240,7 +240,7 @@ window.GUARD={
 "flight-powers":"Only repos with flight_powers: superuser may use these tools",
 "full-suite":"Full test suites only through Mission Control (one at a time)",
 "read-only":"Read-only roles cannot write",
-"repo-rules":"FLIGHT must keep this repository's protected paths and Mission Control rules; on a standard repo ask a controller to approve an override; on a superuser repo change them through a seat's PR (a push that changes .github/** waits for mc clear_push) and mc merge_pr",
+"repo-rules":"FLIGHT must keep this repository's protected paths and Mission Control rules; on a standard repo brief the operator for their verdict or sign-off; on a superuser repo change them through a seat's PR (a push that changes .github/** waits for mc clear_push) and mc merge_pr",
 unreadable:"Commands the guard cannot read to the end are refused",
 secret:"No secrets in a push"};
 window.GUARD_NOTE="The guard catches agent mistakes and ordinary spellings, not deliberate evasion. Limits set when each seat starts, separate from the refusal counts above: Claude seats may use the network through curl and web search, except this Mac's own services (loopback); web fetch is off; Codex seats stay offline; Seats may run background tasks; a full suite run with & or nohup, or handed to a launcher, still takes the test lock and keeps it until the seat's turn ends; FLIGHT runs with full access, network included.";

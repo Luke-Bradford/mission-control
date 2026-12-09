@@ -1866,6 +1866,25 @@ describe("startRun", () => {
     );
   });
 
+  // #2575: the repo's flight_powers reaches the Claude seat's rules and its brief
+  it.each([
+    { powers: "standard", open: false },
+    { powers: "superuser", open: true },
+  ] as const)(
+    "a $powers repo's writer's .github/workflows rule is open: $open",
+    async ({ powers, open }) => {
+      const { sup } = make({ repo: { flightPowers: powers } });
+      sup.start();
+      await sup.startRun("guido-1", 42);
+      await until(() => expect(recorded().length).toBeGreaterThan(0));
+      const argv = recorded()[0].argv as string[];
+      const denied = argv.slice(argv.indexOf("--disallowedTools") + 1);
+      const rule = `Edit(/${realpathSync(join(root, "mc-crew", "guido-1-42"))}/.github/**)`;
+      if (open) expect(denied).not.toContain(rule);
+      else expect(denied).toContain(rule);
+    },
+  );
+
   it("a writer's brief has no repo-bot self-review on a repo without a review bot", async () => {
     const plain = make({});
     plain.sup.start();

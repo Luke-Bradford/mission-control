@@ -22,7 +22,7 @@ export const GUARD_RULES = {
   "full-suite": "Full test suites only through Mission Control (one at a time)",
   "read-only": READ_ONLY_CANNOT_WRITE,
   "repo-rules":
-    "FLIGHT must keep this repository's protected paths and Mission Control rules; on a standard repo ask a controller to approve an override; on a superuser repo change them through a seat's PR (a push that changes .github/** waits for mc clear_push) and mc merge_pr",
+    "FLIGHT must keep this repository's protected paths and Mission Control rules; on a standard repo brief the operator for their verdict or sign-off; on a superuser repo change them through a seat's PR (a push that changes .github/** waits for mc clear_push) and mc merge_pr",
   unreadable: "Commands the guard cannot read to the end are refused",
   secret: "No secrets in a push",
 } as const;
