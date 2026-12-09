@@ -11,7 +11,7 @@ import {
 } from "@mc/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { prView } from "../../web/test/fixtures.ts";
-import { buildAuditPack, readBlockerComments } from "../src/audit/pack.ts";
+import { buildAuditPack, READ_FAILED, readBlockerComments } from "../src/audit/pack.ts";
 import type { CcConfig } from "../src/config.ts";
 import type { Store } from "../src/store.ts";
 import { auditConfig, card, HOUR, NOW, newStore, runRow } from "./audit-fixtures.ts";
@@ -152,6 +152,7 @@ describe("the AUDIT pack", () => {
     const blockers = await readBlockerComments(
       [2, 3, 4].map((n) => ({ issueNumber: n })),
       async (n) => ({ body: comments[n] as string }),
+      () => {},
     );
     const pack = JSON.parse(
       buildAuditPack({ config: auditConfig(), store, busy: [], now: NOW, seatId: SEAT, blockers }),
@@ -173,13 +174,16 @@ describe("the AUDIT pack", () => {
 
   it("never says no blocker recorded when the comment read fails", async () => {
     store.replaceBoard("mc", [card(2, "Blocked", NOW - HOUR), card(3, "Blocked", NOW - HOUR)]);
+    const logged: string[] = [];
     const blockers = await readBlockerComments(
       [{ issueNumber: 2 }, { issueNumber: 3 }],
       async (n) => {
         if (n === 2) throw new Error("token expired");
         return { body: "Blocked: waits on Y" };
       },
+      (line) => logged.push(line),
     );
+    expect(logged).toEqual([expect.stringMatching(/#2\b.*token expired/)]);
     const pack = JSON.parse(
       buildAuditPack({ config: auditConfig(), store, busy: [], now: NOW, seatId: SEAT, blockers }),
     );
@@ -196,9 +200,11 @@ describe("the AUDIT pack", () => {
       Array.from({ length: n }, (_, k) => card(k + 1, "Blocked", NOW - HOUR)),
     );
     const cards = Array.from({ length: n }, (_, k) => ({ issueNumber: k + 1 }));
-    const blockers = await readBlockerComments(cards, async (k) => ({
-      body: `Blocked: waits on ${k}`,
-    }));
+    const blockers = await readBlockerComments(
+      cards,
+      async (k) => ({ body: `Blocked: waits on ${k}` }),
+      () => {},
+    );
     const pack = JSON.parse(
       buildAuditPack({ config: auditConfig(), store, busy: [], now: NOW, seatId: SEAT, blockers }),
     );
@@ -206,6 +212,63 @@ describe("the AUDIT pack", () => {
     expect(pack.blocked).toHaveLength(n);
     const last = pack.blocked.find((b: { ticket: number }) => b.ticket === n);
     expect(last.blocker).toContain(`waits on ${n}`);
+  });
+
+  it("stops waiting at the deadline: a card not read in time is a failed read, and logged", async () => {
+    const logged: string[] = [];
+    const asked: number[] = [];
+    const cards = Array.from({ length: 12 }, (_, k) => ({ issueNumber: k + 1 }));
+    const blockers = await readBlockerComments(
+      cards,
+      (n) => {
+        asked.push(n);
+        // every read but the first hangs for good
+        return n === 1
+          ? Promise.resolve({ body: "Blocked: waits on X" })
+          : new Promise<never>(() => {});
+      },
+      (line) => logged.push(line),
+      20,
+    );
+    expect(blockers.get(1)).toBe("Blocked: waits on X");
+    expect(blockers.size).toBe(12);
+    for (const c of cards.slice(1)) expect(blockers.get(c.issueNumber)).toBe(READ_FAILED);
+    expect(logged).toHaveLength(11);
+    expect(logged.at(-1)).toMatch(/#12\b/);
+    // the hung reads hold their places: no more are started
+    expect(asked).toHaveLength(6);
+  });
+
+  it("reads at most 5 cards' comments at a time", async () => {
+    let now = 0;
+    let most = 0;
+    const cards = Array.from({ length: 17 }, (_, k) => ({ issueNumber: k + 1 }));
+    const blockers = await readBlockerComments(
+      cards,
+      async () => {
+        most = Math.max(most, ++now);
+        await new Promise((r) => setTimeout(r, 2));
+        now--;
+        return null;
+      },
+      () => {},
+    );
+    expect(most).toBe(5);
+    expect([...blockers.values()]).toEqual(cards.map(() => null));
+  });
+
+  it("cuts a blocker by code points, never through one", async () => {
+    store.replaceBoard("mc", [card(2, "Blocked", NOW - HOUR)]);
+    const blockers = await readBlockerComments(
+      [{ issueNumber: 2 }],
+      async () => ({ body: `Blocked: ${"\u{1F600}".repeat(400)}` }),
+      () => {},
+    );
+    const pack = JSON.parse(
+      buildAuditPack({ config: auditConfig(), store, busy: [], now: NOW, seatId: SEAT, blockers }),
+    );
+    expect(pack.blocked[0].blocker).toContain(`Blocked: ${"\u{1F600}".repeat(291)}`);
+    expect(pack.blocked[0].blocker).not.toContain("\u{1F600}".repeat(292));
   });
 
   it("carries FLIGHT's repeated decisions, scope findings and thrown-away reviews", () => {

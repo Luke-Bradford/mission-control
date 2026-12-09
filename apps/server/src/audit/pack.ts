@@ -35,6 +35,9 @@ const spendRow = (s: WasteSpend) => ({
 
 /** The most of a Blocked card's comment the pack carries. */
 const BLOCKER_CHARS_MAX = 300;
+/** The longest the Audit start waits for all the comment reads together. */
+const BLOCKER_READ_DEADLINE_MS = 10_000;
+const BLOCKER_READS_AT_ONCE = 5;
 const NO_BLOCKER = "no blocker recorded";
 /** The comment could not be read: not the same as none, so Audit must not call the card stuck. */
 const BLOCKER_UNAVAILABLE =
@@ -57,24 +60,48 @@ export const blockedCardsOf = (
 
 /**
  * Each Blocked card's newest "Blocked:" comment (the one pick-refill reads), by issue number; null
- * when there is none or it cannot be read.
+ * when there is none, READ_FAILED when the read failed or did not finish by the deadline. Always
+ * resolves by then: the Audit start waits on it.
  */
 export async function readBlockerComments(
   cards: readonly { issueNumber: number }[],
   lastComment: (issue: number) => Promise<{ body: string } | null>,
+  log: (line: string) => void,
+  deadlineMs: number = BLOCKER_READ_DEADLINE_MS,
 ): Promise<Map<number, BlockerRead>> {
   const out = new Map<number, BlockerRead>();
-  await Promise.all(
-    cards.map(async (c) => {
+  const failed = (issue: number, why: string): void => {
+    out.set(issue, READ_FAILED);
+    log(`audit: could not read the comments of #${issue}: ${why}`);
+  };
+  let expired = false;
+  let next = 0;
+  const reader = async (): Promise<void> => {
+    for (let c = cards[next++]; c !== undefined && !expired; c = cards[next++]) {
       try {
         const last = await lastComment(c.issueNumber);
+        // an answer after the deadline is dropped: the card is already marked unread
+        if (expired) return;
         const body = last?.body.trimStart() ?? "";
         out.set(c.issueNumber, body.startsWith(BLOCKED_COMMENT_PREFIX) ? body : null);
-      } catch {
-        out.set(c.issueNumber, READ_FAILED);
+      } catch (e) {
+        if (expired) return;
+        failed(c.issueNumber, e instanceof Error ? e.message : String(e));
       }
+    }
+  };
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([
+    Promise.all(Array.from({ length: BLOCKER_READS_AT_ONCE }, reader)),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, deadlineMs);
     }),
-  );
+  ]);
+  clearTimeout(timer);
+  expired = true;
+  for (const c of cards) {
+    if (!out.has(c.issueNumber)) failed(c.issueNumber, `not read within ${deadlineMs} ms`);
+  }
   return out;
 }
 
@@ -96,7 +123,8 @@ const previousOf = (r: AuditReport | null, now: number) =>
 
 /**
  * The crew's own record, bounded for the AUDIT seat: one JSON line the brief calls data. Lists hold
- * at most AUDIT_PACK_ROWS_MAX rows; titles from the board are outside text, wrapped as data.
+ * at most AUDIT_PACK_ROWS_MAX rows, except `blocked`, which has every Blocked card; titles from the
+ * board and blocker comments are outside text, wrapped as data.
  */
 export function buildAuditPack(i: {
   config: CcConfig;
@@ -198,24 +226,23 @@ export function buildAuditPack(i: {
     board: { open: openCards.length, byColumn, startable: state.tickets.length },
     // why each Blocked card waits: its latest "Blocked:" comment, outside text
     // every one: the board count and this list agree, however many there are
-    blocked: openCards
-      .filter((b) => hudColumnOf(b) === "Blocked")
-      .map((b) => {
-        // a card the read never covered is unread, not blocker-less
-        const read = i.blockers?.has(b.issueNumber)
-          ? (i.blockers.get(b.issueNumber) as BlockerRead)
-          : READ_FAILED;
-        return {
-          ticket: b.issueNumber,
-          title: wrapExternalText(b.title),
-          blocker:
-            read === READ_FAILED
-              ? BLOCKER_UNAVAILABLE
-              : read === null
-                ? NO_BLOCKER
-                : wrapExternalText(read.slice(0, BLOCKER_CHARS_MAX)),
-        };
-      }),
+    blocked: blockedCardsOf(store, repoId).map((b) => {
+      // a card the read never covered is unread, not blocker-less
+      const read = i.blockers?.has(b.issueNumber)
+        ? (i.blockers.get(b.issueNumber) as BlockerRead)
+        : READ_FAILED;
+      return {
+        ticket: b.issueNumber,
+        title: wrapExternalText(b.title),
+        blocker:
+          read === READ_FAILED
+            ? BLOCKER_UNAVAILABLE
+            : read === null
+              ? NO_BLOCKER
+              : // by code points, so the cut never splits one
+                wrapExternalText(Array.from(read).slice(0, BLOCKER_CHARS_MAX).join("")),
+      };
+    }),
     prs: top(
       rows
         .slice()

@@ -818,13 +818,16 @@ export async function main(): Promise<void> {
       const blockers =
         repo === undefined
           ? undefined
-          : await readBlockerComments(blockedCardsOf(store, repo.id), async (issue) =>
-              fetchLastComment(
-                repo,
-                issue,
-                makeGql(await githubToken()),
-                (x) => hubLogin !== null && x.author === hubLogin && isAuditRepeatComment(x.body),
-              ),
+          : await readBlockerComments(
+              blockedCardsOf(store, repo.id),
+              async (issue) =>
+                fetchLastComment(
+                  repo,
+                  issue,
+                  makeGql(await githubToken(KNOWN_SECRETS_TIMEOUT_MS)),
+                  (x) => hubLogin !== null && x.author === hubLogin && isAuditRepeatComment(x.body),
+                ),
+              (line) => log(line),
             );
       return buildAuditPack({
         config,
