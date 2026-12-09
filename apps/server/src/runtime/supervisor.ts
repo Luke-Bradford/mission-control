@@ -1269,7 +1269,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       to: flight.id,
       ticket: run.ticket,
       ref: run.ticket,
-      text: `${seatId}: ${streak} starts in a row ran under the keeper, not in cmux, where nobody can watch them. This start (run ${run.id}): ${reason}.`,
+      text: `${seatId}: the last ${streak} starts ran under the keeper, not in cmux, where nobody can watch them. This start (run ${run.id}): ${reason}.`,
     });
   }
   /** A Claude run lives in a cmux workspace, not under a keeper. */

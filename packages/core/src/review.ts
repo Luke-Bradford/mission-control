@@ -590,7 +590,11 @@ export function reviewRunStep(s: ReviewRunSnapshot): ReviewRunAction | null {
     const key = `rv-toolready:${id}:${tool.endedAt}`;
     if (free(key)) return { kind: "send", key, text: text(REVIEW_TOOL_READY_TEXT) };
   }
-  const nudgedAt = claimed[`rv-nudge:${id}`];
+  // A nudge sent before the reviewer's last tool call is spent: the call ended its turn's story, so
+  // a quiet turn after it earns a replacement nudge, claimed under the call's end time.
+  const replacementKey = tool === null ? null : `rv-nudge:${id}:${tool.endedAt}`;
+  const nudgedAt =
+    (replacementKey === null ? undefined : claimed[replacementKey]) ?? claimed[`rv-nudge:${id}`];
   if (
     nudgedAt !== undefined &&
     (tool === null || nudgedAt > tool.endedAt) &&
@@ -623,7 +627,8 @@ export function reviewRunStep(s: ReviewRunSnapshot): ReviewRunAction | null {
     seat.lastTurnEndedAt !== null &&
     seat.lastTurnEndedAt > Math.max(run.startedAt, s.lastEngineLineAt ?? 0, tool?.endedAt ?? 0)
   ) {
-    const key = `rv-nudge:${id}`;
+    const first = `rv-nudge:${id}`;
+    const key = !free(first) && replacementKey !== null ? replacementKey : first;
     if (free(key)) return { kind: "send", key, text: text(REVIEW_NUDGE_TEXT) };
   }
   return null;

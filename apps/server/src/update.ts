@@ -118,7 +118,7 @@ export interface HeldRange {
 export const HUB_UPDATE_HELD_KEY = "hub-update-held";
 /** An Update only a person can run (a shortcut in the change, pnpm, a checkout off main): the operator's at once. */
 export const HUB_UPDATE_PERSON_KEY = "hub-update-person";
-/** Setting: when the current held Update was first held. Kept and cleared with the note; no timer reads it. */
+/** Setting: when the current held Update was first held. Kept and cleared with the note; FLIGHT's wake reads it (heldUpdateSince). */
 export const HUB_UPDATE_HELD_SINCE = "hub-update-held-since";
 /** A held Update that has not been handled in this time wakes FLIGHT once more. */
 export const FLIGHT_UPDATE_WAKE_MS = 5 * 60_000;
