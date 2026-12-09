@@ -80,7 +80,7 @@ async function answer(
         ? {}
         : {
             whyOperator: {
-              kind: "product-direction" as const,
+              kind: "product-conflict" as const,
               explanation: "The operator decides.",
             },
           }),
@@ -95,7 +95,7 @@ async function answer(
         label: "Not now, clear it",
         answer: "Not now, clear it.",
         consequence: "Record the decision only.",
-        reversibility: { kind: "reversible", detail: "Ask again later." },
+        reversibility: { kind: "partly-reversible", detail: "Ask again later." },
         action: { kind: "record-decision" },
       },
       {

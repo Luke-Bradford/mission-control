@@ -19,7 +19,7 @@ import { isOperatorCall, questionWithOperator } from "../hud/hud.ts";
 import { parseJson } from "../json.ts";
 import { parseTicket } from "../run/view.ts";
 import type { Store } from "../store.ts";
-import { CompleteBriefContent } from "./schema.ts";
+import { CompleteBriefContent, NewBriefContent } from "./schema.ts";
 import { briefHash, briefSourceRevision } from "./source.ts";
 
 export class BriefError extends Error {
@@ -44,10 +44,11 @@ export interface BriefPreparationDeps {
 export const ORDINARY_GUIDANCE =
   "Continue only within the current ticket, repository rules, standing instructions and existing authority. Keep the choice reversible and report your assumptions. This message grants no approval, spending, scope change or hold release. If the work needs an operator/controller decision or remains blocked, stay blocked and ask FLIGHT.";
 
-export function completeBriefError(brief: AttentionBrief): string | null {
+/** `creation` applies principle 2 to a brief being made now; a stored brief is only checked for shape. */
+export function completeBriefError(brief: AttentionBrief, creation = false): string | null {
   if (!brief.decision)
     return "decision.whyOperator: provide the operator reason and complete decision context, or a supported authorized FYI action.";
-  const parsed = CompleteBriefContent.safeParse(brief);
+  const parsed = (creation ? NewBriefContent : CompleteBriefContent).safeParse(brief);
   if (parsed.success) return null;
   const issue = parsed.error.issues[0];
   return `${issue?.path.join(".") || "brief"}: ${issue?.message ?? "Complete decision context is required."}`;
@@ -482,6 +483,8 @@ export async function bindCompleteBrief(
   brief: AttentionBrief,
   preparedBy: BriefBinding["preparedBy"],
 ): Promise<AttentionBrief> {
+  const fresh = completeBriefError(brief, true);
+  if (fresh) throw new BriefError(400, fresh);
   const before = briefSourceRevision(
     deps.config,
     deps.store,

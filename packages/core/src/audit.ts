@@ -657,6 +657,12 @@ export function auditRepeatBody(
 export const auditRepeatUpdate = (report: AuditReport, f: AuditReportFinding): string =>
   `Audit report ${report.id} names \`${f.key}\` again.\n\n${evidenceLine("Latest", report, f)}`;
 
+/** Whether a comment is the one `auditRepeatUpdate` writes. */
+export const isAuditRepeatComment = (body: string): boolean =>
+  /^Audit report (\d+) names `[^`\n]+` again\.\n\n- Latest \(report \1, \d{4}-\d\d-\d\dT[\d:.]+Z\): /.test(
+    body,
+  );
+
 /** FLIGHT's message when the GitHub text check holds back a repeat's ticket or comment. */
 export const auditRepeatHeldText = (
   repoId: string,

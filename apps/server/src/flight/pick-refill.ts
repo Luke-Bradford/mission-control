@@ -22,6 +22,7 @@ import {
   FLIGHT_STUCK_IN_PROGRESS_MS,
   hudColumnOf,
   inLane,
+  isAuditRepeatComment,
   isAuditRepeatTitle,
   planHolds,
   priorityRank,
@@ -84,8 +85,12 @@ export interface PickRefillDeps {
     repoId: string,
     issue: number,
   ) => Promise<{ body: string; prototypeProblem?: string | null } | null>;
-  /** The body of the issue's newest comment, or null when it has none. */
-  newestComment: (repoId: string, issue: number) => Promise<string | null>;
+  /** The issue's newest comment that `skip` does not pass over; null when there is none. */
+  lastComment: (
+    repoId: string,
+    issue: number,
+    skip: (c: { author: string | null; body: string }) => boolean,
+  ) => Promise<{ author: string | null; body: string } | null>;
   board: { move: (m: Move) => Promise<MoveResult> };
   hubLogin: string | null;
   now: () => number;
@@ -466,14 +471,21 @@ export function createPickRefill(deps: PickRefillDeps): PickRefill {
     );
   }
 
-  /** The card's newest comment starts with "Blocked:", read once per change to the card. */
+  /**
+   * The card's newest comment that is not one of the hub's own Audit repeat comments starts with "Blocked:",
+   * read once per change to the card.
+   */
   const blockerInComment = async (repoId: string, c: BoardItem): Promise<boolean> => {
     const ref = refOf(repoId, c.issueNumber);
     const known = blockedComments.get(ref);
     if (known?.updatedAt === c.updatedAt) return known.recorded;
     try {
-      const body = await deps.newestComment(repoId, c.issueNumber);
-      const recorded = body?.trimStart().startsWith(BLOCKED_COMMENT_PREFIX) === true;
+      const last = await deps.lastComment(
+        repoId,
+        c.issueNumber,
+        (x) => deps.hubLogin !== null && x.author === deps.hubLogin && isAuditRepeatComment(x.body),
+      );
+      const recorded = last?.body.trimStart().startsWith(BLOCKED_COMMENT_PREFIX) === true;
       blockedComments.set(ref, { updatedAt: c.updatedAt, recorded });
       return recorded;
     } catch (e) {

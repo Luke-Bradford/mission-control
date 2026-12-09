@@ -18,7 +18,7 @@ import {
   describeGqlErrors,
   EMPTY_BOARD_GRACE_MS,
   fetchCardNow,
-  fetchNewestComment,
+  fetchLastComment,
   fetchQueueCard,
   fetchTicket,
   GqlError,
@@ -257,32 +257,79 @@ describe("fetchTicket repos", () => {
   });
 });
 
-describe("fetchNewestComment", () => {
-  it("asks for the issue's last comment and returns its body", async () => {
-    let seenQuery = "";
-    let seenVars: Record<string, unknown> = {};
-    const body = await fetchNewestComment(repo, 7, async (query, vars) => {
-      seenQuery = query;
-      seenVars = vars;
-      return { repository: { issue: { comments: { nodes: [{ body: "Blocked: needs a key" }] } } } };
-    });
-    expect(body).toBe("Blocked: needs a key");
-    expect(seenVars).toEqual({ owner: "octo-org", name: "shop-app", number: 7 });
-    expect(seenQuery).toMatch(
-      /issue\(number: \$number\) \{ comments\(last: 1\) \{ nodes \{ body \} \} \}/,
+describe("fetchLastComment", () => {
+  const page = (nodes: { author?: string; body: string }[], prev: string | null) => ({
+    repository: {
+      issue: {
+        comments: {
+          pageInfo: { hasPreviousPage: prev !== null, startCursor: prev },
+          nodes: nodes.map((n) => ({
+            author: n.author === undefined ? null : { login: n.author },
+            body: n.body,
+          })),
+        },
+      },
+    },
+  });
+
+  it("returns the newest comment with its author", async () => {
+    const seen: Record<string, unknown>[] = [];
+    const c = await fetchLastComment(
+      repo,
+      7,
+      async (_q, vars) => {
+        seen.push(vars);
+        return page(
+          [
+            { author: "a", body: "old" },
+            { author: "b", body: "new" },
+          ],
+          null,
+        );
+      },
+      () => false,
     );
+    expect(c).toEqual({ author: "b", body: "new" });
+    expect(seen).toEqual([{ owner: "octo-org", name: "shop-app", number: 7, before: null }]);
+  });
+
+  it("reads back through earlier pages past skipped comments", async () => {
+    const befores: unknown[] = [];
+    const c = await fetchLastComment(
+      repo,
+      7,
+      async (_q, vars) => {
+        befores.push(vars.before);
+        if (vars.before === null) return page([{ author: "hub", body: "audit 2" }], "c1");
+        if (vars.before === "c1") return page([{ author: "hub", body: "audit 1" }], "c2");
+        return page([{ author: "me", body: "Blocked: needs a key" }], null);
+      },
+      (x) => x.author === "hub",
+    );
+    expect(c).toEqual({ author: "me", body: "Blocked: needs a key" });
+    expect(befores).toEqual([null, "c1", "c2"]);
+  });
+
+  it("returns null when every comment is skipped", async () => {
+    const c = await fetchLastComment(
+      repo,
+      7,
+      async () => page([{ author: "hub", body: "x" }], null),
+      () => true,
+    );
+    expect(c).toBeNull();
   });
 
   it("returns null for an issue with no comments", async () => {
-    const gql: Gql = async () => ({ repository: { issue: { comments: { nodes: [] } } } });
-    expect(await fetchNewestComment(repo, 7, gql)).toBeNull();
+    const gql: Gql = async () => page([], null);
+    expect(await fetchLastComment(repo, 7, gql, () => false)).toBeNull();
   });
 
   it("returns null for an issue GitHub cannot find", async () => {
     const gql: Gql = async () => {
       throw new Error("Could not resolve to an Issue with the number of 7.");
     };
-    expect(await fetchNewestComment(repo, 7, gql)).toBeNull();
+    expect(await fetchLastComment(repo, 7, gql, () => false)).toBeNull();
   });
 });
 

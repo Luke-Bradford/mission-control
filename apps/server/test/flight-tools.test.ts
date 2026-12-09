@@ -5926,7 +5926,7 @@ describe("brief_item", () => {
       checked: [],
       decision: {
         whyOperator: {
-          kind: "product-direction",
+          kind: "product-conflict",
           explanation: "The fixture asks for a direction decision.",
         },
         consulted: [],
@@ -5938,7 +5938,7 @@ describe("brief_item", () => {
       options: options?.map((option, index) => ({
         id: `option-${index}`,
         consequence: "Record an explicit wait; no underlying approval or unpark is executed.",
-        reversibility: { kind: "reversible", detail: "The operator can release this wait." },
+        reversibility: { kind: "partly-reversible", detail: "The operator can release this wait." },
         action: person
           ? {
               kind: "person-handled",
@@ -5958,6 +5958,88 @@ describe("brief_item", () => {
     store.upsertRun(run(NOTE_RUN, "guido-1", { ticket: "mc#7" }));
     raise();
     seen.length = 0;
+  });
+
+  const why = (kind: string, extra: object = {}) => ({
+    decision: {
+      whyOperator: { kind, explanation: "The fixture names its reason.", ...extra },
+      consulted: [],
+      costOfDelay: "The fixture remains waiting.",
+      waiting: "An explicit operator answer.",
+    },
+  });
+
+  it.each([
+    ["money", {}],
+    ["in-person", {}],
+    ["unrebuildable-loss", { rebuild: "No backup holds it and no public source has it." }],
+    ["outside-access", {}],
+    ["product-conflict", {}],
+    ["reserved-approval", {}],
+  ])("2595 accepts the principle 2 reason %s", async (kind, extra) => {
+    const result = await call("brief_item", B(why(kind, extra)));
+    expect(result.isError).not.toBe(true);
+  });
+
+  it.each(["security-exception", "irreversible", "floor-approval", "product-direction"])(
+    "2595 refuses the retired reason %s, naming principle 2",
+    async (kind) => {
+      const result = await call("brief_item", B(why(kind)));
+      expect(result.isError).toBe(true);
+      expect(result.text).toContain("principle 2");
+      expect(store.briefs().size).toBe(0);
+    },
+  );
+
+  it("2595 refuses unrebuildable-loss without its rebuild reason", async () => {
+    const result = await call("brief_item", B(why("unrebuildable-loss")));
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("rebuild");
+  });
+
+  it("2595 refuses the PR 2579 shape: a security exception that recommends the safe, reversible hold", async () => {
+    const result = await call(
+      "brief_item",
+      B({
+        ...why("security-exception"),
+        options: [
+          {
+            label: "Hold the push",
+            answer: "Hold it.",
+            reversibility: { kind: "reversible", detail: "Release the hold any time." },
+          },
+          { label: "Push anyway", answer: "Push." },
+        ],
+      }),
+    );
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain("principle 2");
+  });
+
+  it.each([
+    ["outside-access", true],
+    ["product-conflict", true],
+    ["unrebuildable-loss", true],
+    ["in-person", true],
+    ["money", false],
+    ["reserved-approval", false],
+  ])("2595 on a reversible recommendation, %s is refused: %s", async (kind, refused) => {
+    const result = await call(
+      "brief_item",
+      B({
+        ...why(kind, kind === "unrebuildable-loss" ? { rebuild: "Nothing can rebuild it." } : {}),
+        options: [
+          {
+            label: "Safe",
+            answer: "Do the safe thing.",
+            reversibility: { kind: "reversible", detail: "Undo any time." },
+          },
+          { label: "Other", answer: "Do the other thing." },
+        ],
+      }),
+    );
+    expect(result.isError === true).toBe(refused);
+    if (refused) expect(result.text).toContain("principle 2");
   });
 
   it("1389 refuses incomplete operator decision context before any brief or pass write", async () => {
@@ -10674,7 +10756,7 @@ describe("brief_item with a hold (#760)", () => {
     recommendedOptionId: "wait",
     decision: {
       whyOperator: {
-        kind: "product-direction",
+        kind: "product-conflict",
         explanation: "The operator must choose when this work proceeds.",
       },
       consulted: [],
@@ -10687,7 +10769,7 @@ describe("brief_item with a hold (#760)", () => {
         label: "Wait",
         answer: "Wait for the displayed condition.",
         consequence: "Keep the item held.",
-        reversibility: { kind: "reversible", detail: "Refresh after release." },
+        reversibility: { kind: "partly-reversible", detail: "Refresh after release." },
         action: {
           kind: "attention-hold",
           reason: "Wait for the operator.",
@@ -10699,7 +10781,7 @@ describe("brief_item with a hold (#760)", () => {
         label: "Review later",
         answer: "Keep this decision open.",
         consequence: "Record the decision without un-parking work.",
-        reversibility: { kind: "reversible", detail: "The decision can be superseded." },
+        reversibility: { kind: "partly-reversible", detail: "The decision can be superseded." },
         action: { kind: "record-decision" },
       },
     ],
@@ -13496,7 +13578,7 @@ describe("questions FLIGHT may not take to the operator (#2544)", () => {
     key: string,
     over: {
       ask?: string;
-      why?: "product-direction" | "money";
+      why?: "product-conflict" | "money";
       links?: object[];
       labels?: string[];
     } = {},
@@ -13512,7 +13594,7 @@ describe("questions FLIGHT may not take to the operator (#2544)", () => {
       recommendation: "Do the cutover now.",
       basis: "The studio work list.",
       ticket: "mc#7",
-      ...operatorDecisionFields({ kind: "record-decision" }, over.why ?? "product-direction"),
+      ...operatorDecisionFields({ kind: "record-decision" }, over.why ?? "product-conflict"),
     });
   };
   const direct = () => {

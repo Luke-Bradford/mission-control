@@ -501,7 +501,7 @@ export function boundBrief(over: Partial<AttentionBrief> = {}): AttentionBrief {
     id: 31,
     recommendedOptionId: options[0]?.id,
     decision: {
-      whyOperator: { kind: "product-direction", explanation: "It sets which port the team uses." },
+      whyOperator: { kind: "product-conflict", explanation: "It sets which port the team uses." },
       consulted: [{ who: "mc-dev-1", finding: "5174 is free." }],
       costOfDelay: "The dev seat waits.",
     },

@@ -3,9 +3,10 @@ import { COMMS_CONTROLLER } from "@mc/core";
 /** The reasons that stay the operator's whatever a repo's direction hands to FLIGHT. */
 const OPERATOR_ONLY_REASONS: ReadonlySet<string> = new Set([
   "money",
-  "security-exception",
-  "irreversible",
-  "floor-approval",
+  "in-person",
+  "unrebuildable-loss",
+  "outside-access",
+  "reserved-approval",
 ]);
 
 /** A sentence of a repo's direction that hands FLIGHT the decision and forbids asking the operator. */
@@ -69,6 +70,6 @@ export function misroutedOperatorQuestion(input: {
   const order = flightDecidesOrder(input.direction);
   const label = order === null ? null : namedLabel(order, input.labels);
   if (order !== null && label !== null)
-    return `Not briefed: this repo's direction gives ${label} decisions to you. It says: "${order}" Decide it yourself, record the decision on the ticket, and carry on. Only money, a security exception, an irreversible step or a floor approval goes to the operator.`;
+    return `Not briefed: this repo's direction gives ${label} decisions to you. It says: "${order}" Decide it yourself, record the decision on the ticket, and carry on. Only money, in-person work, an unrebuildable loss, outside access or a reserved approval goes to the operator.`;
   return null;
 }
