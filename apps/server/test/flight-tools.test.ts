@@ -8823,23 +8823,23 @@ describe("superuser housekeeping", () => {
     board(card(911, { labels: ["approval:operator"] }));
     store.setSeatSession({ ...row("guido-1", "r-guido"), state: "running" });
     const asked = add("mc#911");
-    // someone who is no seat of this repo, and a seat of another repo
+    // someone who is no seat of the crew, and one who is no seat anywhere
     const operator = add(null, "CAPCOM");
-    const otherSeat = add(null, "fao-2");
+    const otherSeat = add(null, "stranger-9");
     const texts = [
       await refusal("comms-open:999999"),
-      await refusal(add("other#5")),
+      await refusal(add("nowhere#5")),
       await refusal("note:x"),
       await refusal(asked),
       await refusal(operator),
       await refusal(otherSeat),
     ];
     expect(texts[0]).toMatch(/not found|No open/i);
-    expect(texts[1]).toMatch(/another repo/i);
+    expect(texts[1]).toMatch(/outside the crew/i);
     expect(texts[2]).toMatch(/protected/i);
     expect(texts[3]).toMatch(/protected/i);
     expect(texts[4]).toMatch(/not from a seat in this repo/i);
-    expect(texts[5]).toMatch(/another repo/i);
+    expect(texts[5]).toMatch(/not from a seat/i);
     store.setSeatSession({ ...row("guido-1", "r-guido"), state: "stopped", reason: "operator" });
     rulesNow = DEFAULT_REPO_RULES;
     expect(await refusal(held)).toMatch(/protected/i);
@@ -8850,6 +8850,53 @@ describe("superuser housekeeping", () => {
     expect(failed).toMatch(/could not be settled/i);
     expect(new Set([texts[0], texts[1], texts[2], texts[4], failed]).size).toBe(5);
     for (const text of texts) expect(text).not.toBe("This item is protected or unavailable.");
+  });
+  it("settles another crew repo's comms-open blocker, and still honours that repo's always_ask", async () => {
+    elevated();
+    nowMs = COMMS_OPEN_ITEM_ROLLOUT_CUTOFF_AT + 60 * 60_000;
+    const add = (ticket: string) => {
+      const m = store.addComms({
+        at: nowMs - 50 * 60_000,
+        from: "fao-2",
+        to: "CAPCOM",
+        ticket,
+        text: "Blocked: waiting on an answer",
+        label: "blocker",
+      });
+      if (m === null) throw new Error("message was not stored");
+      return { id: m.id, key: `comms-open:${m.id}` };
+    };
+    const settled = add("other#5");
+    expect(attentionItems(cfg, store, nowMs).some((i) => i.key === settled.key)).toBe(true);
+    expect(
+      await call("dismiss_item", { key: settled.key, basis: "Answered in the thread." }),
+    ).not.toHaveProperty("isError", true);
+    expect(store.commsSettlement(settled.id)).toMatchObject({ settledBy: "flight-1" });
+    expect(attentionItems(cfg, store, nowMs).some((i) => i.key === settled.key)).toBe(false);
+    // the other repo's always_ask rule keeps its ticket the operator's
+    rulesNow = { ...DEFAULT_REPO_RULES, alwaysAsk: ["approval:*"] };
+    store.replaceBoard("other", [card(6, { labels: ["approval:operator"] })]);
+    const asked = add("other#6");
+    expect(await call("dismiss_item", { key: asked.key, basis: "Resolved." })).toMatchObject({
+      isError: true,
+    });
+    expect(store.commsSettlement(asked.id)).toBeNull();
+  });
+  it("dismisses another crew repo's error item", async () => {
+    elevated();
+    live("fao-2", "r-fao2");
+    store.setSeatSession({
+      ...row("fao-2", "r-fao2"),
+      state: "error",
+      reason: "the Claude process in cmux ended",
+    });
+    const item = attentionItems(cfg, store, nowMs).find(
+      (i) => i.kind === "error" && i.agentId === "fao-2",
+    );
+    if (item === undefined) throw new Error("no error item raised");
+    expect(item.repoId).toBe("other");
+    expect(await call("dismiss_item", { key: item.key })).not.toHaveProperty("isError", true);
+    expect(store.acks().has(item.key)).toBe(true);
   });
   it("judges a Comms question's always_ask ticket on its live card, not the cache", async () => {
     elevated();
@@ -11048,13 +11095,29 @@ describe("an unrestricted FLIGHT (#1015)", () => {
         expect(await call("dismiss_item", { key: `note:${key}` })).toHaveProperty("isError", true);
       expect(store.notes().filter((n) => n.dismissedAt !== null)).toHaveLength(1);
     });
-    it("does not dismiss another repo's note", async () => {
+    it("dismisses a note of another repo the crew runs", async () => {
       store.raiseNote({
         key: "info:other",
         kind: "ready",
         runId: null,
         seatId: null,
         repoId: "other",
+        text: "FYI",
+        at: NOW,
+      });
+      expect(await call("dismiss_item", { key: "note:info:other" })).not.toHaveProperty(
+        "isError",
+        true,
+      );
+      expect(store.notes().find((n) => n.key === "info:other")?.dismissedAt).toBe(NOW);
+    });
+    it("does not dismiss a note of a repo outside the crew", async () => {
+      store.raiseNote({
+        key: "info:other",
+        kind: "ready",
+        runId: null,
+        seatId: null,
+        repoId: "nowhere",
         text: "FYI",
         at: NOW,
       });
