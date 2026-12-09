@@ -457,6 +457,8 @@ export const MC_PUSH_HOLD =
 export const pushHoldText = (sha: string, files: readonly string[]): string =>
   `${MC_PUSH_HOLD} Commit ${sha.slice(0, 7)} changes ${files.join(", ")}. FLIGHT has the diff and releases it with ${MC_TOOL_NAMES.clearPush}; nothing reaches GitHub until then. The push is tried again on its own.`;
 /** The message FLIGHT gets for a held push: the diff it is asked to clear. */
+/** A value as one shell word: single-quoted, so a space or a quote in a path stays in it. */
+export const shellWord = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
 export const pushHoldFlightText = (
   call: string,
   sha: string,
@@ -465,7 +467,7 @@ export const pushHoldFlightText = (
   files: readonly string[],
   base: readonly string[],
 ): string =>
-  `${call}'s push of ${sha.slice(0, 7)} changes workflow files (${files.join(", ")}) and is held. Read every workflow change that would leave, from all the unpushed commits and not only the head, with git -C ${clone} log -p --remerge-diff --no-renames ${sha} --not ${base.join(" ")} -- .github, then clear it with ${MC_TOOL_NAMES.clearPush} { runId: "${runId}", sha: "${sha}" } or send the seat a fix. Refuse a change that adds secrets.*, writes permissions or adds triggers unless the ticket asks for it.`;
+  `${call}'s push of ${sha.slice(0, 7)} changes workflow files (${files.join(", ")}) and is held. Read every workflow change that would leave, from all the unpushed commits and not only the head, with git -C ${shellWord(clone)} log -p --remerge-diff --no-renames ${sha} --not ${base.join(" ")} -- .github, then clear it with ${MC_TOOL_NAMES.clearPush} { runId: "${runId}", sha: "${sha}" } or send the seat a fix. Refuse a change that adds secrets.*, writes permissions or adds triggers unless the ticket asks for it.`;
 /** A push changes .github/** on a repo whose seats may not: refused, never held. */
 export const pushWorkflowRefusedText = (sha: string, files: readonly string[]): string =>
   `Not pushed: commit ${sha.slice(0, 7)} changes ${files.join(", ")}, and a seat on this repo may not change .github/**. Take the change out of the branch and push again; the operator makes workflow changes here.`;

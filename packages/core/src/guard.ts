@@ -2125,6 +2125,7 @@ function shellWritesWorkflows(
   rawCommand: string,
   program: string,
   rawArgs: readonly string[],
+  broad = false,
 ): boolean {
   // APFS reads `.GitHub` as `.github`
   const command = rawCommand.toLowerCase();
@@ -2135,18 +2136,13 @@ function shellWritesWorkflows(
   return (
     /(?:^|[^>])>>?\s*["']?[^\s;&|"']*\.github\//.test(command) ||
     (writer && args.some((a) => /(?:^|\/)\.github(?:\/|$)/.test(normPath(a)))) ||
-    // fails closed: a command that enters .github (`cd .github && echo x > workflows/ci.yml`) and then
-    // writes, since the paths after the cd no longer name the folder
-    ((/(?:^|[^\w.-])(?:cd|pushd)(?:\s+[^;&|\n]*?)?\s["']?[^\s;&|"']*\.github(?:[/"'\s;&|]|$)/.test(
-      command,
-    ) ||
-      // a -C/--cwd wrapper (`tar -C .github -xf a.tar`, `git -C .github apply p`)
-      /\s(?:-C|--cwd|--directory)(?:=|\s+)["']?[^\s;&|"']*\.github(?:[/"'\s;&|]|$)/i.test(
-        command,
-      )) &&
-      (writer ||
-        /(?:^|[^>])>>?/.test(command) ||
-        /(?:^|[\s;&|])(?:tee|cp|mv|dd|install|touch|rm|sed|perl|truncate|tar|unzip|git|patch|rsync)\s/.test(
+    // fails closed (cd, pushd, -C and wrapper spellings are too many to list): a line that names
+    // .github anywhere and writes anything, so a later path no longer needs to name the folder
+    (broad &&
+      command.includes(".github") &&
+      (/(?:^|[^>])>>?/.test(command) ||
+        writer ||
+        /(?:^|[^\w.-])(?:tee|cp|mv|dd|install|touch|rm|ln|mkdir|chmod|truncate|tar|unzip|patch|rsync|curl|wget|sed|perl|awk|python3?|node|ruby|sh|bash|zsh|env|xargs|git\s+(?:apply|am|checkout|restore|mv|rm|add|commit|stash|reset|merge|cherry-pick|rebase|switch|clean|pull))(?:[\s;&|]|$)/.test(
           command,
         ))) ||
     // fails closed: a command that names .github and writes through an expansion (`t=.github/x; echo > $t`)
@@ -2371,7 +2367,7 @@ export function guardDecision(
       namesWorkflows &&
       !ctx.fullAccess &&
       ctx.flightPowers !== "superuser" &&
-      shellWritesWorkflows(e.input.command ?? "", program, args)
+      shellWritesWorkflows(e.input.command ?? "", program, args, true)
     )
       return deny("repo-rules", ".github/**");
     if (background) backgrounded = true;

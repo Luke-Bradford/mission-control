@@ -27,7 +27,7 @@ import {
   splitCommands,
   unclosedMarkdown,
 } from "../src/guard.ts";
-import { MC_TOOLS } from "../src/mcp.ts";
+import { MC_TOOLS, pushHoldFlightText, shellWord } from "../src/mcp.ts";
 import { CODEX_SHELL } from "../src/runtime.ts";
 
 describe("codexCommand", () => {
@@ -179,6 +179,10 @@ describe("FLIGHT's full profile", () => {
   ])("a seat's shell write to workflows follows the repo's powers: %s", (command) => {
     expect(ruleOf(bash(command), writer)).toBe("repo-rules");
     expect(ruleOf(bash(command), { ...writer, flightPowers: "superuser" })).toBe("allow");
+  });
+
+  it("denies a standard repo seat's git -C .github write (git-write or repo-rules)", () => {
+    expect(ruleOf(bash("git -C .github apply p.diff"), writer)).not.toBe("allow");
   });
 
   it("allows commits on feature branches and refuses main using the actual checkout", () => {
@@ -2858,5 +2862,21 @@ describe("zsh EQUALS and the - precommand modifier", () => {
 
   it("fails closed on an eval command-word expansion", () => {
     expect(ruleOf(bash('eval "$(ssh-agent -s)"'))).toBe("unreadable");
+  });
+});
+
+describe("shellWord and the FLIGHT hold text", () => {
+  it("keeps a checkout path with a space and a single quote as one shell word", () => {
+    const clone = "/crew/my clone/it's here";
+    expect(shellWord(clone)).toBe(`'/crew/my clone/it'\\''s here'`);
+    const text = pushHoldFlightText(
+      "GUIDO",
+      "a".repeat(40),
+      "run-1",
+      clone,
+      [".github/x.yml"],
+      ["b".repeat(40)],
+    );
+    expect(text).toContain(`git -C ${shellWord(clone)} log -p`);
   });
 });

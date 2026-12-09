@@ -122,6 +122,7 @@ import {
   removeMissingText,
   removeNotFileText,
   runNotesSecretText,
+  shellWord,
 } from "@mc/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp, crewGuardDeps } from "../src/api.ts";
@@ -3195,7 +3196,7 @@ describe("push and draft_pr", () => {
         const asked = store.comms(0).filter((m) => m.text.includes("is held"));
         expect(asked).toHaveLength(1);
         expect(asked[0]?.text).toContain(
-          `git -C ${clone} log -p --remerge-diff --no-renames ${sha} --not `,
+          `git -C ${shellWord(clone)} log -p --remerge-diff --no-renames ${sha} --not `,
         );
         expect(asked[0]?.text).toContain(" -- .github, then");
         expect(asked[0]?.text).toContain(".github/workflows/x.yml");
