@@ -306,6 +306,34 @@ describe("the AUDIT pack", () => {
     expect(pack.review7d).toMatchObject({ scopeFindings: 1, superseded: 1, failed: 0 });
   });
 
+  it("counts a decision as repeated only when its subject, kind and text all match", () => {
+    const decide = (about: string, kind: "message" | "note", decision: string) =>
+      store.addFlightDecision({
+        at: NOW - HOUR,
+        kind,
+        seatId: "flight-1",
+        targetRunId: null,
+        ref: null,
+        questionId: null,
+        about,
+        decision,
+        basis: "b",
+      });
+    // two different messages to one seat, and one text under two kinds: no repeat
+    decide("Message to GUIDO-1", "message", "go on");
+    decide("Message to GUIDO-1", "message", "stop there");
+    decide("Message to GUIDO-1", "note", "go on");
+    // the same message twice
+    decide("Message to GUIDO-2", "message", "go on");
+    decide("Message to GUIDO-2", "message", "go on");
+    const pack = JSON.parse(
+      buildAuditPack({ config: auditConfig(), store, busy: [], now: NOW, seatId: SEAT }),
+    );
+    expect(pack.flightRepeatedDecisions7d).toEqual([
+      { about: expect.stringContaining("Message to GUIDO-2"), kind: "message", count: 2 },
+    ]);
+  });
+
   it("bounds every list at 20 rows", () => {
     store.upsertPullRequests(
       "mc",
