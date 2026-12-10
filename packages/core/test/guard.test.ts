@@ -192,6 +192,46 @@ describe("FLIGHT's full profile", () => {
     expect(ruleOf(bash(command), readOnly)).toBe("allow");
   });
 
+  it.each([
+    "grep -n run .github/workflows/ci.yml | awk '{print $1}'",
+    "python3 -c \"print(open('.github/workflows/ci.yml').read())\"",
+    "python3 -c \"print(open('.github/workflows/ci.yml', 'r').read())\"",
+    "node -e \"console.log(require('fs').readFileSync('.github/workflows/ci.yml', 'utf8'))\"",
+    "ruby -e \"puts File.read('.github/workflows/ci.yml')\"",
+    "grep -n install .github/workflows/ci.yml",
+    "grep -rn node .github",
+    "find .github -name '*.yml' | xargs cat",
+    "env LC_ALL=C sort .github/workflows/ci.yml",
+    "bash scripts/lint.sh .github/workflows/ci.yml",
+    "curl -s https://example.test/o/r/main/.github/workflows/ci.yml",
+    "wget -qO- https://example.test/.github/workflows/ci.yml",
+    "tar -tf a.tar .github/workflows/ci.yml",
+    "unzip -l a.zip .github/workflows/ci.yml",
+    "git log --oneline -- .github",
+  ])("allows a standard repo seat to read through a general tool: %s", (command) => {
+    expect(ruleOf(bash(command), writer)).toBe("allow");
+  });
+
+  it.each([
+    "python3 -c \"open('.github/workflows/ci.yml', 'w').write('x')\"",
+    "cd .github && python3 -c \"open('workflows/ci.yml', mode='a').write('x')\"",
+    "python3 -c \"import pathlib; pathlib.Path('.github/x.yml').write_text('x')\"",
+    "node -e \"require('fs').writeFileSync('.github/workflows/ci.yml', 'x')\"",
+    "ruby -e \"File.write('.github/workflows/ci.yml', 'x')\"",
+    "cd .github && curl -s -o workflows/ci.yml https://example.test/ci.yml",
+    "cd .github && wget https://example.test/ci.yml",
+    "cd .github && tar xf ../a.tar",
+    "cd .github && unzip ../a.zip",
+    "cd .github && mkdir extra",
+    "rsync -a x/ .github/",
+    "cd .github && ls | xargs rm",
+    "cd .github && env LC_ALL=C cp a.yml workflows/ci.yml",
+    "cd .github && /bin/cp a.yml workflows/ci.yml",
+    "cd .github && git checkout main -- workflows/ci.yml",
+  ])("denies a standard repo seat's write through a tool: %s", (command) => {
+    expect(ruleOf(bash(command), writer)).not.toBe("allow");
+  });
+
   it("leaves a read-only seat out of the workflow shell check", () => {
     const command = "grep -n run .github/workflows/ci.yml | awk '{print $1}'";
     expect(ruleOf(bash(command), readOnly)).toBe("allow");

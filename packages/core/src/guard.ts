@@ -2125,6 +2125,34 @@ const WORKFLOWS_SEGMENT = /(?:^|[^\w.-]|\s-[a-z])\.github(?![\w.-])/;
 /** `2>&1` and redirects to /dev/null, which write no file. */
 const HARMLESS_REDIRECT = /(?:\d*>&\d+|(?:&|\d*)>>?\s*\/dev\/null)(?=$|[\s;&|)])/g;
 
+/** Git subcommands that change files in the checkout or its index. */
+const GIT_TREE_WRITES = new Set(
+  "apply am checkout restore mv rm add commit stash reset merge cherry-pick rebase switch clean pull".split(
+    " ",
+  ),
+);
+/** Code in a lowercased Python, Node or Ruby script that writes, moves or deletes a file. */
+const SCRIPT_WRITES =
+  /open\((?:[^;\n]*?[,=])?\s*\\?["'](?:[wax][bt+]{0,2}|r[bt]?\+b?)\\?["']|write_?(?:text|bytes|file)|appendfile|createwritestream|file\.write|shutil\.|\b(?:unlink|rmdir|rename|copyfile|mkdir|rmtree|rm|cp)(?:sync)?\(|os\.(?:remove|replace)\(/;
+
+/** Whether one parsed command writes files by what it is or the flags it carries. Reads pass. */
+function toolWrites(command: string, program: string, args: readonly string[]): boolean {
+  const name = program.slice(program.lastIndexOf("/") + 1);
+  const flag = (pattern: RegExp) => args.some((a) => pattern.test(a));
+  if (FILE_WRITERS.has(name) || ["mkdir", "rsync"].includes(name)) return true;
+  if (name === "git") return GIT_TREE_WRITES.has(gitSubcommand(args)?.sub ?? "");
+  if (name === "curl") return flag(/^(?:-[a-zA-Z]*[oO]|--output|--remote-name)/);
+  // wget saves a file unless told to print it or only to check it
+  if (name === "wget") return !flag(/^(?:-[a-zA-Z]*O-|--output-document=-|--spider)$/);
+  if (name === "tar")
+    return (
+      flag(/^(?:-[a-zA-Z]*[xcru]|--(?:extract|get|create|append|update)$)/) ||
+      /^[a-zA-Z]*[xcru]/.test(args[0] ?? "")
+    );
+  if (name === "unzip") return !flag(/^-[a-zA-Z]*[lptvz]/);
+  return /^(?:python[\d.]*|node|ruby)$/.test(name) && SCRIPT_WRITES.test(command);
+}
+
 /** Whether a shell command redirects into, or runs a file writer on, `.github/`. */
 function shellWritesWorkflows(
   rawCommand: string,
@@ -2143,15 +2171,13 @@ function shellWritesWorkflows(
   return (
     /(?:^|[^>])>>?\s*["']?[^\s;&|"']*\.github\//.test(command) ||
     (writer && args.some((a) => /(?:^|\/)\.github(?:\/|$)/.test(normPath(a)))) ||
-    // fails closed (cd, pushd, -C and wrapper spellings are too many to list): a line that names
-    // .github anywhere and writes anything, so a later path no longer needs to name the folder
+    // cd, pushd, -C and wrapper spellings are too many to list: a line that names .github anywhere
+    // and writes anything is refused, so a later path need not name the folder
     (broad &&
       namesIt &&
       (/(?:^|[^>])>>?/.test(command.replace(HARMLESS_REDIRECT, " ")) ||
         writer ||
-        /(?:^|[^\w.-])(?:tee|cp|mv|dd|install|touch|rm|ln|mkdir|chmod|truncate|tar|unzip|patch|rsync|curl|wget|awk|python3?|node|ruby|sh|bash|zsh|env|xargs|git\s+(?:apply|am|checkout|restore|mv|rm|add|commit|stash|reset|merge|cherry-pick|rebase|switch|clean|pull))(?:[\s;&|]|$)/.test(
-          command,
-        ))) ||
+        toolWrites(command, program, rawArgs))) ||
     // fails closed: a command that names .github and writes through an expansion (`t=.github/x; echo > $t`)
     (namesIt &&
       (/(?:^|[^>])>>?\s*["']?[^\s;&|"']*[$`]/.test(command) ||
