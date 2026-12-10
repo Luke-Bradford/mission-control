@@ -40,13 +40,26 @@ export const engineHitText = (
   action: "push" | "draft PR" | "PR body edit",
 ): string => `${GUARD_RULES[rule]}: Mission Control's ${action}`;
 
-/** One recorded refusal. Codex includes a bounded command or file-path excerpt. */
+/** The most of a refused command that a guard hit keeps. */
+export const GUARD_COMMAND_MAX = 500;
+
+/** What a seat is told to run after a `git-env` refusal. `sub` is a known git subcommand. */
+export const gitInsteadText = (sub: string | null): string =>
+  `Instead run \`git ${sub ?? "log"} …\` on its own: your shell already starts in your worktree, so use no cd, -C, -c, GIT_ variable or wrapper. Git reads only your own worktree and its history`;
+
+/** `--no-index` compares two files without the repository, so plain `diff` is the replacement. */
+const GIT_NO_INDEX_TEXT =
+  "git --no-index. Instead compare the two files or folders with `diff -ru <one> <other>`";
+
+/** One recorded refusal. Codex includes a bounded command or file-path excerpt in `text`. */
 export interface GuardHit {
   id: number;
   agentId: string;
   runId: string | null;
   rule: GuardRule;
   text: string;
+  /** The refused shell command, secrets redacted, at most `GUARD_COMMAND_MAX` characters. */
+  command?: string;
   at: number;
 }
 
@@ -752,6 +765,34 @@ const GIT_ENV_OVERRIDE = "\0git-env";
 const EXPANDS = /[$`]/;
 /** Paths must be literal: the guard cannot resolve shell expansions. */
 const gitPathExpands = (word: string): boolean => /[$`*?[{}]|^~/.test(word);
+/**
+ * A line that starts with a `cd` and joins everything after it with `&&` and `|` (`2>&1` too): all
+ * of it runs in that folder, or none of it runs. `;`, `||`, `&`, a line break or a subshell would
+ * let a later command run somewhere else.
+ */
+const CD_THEN_ALL = /^cd\s+[^;&|()<>\n\r]+&&(?:&&|\|(?![|&])|(?<=>)&(?=\d)|[^;&|()\n\r])*$/;
+const CHANGES_DIRECTORY = /\b(?:cd|chdir|pushd|popd)\b/;
+/** The most folders one line's `cd`s may leave the shell in before the guard stops following. */
+const CWDS_MAX = 8;
+// A range between variables (`$a^1...$b^2`) stays refused: an unquoted variable splits into words,
+// so `a='--no-index /etc/hosts x'` would hand git flags and paths the guard never sees.
+const GLOB = /[*?[]/;
+
+/**
+ * The path that must be in the worktree for a `git diff` word to stay there: the word itself, or the
+ * folder in front of a pathspec's first glob. Null when the guard cannot tell where it ends up.
+ */
+function diffPath(word: string, pathspec: boolean): string | null {
+  const magic = word.startsWith(":");
+  if (!magic && !(pathspec && GLOB.test(word))) return gitPathExpands(word) ? null : word;
+  const parts = word.split("/");
+  // `..`, or a glob such as `.*` that matches it, climbs out
+  if (/[$`{}]|^~/.test(word) || word.includes("..")) return null;
+  if (parts.some((p) => p.startsWith(".") && GLOB.test(p))) return null;
+  const glob = parts.findIndex((p) => GLOB.test(p));
+  if (glob === -1) return word;
+  return parts.slice(0, glob).join("/") || (word.startsWith("/") ? "/" : ".");
+}
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 
 /** One command a line would run: its argv, and whether something runs it in the background. */
@@ -2379,9 +2420,12 @@ export function guardDecision(
   if (e.tool !== "Bash") return { kind: "allow" };
   let lock: string | null = null;
   let gitEnvDenied = false;
+  // The read the line asked for, to suggest if an override elsewhere on it is refused at the end.
+  let gitRead: string | null = null;
   let githubDenied: string | null = null;
   const walk = newWalk();
-  const cwdDirectories: string[] = [];
+  // Every folder the shell may be in, each as the `cd`s that lead there from where it started.
+  let cwds: string[][] = [[]];
   let unknownCwd = false;
   let expandedCwd = false;
   let backgrounded = e.input.run_in_background === true;
@@ -2444,38 +2488,60 @@ export function guardDecision(
       gitEnvDenied = true;
     // Keep every earlier cwd change: an unsafe or unknown one cannot be balanced later.
     if (["cd", "pushd", "popd"].includes(program)) {
-      // Only a simple, successful prefix has a known scope and execution order.
-      if (!/^cd\s+[^;&|()]+&&\s*git\b[^;&|()]*$/.test(e.input.command ?? "")) unknownCwd = true;
       const target = args.length === 1 && !args[0].startsWith("-") ? args[0] : undefined;
       if (target !== undefined && gitPathExpands(target)) expandedCwd = true;
+      const line = e.input.command ?? "";
+      // After a leading cd that everything else depends on, the shell is in that folder.
+      const certain = CD_THEN_ALL.test(line) && !CHANGES_DIRECTORY.test(line.slice(2));
       if (
         program === "popd" ||
         target === undefined ||
         gitPathExpands(target) ||
-        ctx.gitPathAllowed?.(target, cwdDirectories) !== true
+        // otherwise it may or may not have moved, so both places must be in the worktree. `..`
+        // and CDPATH make the shell's folder differ from the one the guard would resolve
+        (!certain &&
+          (program !== "cd" || target.split("/").includes("..") || line.includes("CDPATH"))) ||
+        !cwds.every((from) => ctx.gitPathAllowed?.(target, from) === true)
       )
         unknownCwd = true;
-      else cwdDirectories.push(target);
+      else {
+        const moved = cwds.map((from) => [...from, target]);
+        const either = certain ? moved : [...cwds, ...moved];
+        cwds = [...new Map(either.map((c) => [c.join("\0"), c])).values()];
+        if (cwds.length > CWDS_MAX) unknownCwd = true;
+      }
     }
     if (program === "git") {
       const g = gitSubcommand(args);
+      if (g !== null && GIT_KNOWN.has(g.sub) && gitReadOnly(g.sub, g.rest)) gitRead ??= g.sub;
+      const denyGit = (why: string) =>
+        deny(
+          "git-env",
+          `${why}. ${gitInsteadText(g !== null && GIT_KNOWN.has(g.sub) ? g.sub : null)}`,
+        );
       if (g?.sub === "difftool" && g.rest.includes("--no-index"))
-        return deny("git-env", "git --no-index");
+        return deny("git-env", GIT_NO_INDEX_TEXT);
       if (!ctx.fullAccess && g !== null && !gitReadOnly(g.sub, g.rest))
         return deny("git-write", GIT_KNOWN.has(g.sub) ? `git ${g.sub}` : "git");
-      if (!ctx.fullAccess && indirectGit) return deny("git-env", "git inside a command wrapper");
-      const directories = [...cwdDirectories];
+      if (!ctx.fullAccess && indirectGit) {
+        const flags = g?.rest.filter((a) => /^--[a-z][a-z-]*$/.test(a)) ?? [];
+        const read = ["git", g !== null && GIT_KNOWN.has(g.sub) ? g.sub : "log", ...flags];
+        return deny(
+          "git-env",
+          `git inside a command wrapper. Instead run \`${read.join(" ")} …\` on its own, then give the other command what it printed as plain arguments`,
+        );
+      }
+      // each possible folder, followed through this command's own directory options
+      const places = cwds.map((c) => [...c]);
+      const outside = (path: string): boolean =>
+        places.some((from) => ctx.gitPathAllowed?.(path, from) === false);
       // FLIGHT's git reaches the hub checkout and the crew clones, so it is not held to one worktree
       if (!ctx.fullAccess && (expandedCwd || (unknownCwd && ctx.gitPathAllowed)))
-        return deny("git-env", "git directory outside worktree");
+        return denyGit("git directory outside worktree");
       for (const directory of wrapperDirectories) {
-        if (
-          !directory ||
-          gitPathExpands(directory) ||
-          ctx.gitPathAllowed?.(directory, directories) === false
-        )
-          return deny("git-env", "git directory outside worktree");
-        directories.push(directory);
+        if (!directory || gitPathExpands(directory) || outside(directory))
+          return denyGit("git directory outside worktree");
+        for (const place of places) place.push(directory);
       }
       const prefix = g === null ? args : args.slice(0, args.length - g.rest.length - 1);
       for (let i = 0; i < prefix.length; i++) {
@@ -2484,16 +2550,14 @@ export function guardDecision(
           const path = arg === "-C" ? prefix[++i] : arg.slice(2);
           if (
             !ctx.fullAccess &&
-            (path === undefined ||
-              gitPathExpands(path) ||
-              (path !== "" && ctx.gitPathAllowed?.(path, directories) === false))
+            (path === undefined || gitPathExpands(path) || (path !== "" && outside(path)))
           )
-            return deny("git-env", "git directory outside worktree");
-          if (path !== "") directories.push(path);
+            return denyGit("git directory outside worktree");
+          if (path !== "") for (const place of places) place.push(path);
         }
       }
-      if (!ctx.fullAccess && ctx.gitDirectoryAllowed?.(directories) === false)
-        return deny("git-env", "git repository differs from seat repository");
+      if (!ctx.fullAccess && places.some((at) => ctx.gitDirectoryAllowed?.(at) === false))
+        return denyGit("git repository differs from seat repository");
       if (g?.sub === "diff") {
         let paths = false;
         for (let i = 0; i < g.rest.length; i++) {
@@ -2525,8 +2589,23 @@ export function guardDecision(
               i++;
             continue;
           }
-          if (gitPathExpands(word) || ctx.gitPathAllowed?.(word, directories) === false)
-            return deny("git-env", "git diff path outside worktree");
+          // a variable can split into flags and paths, so the seat writes what it holds instead
+          if (EXPANDS.test(word))
+            return deny(
+              "git-env",
+              "git diff path outside worktree. Instead write the revisions or paths the variables hold, literally (for example `git diff --name-only 1a2b3c4^1...1a2b3c4^2`): the guard cannot see what a variable holds",
+            );
+          const path = diffPath(word, paths);
+          if (path === null)
+            return deny(
+              "git-env",
+              "git diff path outside worktree. Instead write each path and revision in full, with no ~ path, braces or `..` in a pattern (use a commit hash for `@{…}`), and put a file pattern after `--`, for example `git diff HEAD~1 -- 'apps/*.ts'`",
+            );
+          if (outside(path))
+            return deny(
+              "git-env",
+              "git diff path outside worktree. Instead name only revisions and paths inside your worktree, for example `git diff HEAD~1 -- .`: git reads only your own worktree and its history",
+            );
         }
       }
       const global = g === null ? args : args.slice(0, args.length - g.rest.length - 1);
@@ -2535,10 +2614,11 @@ export function guardDecision(
           (a) =>
             EXPANDS.test(a.split("=")[0]) ||
             /^-c|^--(?:config-env|git-dir|work-tree|exec-path|namespace)(?:=|$)/.test(a),
-        ) ||
-        (g !== null && ["diff", "difftool"].includes(g.sub) && g.rest.includes("--no-index"))
+        )
       )
-        return deny("git-env", "git environment or path override");
+        return denyGit("git environment or path override");
+      if (g !== null && ["diff", "difftool"].includes(g.sub) && g.rest.includes("--no-index"))
+        return deny("git-env", GIT_NO_INDEX_TEXT);
     } else if (program === "gh") {
       githubDenied ??= ghText(args);
     }
@@ -2552,7 +2632,7 @@ export function guardDecision(
     if (launched !== null) backgrounded = true;
     if (suite !== null) lock ??= suite;
   }
-  if (gitEnvDenied) return deny("git-env", "git environment override");
+  if (gitEnvDenied) return deny("git-env", `git environment override. ${gitInsteadText(gitRead)}`);
   if (githubDenied !== null) return deny("gh-cli", githubDenied);
   if (lock === null) return { kind: "allow" };
   // a suite that keeps running after its call returns holds the lock until the seat's turn ends

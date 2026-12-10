@@ -1,6 +1,6 @@
 import "./temp-home.ts";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import {
   FLIGHT_RUNAWAY,
   GUARD_BODY_LIMIT,
   GUARD_CHECK_PATH,
+  GUARD_COMMAND_MAX,
   GUARD_HITS_LIMIT,
   GUARD_HOOK_TIMEOUT_S,
   GUARD_PERMISSION_REFUSED_TEXT,
@@ -17,6 +18,7 @@ import {
   GUARD_TOO_LONG_TEXT,
   GUARD_UNREACHABLE_TEXT,
   type GuardHitsView,
+  gitInsteadText,
   guardAckKey,
   guardDenyOutput,
   guardPermissionOutput,
@@ -826,8 +828,247 @@ describe("POST /api/guard/check", () => {
       updatedAt: NOW,
     });
     const refused = await check(tokA, bash("outside", "git -C .. log"));
-    expect(reason(refused.body)).toBe(`${GUARD_RULES["git-env"]}: git directory outside worktree`);
+    expect(reason(refused.body)).toBe(
+      `${GUARD_RULES["git-env"]}: git directory outside worktree. ${gitInsteadText("log")}`,
+    );
+    expect(store.guardHits(0).map((h) => h.command)).toEqual(["git -C .. log"]);
+    // a restricted seat's Read stops at its worktree too, so the text must not send it there
+    expect(reason(refused.body)).not.toMatch(/\bRead\b/);
     expect((await check(tokA, bash("inside", "git -C . log --oneline -3"))).body).toBe("{}");
+  });
+
+  // #2606: seats prefix reads with a cd to where they already are, then pipe or chain
+  it("allows git after a cd that stays in the seat's worktree", async () => {
+    execFileSync("git", ["init", "-q", dir]);
+    mkdirSync(join(dir, "sub"));
+    store.setSeatSession({
+      seatId: "guido-1",
+      runId: null,
+      cliSessionId: null,
+      state: "idle",
+      reason: null,
+      worktree: dir,
+      updatedAt: NOW,
+    });
+    const run = async (command: string) =>
+      (await check(tokA, { ...bash("t", command), cwd: dir })).body;
+    for (const command of [
+      `cd ${dir} && git log --oneline | head -5`,
+      `cd ${dir} && git status && git diff --stat`,
+      `cd ${dir}; git status; git log -1`,
+      `cd . && git status\ngit log -1`,
+      `cd ${dir} || exit 1; git status`,
+      "cd sub && git log --oneline | head -5",
+      "cd sub && git status 2>&1 && git log -1 | wc -l",
+    ])
+      expect(await run(command), command).toBe("{}");
+    for (const command of [
+      "cd .. && git log | head",
+      `cd ${dir}/.. ; git status`,
+      `cd ${dir}/sub/.. ; git status`,
+      // a cd that may fail, or runs in a subshell, leaves git's directory unknown
+      "cd sub; git -C .. log",
+      "cd sub || git -C .. log",
+      "cd sub && ls || git -C .. log",
+      "cd sub && ls & git -C .. log",
+      "cd sub && ls\ngit -C .. log",
+      "cd sub | git -C .. log",
+      "cd sub && cd .. && git log",
+      `cd ${dir} && cd .. && git log`,
+      "cd sub && git log | head && git -C ../.. log",
+    ])
+      expect(await run(command), command).toContain("git directory outside worktree");
+  });
+
+  // #2606: the shapes counted from the transcripts of 3 to 10 Dec, each inside the seat's worktree
+  describe("the git reads seats were refused most", () => {
+    let run: (command: string, cwd?: string) => Promise<string>;
+    beforeEach(() => {
+      execFileSync("git", ["init", "-q", dir]);
+      mkdirSync(join(dir, "apps/server/src"), { recursive: true });
+      mkdirSync(join(dir, "apps/server/test"), { recursive: true });
+      store.setSeatSession({
+        seatId: "guido-1",
+        runId: null,
+        cliSessionId: null,
+        state: "idle",
+        reason: null,
+        worktree: dir,
+        updatedAt: NOW,
+      });
+      run = async (command, cwd = dir) => (await check(tokA, { ...bash("t", command), cwd })).body;
+    });
+
+    it("allows a cd to the seat's own worktree followed by ;", async () => {
+      for (const command of [
+        `cd ${dir}; git log --oneline -5`,
+        `cd ${dir}; git status --short; git diff --stat`,
+        `cd ${dir}; git diff HEAD~1 | head -50`,
+      ]) {
+        expect(await run(command), command).toBe("{}");
+        // the shell keeps an earlier call's cd, so it may start in a subfolder
+        expect(await run(command, join(dir, "apps/server")), command).toBe("{}");
+      }
+    });
+
+    it("allows a cd into a folder of the worktree, however the line goes on", async () => {
+      for (const command of [
+        "cd apps/server; git log --oneline -5",
+        "cd apps/server\ngit status",
+        "cd apps/server && ls; git diff --stat",
+        "cd apps/server && ls || true\ngit log -1",
+        `cd ${dir}/apps/server; ls | head; git status`,
+        `cd apps/server; ls; cd ${dir}; git status`,
+      ])
+        expect(await run(command), command).toBe("{}");
+    });
+
+    it("keeps a cd that leaves the worktree refused", async () => {
+      for (const command of [
+        `cd ${dir}/..; git status`,
+        "cd /; git log",
+        "cd ..; git log",
+        "cd apps/..; git log",
+        "cd ~; git log",
+        'cd "$OTHER"; git log',
+        "cd; git log",
+        "cd -; git log",
+        "cd apps; cd /; git log",
+        "cd /; cd apps; git log",
+        "export CDPATH=/; cd tmp; git log",
+        // the cd may fail, leaving git where the shell started
+        "cd apps/server; git -C ../.. log",
+      ])
+        expect(await run(command), command).toContain("git directory outside worktree");
+    });
+
+    it("allows git diff pathspecs and ranges that stay in the worktree", async () => {
+      for (const command of [
+        "git diff HEAD~1 HEAD -- apps/server/src ':!*.test.ts'",
+        "git diff --name-only HEAD^1...HEAD^2",
+        "git diff --stat origin/main...HEAD -- 'apps/server/test/*'",
+        "git diff -- ':(exclude)apps/*'",
+      ])
+        expect(await run(command), command).toBe("{}");
+    });
+
+    it("keeps git diff paths that can leave the worktree refused", async () => {
+      for (const command of [
+        "git diff -- '/etc/*' /dev/null",
+        "git diff -- '../*'",
+        "git diff -- 'apps/../../*'",
+        "git diff -- apps/.*/x",
+        "git diff -- '~/*'",
+        "git diff -- $OTHER /dev/null",
+        "git diff $a $b",
+        "git diff $a^1 /etc/hosts",
+        // an unquoted variable splits: m='--no-index /etc/hosts x' would reach git as flags and paths
+        "git diff --name-only $m^1...$m^2",
+        `git diff --stat ${"$"}{m}^1..${"$"}{m}^2`,
+        "git diff ':!../x'",
+        "git diff /etc/hosts /dev/null",
+        "cd apps/server; git diff ../../x ../../y",
+      ])
+        expect(await run(command), command).toContain("git diff path outside worktree");
+    });
+
+    it("tells a seat refused for a variable in git diff to write its value literally", async () => {
+      for (const command of ["git diff --name-only $m^1...$m^2", "git diff $a^1 /etc/hosts"]) {
+        const body = await run(command);
+        expect(body, command).toContain("git diff path outside worktree");
+        expect(body, command).toContain(
+          "write the revisions or paths the variables hold, literally",
+        );
+        expect(body, command).toContain("git diff --name-only 1a2b3c4^1...1a2b3c4^2");
+      }
+    });
+
+    it("tells a seat refused for a word git diff cannot be checked on how to write it", async () => {
+      for (const command of ["git diff apps/*.ts", "git diff HEAD@{1}", "git diff -- '~/*'"]) {
+        const body = await run(command);
+        expect(body, command).toContain("git diff path outside worktree");
+        expect(body, command).toContain("put a file pattern after `--`");
+        expect(body, command).toContain("git diff HEAD~1 -- 'apps/*.ts'");
+      }
+      // the form the refusal names is one the guard allows
+      expect(await run("git diff HEAD~1 -- 'apps/*.ts'")).toBe("{}");
+    });
+
+    it("tells a seat refused for a path outside the worktree what git diff can read", async () => {
+      for (const command of [
+        "git diff /etc/hosts /dev/null",
+        "git diff -- '/etc/*'",
+        "git diff HEAD -- ../x",
+        "git diff --no-index /etc/hosts apps",
+        "cd apps/server; git diff ../../../x ../../y",
+      ]) {
+        const body = await run(command);
+        expect(body, command).toContain("git diff path outside worktree");
+        expect(body, command).toContain("git diff HEAD~1 -- .");
+        expect(body, command).not.toContain("on its own");
+      }
+      // the form the refusal names is one the guard allows, from a subfolder too
+      expect(await run("git diff HEAD~1 -- .")).toBe("{}");
+      expect(await run("git diff HEAD~1 -- .", join(dir, "apps/server"))).toBe("{}");
+    });
+
+    it("tells a seat refused for --no-index to compare the files with diff", async () => {
+      for (const command of [
+        "git diff --no-index apps/server/src apps/server/test",
+        "git difftool --no-index apps/server/src apps/server/test",
+      ]) {
+        const body = await run(command);
+        expect(body, command).toContain("git --no-index");
+        expect(body, command).toContain("diff -ru <one> <other>");
+        expect(body, command).not.toContain("on its own");
+      }
+      expect(await run("diff -ru apps/server/src apps/server/test")).toBe("{}");
+    });
+
+    it("keeps git inside another command refused, and names what to run instead", async () => {
+      for (const command of [
+        "npx biome check --write $(git diff --name-only)",
+        "pnpm exec biome check --write $(git diff --name-only)",
+      ]) {
+        const body = await run(command);
+        expect(body, command).toContain("git inside a command wrapper");
+        expect(body, command).toContain("Instead run `git diff --name-only …` on its own");
+      }
+    });
+  });
+
+  it("records the refused command with secrets redacted and its length capped", async () => {
+    const a = await build({ knownSecrets: async () => ["hub-secret-0123456789abcdef"] });
+    try {
+      const token = `ghp_${"a".repeat(36)}`;
+      await check(
+        tokA,
+        bash("t1", `git push https://x ${token} hub-secret-0123456789abcdef API_KEY=hunter2`),
+        a,
+      );
+      await check(tokA, bash("t2", `git push ${"x".repeat(5000)}`), a);
+      const [long, short] = store.guardHits(0).map((h) => h.command);
+      expect(short).toBe("git push https://x [redacted] [redacted] API_KEY=[redacted]");
+      expect(long).toHaveLength(GUARD_COMMAND_MAX);
+    } finally {
+      await a.close();
+    }
+  });
+
+  it("records no command when the secrets to redact cannot be read", async () => {
+    const a = await build({
+      knownSecrets: async () => {
+        throw new Error("no keychain");
+      },
+    });
+    try {
+      const r = await check(tokA, bash("t1", "git push"), a);
+      expect(reason(r.body)).toContain(GUARD_RULES["git-write"]);
+      expect(store.guardHits(0)).toHaveLength(1);
+      expect(store.guardHits(0)[0]?.command).toBeUndefined();
+    } finally {
+      await a.close();
+    }
   });
 
   it("lets a seat read a large unchanged file again", async () => {
@@ -1024,6 +1265,7 @@ describe("POST /api/guard/check", () => {
         runId: "run-a",
         rule: "git-write",
         text: `${GUARD_RULES["git-write"]}: git push`,
+        command: "git push origin feature/secret-branch --force",
         at: NOW,
       },
     ]);

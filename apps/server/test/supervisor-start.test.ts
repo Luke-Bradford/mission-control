@@ -3680,6 +3680,7 @@ describe("Codex launch through a test-only account", { timeout: 60_000 }, () => 
     scenario: Record<string, unknown> = {},
     version = "codex-cli 0.154.0",
     controlTimeoutMs = 20_000,
+    knownSecrets?: () => Promise<readonly string[]>,
   ) {
     const home = join(dir, "home");
     writeCodexHostileFiles(home);
@@ -3702,6 +3703,7 @@ import(${JSON.stringify(fixture)});
       codexAuthPath: join(home, ".codex", "auth.json"),
       repo: { fullSuite: ["pnpm -s test"] },
       controlTimeoutMs,
+      ...(knownSecrets === undefined ? {} : { knownSecrets }),
     });
     const account = made.cfg.accounts[0];
     if (account) account.vendor = "codex";
@@ -4108,6 +4110,24 @@ import(${JSON.stringify(fixture)});
       await sup.endRunByEngine(runId);
     },
   );
+
+  it("redacts the hub's configured secrets in a Codex refusal record", async () => {
+    const secret = "hub-secret-0123456789abcdef";
+    const { sup } = codex(
+      { command: `git commit -m ${secret}` },
+      undefined,
+      undefined,
+      async () => [secret],
+    );
+    sup.start();
+    const { runId } = await sup.startRun("guido-1", 42);
+    await untilCodex(() => expect(decision()).toBe("decline"));
+    const hit = store.guardHits(0).find((h) => h.runId === runId && h.rule === "git-write");
+    expect(hit?.text).toContain("git commit -m [redacted]");
+    expect(hit?.text).not.toContain(secret);
+    await untilCodex(() => expect(seatState("guido-1")).toBe("idle"));
+    await sup.endRunByEngine(runId);
+  });
 
   it.each([
     { name: "uncorrelated mc", server: MC_MCP_SERVER, correlated: false },

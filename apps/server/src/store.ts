@@ -5902,8 +5902,10 @@ export class Store {
   /** Records one refusal; returns its id. */
   addGuardHit(h: Omit<GuardHit, "id">): number {
     const r = this.db
-      .prepare("INSERT INTO guard_hits (agent_id, run_id, rule, text, at) VALUES (?, ?, ?, ?, ?)")
-      .run(h.agentId, h.runId, h.rule, h.text, h.at);
+      .prepare(
+        "INSERT INTO guard_hits (agent_id, run_id, rule, text, command, at) VALUES (?, ?, ?, ?, ?, ?)",
+      )
+      .run(h.agentId, h.runId, h.rule, h.text, h.command ?? null, h.at);
     return Number(r.lastInsertRowid);
   }
 

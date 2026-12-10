@@ -3393,6 +3393,17 @@ describe("guard hits", () => {
     ]);
   });
 
+  it("keeps the refused command, on a database made before the column too", () => {
+    const path = join(dir, "old.sqlite");
+    new Store(path).addGuardHit(hit());
+    const raw = new DatabaseSync(path);
+    raw.exec("ALTER TABLE guard_hits DROP COLUMN command");
+    raw.close();
+    const migrated = new Store(path);
+    migrated.addGuardHit(hit({ command: "git -C .. log", at: 11 * DAY }));
+    expect(migrated.guardHits(0).map((h) => h.command)).toEqual(["git -C .. log", undefined]);
+  });
+
   it("counts hits by rule over a window, every rule present", () => {
     const now = 20 * DAY;
     store.addGuardHit(hit({ at: now - DAY }));

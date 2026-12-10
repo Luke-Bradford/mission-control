@@ -16,6 +16,7 @@ import {
   MC_TOOL_NAMES,
   type McToolName,
   mcTool,
+  redactSecrets,
   runsInBackground,
   seatCallSign,
 } from "@mc/core";
@@ -69,6 +70,8 @@ export function createCodexApprover(i: {
   cwd: string;
   lock: TestLock;
   record: (rule: GuardRule, text: string) => void;
+  /** Secrets with no known pattern, to redact from a recorded command. */
+  knownSecrets?: () => Promise<readonly string[]>;
   superuserTools?: readonly McToolName[];
   seatGrants?: (seatId: string) => readonly string[];
   runGrants?: () => readonly string[];
@@ -87,21 +90,33 @@ export function createCodexApprover(i: {
         ? (codexCommand(params.command, null) ?? params.command)
         : (paths?.join(", ") ??
           (req.mcpCall ? `${req.mcpCall.server} ${req.mcpCall.tool}` : req.method));
-    const excerpt = [...detail]
-      .filter((c) => c.charCodeAt(0) >= 32 && (c.charCodeAt(0) < 127 || c.charCodeAt(0) > 159))
-      .join("")
-      .slice(0, REFUSAL_DETAIL_MAX);
+    // null when the secrets cannot be read: a command that cannot be redacted is not recorded
+    const excerpt = async (): Promise<string | null> => {
+      try {
+        const known = (await i.knownSecrets?.()) ?? [];
+        return [...redactSecrets(detail, known)]
+          .filter((c) => c.charCodeAt(0) >= 32 && (c.charCodeAt(0) < 127 || c.charCodeAt(0) > 159))
+          .join("")
+          .slice(0, REFUSAL_DETAIL_MAX);
+      } catch {
+        return null;
+      }
+    };
     const callId = params.approvalId ?? params.itemId;
     const callKey =
       typeof callId === "string" || typeof callId === "number"
         ? { runId: i.runId, toolUseId: String(callId) }
         : null;
-    const refuse = (rule: GuardRule, text: string = GUARD_RULES[rule]): "decline" => {
+    const refuse = async (
+      rule: GuardRule,
+      text: string = GUARD_RULES[rule],
+    ): Promise<"decline"> => {
       // a declined command never runs: it frees the checkout it reserved
       if (callKey !== null) i.checks?.release?.(callKey);
-      i.record(rule, `${text}: ${excerpt}`);
       // a declined command shows the seat only `rejected by user`: say why, unless the seat is stopping
       if (!signal.aborted) i.tell?.(text);
+      const shown = await excerpt();
+      i.record(rule, shown === null ? text : `${text}: ${shown}`);
       return "decline";
     };
     // The driver also calls here with an already-aborted signal to audit forced refusals.

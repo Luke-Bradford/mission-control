@@ -905,7 +905,13 @@ hard gates (spec: [`2026-10-26-outcome-based-seat-guards.md`](superpowers/specs/
   scratch reviewer edits a throwaway copy.
 - **Git:** no git writes; a seat commits with `mc commit` and brings main in with `mc sync_main`,
   and the engine pushes and opens the draft PR after a report. Its sandbox cannot write the
-  clone's git dirs either.
+  clone's git dirs either. Git reads stay in the seat's worktree. A `cd` to a folder in the worktree
+  is fine however the line goes on; because it may fail, a later git path must stay inside from both
+  folders. A `cd` outside the worktree, or one with `..`, a variable or `CDPATH`, gets git refused
+  (a leading `cd … && …` joined only by `&&` and `|` may use `..`). `git diff` takes a glob or `:`
+  pathspec that stays inside, but not a range between variables such as `$a^1...$b^2` (an unquoted
+  variable can split into flags and paths). Git inside another command
+  (`$(git …)`) is refused. Each refusal says what to run instead.
 - **GitHub:** no `gh` at all; GitHub goes through Mission Control. A seat rewrites its own open
   PR's body with `mc pr_body { body }` (the same text checks as the opened PR; the engine's
   minor-findings section is kept; refused for a PR that is not the run's).
@@ -913,7 +919,10 @@ hard gates (spec: [`2026-10-26-outcome-based-seat-guards.md`](superpowers/specs/
   This covers the commands the guard sees; a process a seat starts some other way is not covered.
 - **Unreadable lines:** a command line the guard cannot read to the end is refused.
 
-Each refusal is recorded as a guard hit (`/api/guard/hits`, Comms › Guard).
+Each refusal is recorded as a guard hit (`/api/guard/hits`, Comms › Guard). A refused Claude shell
+command is kept in the hit's `command` (secrets redacted, first 500 characters); a Codex hit ends
+its `text` with the first 200, redacted the same way. When the hub cannot read its own secrets to
+redact them, the hit is recorded without the command.
 
 **Re-reads.** A seat may read the same file again; the guard does not refuse or count it.
 

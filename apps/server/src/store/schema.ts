@@ -269,9 +269,10 @@ CREATE TABLE IF NOT EXISTS seat_sessions (
   worktree TEXT, updated_at INTEGER NOT NULL
 );
 -- Tool calls the guard refused (phase 2b). text: the rule's text plus program and subcommand.
+-- command: the refused shell command, secrets redacted.
 CREATE TABLE IF NOT EXISTS guard_hits (
   id INTEGER PRIMARY KEY AUTOINCREMENT, agent_id TEXT NOT NULL, run_id TEXT, rule TEXT NOT NULL,
-  text TEXT NOT NULL, at INTEGER NOT NULL
+  text TEXT NOT NULL, at INTEGER NOT NULL, command TEXT
 );
 CREATE INDEX IF NOT EXISTS guard_hits_at ON guard_hits(at);
 CREATE INDEX IF NOT EXISTS guard_hits_run ON guard_hits(run_id);

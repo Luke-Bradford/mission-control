@@ -79,6 +79,7 @@ import {
   GUARD_ALLOW_OUTPUT,
   GUARD_BODY_LIMIT,
   GUARD_CHECK_PATH,
+  GUARD_COMMAND_MAX,
   GUARD_HITS_LIMIT,
   GUARD_HOOK_EVENTS,
   GUARD_PERMISSION_REFUSED_TEXT,
@@ -143,6 +144,7 @@ import {
   RUNAWAY_NOT_TRIPPED,
   type RunLoopView,
   type RunView,
+  redactSecrets,
   reviewStatusOf,
   runsInBackground,
   type StreamEvent,
@@ -2850,11 +2852,21 @@ export function buildApp(deps: AppDeps): FastifyInstance {
             return answer();
           }
           if (verdict.kind === "deny") {
+            let refused: string | undefined;
+            if (typeof command === "string") {
+              try {
+                const known = await (deps.knownSecrets?.() ?? Promise.resolve([]));
+                refused = redactSecrets(command, known).slice(0, GUARD_COMMAND_MAX);
+              } catch {
+                // a command that cannot be redacted is not stored
+              }
+            }
             store.addGuardHit({
               agentId: who.seatId,
               runId: who.runId,
               rule: verdict.rule,
               text: verdict.text,
+              command: refused,
               at: now(),
             });
             bus.emit("guard");
