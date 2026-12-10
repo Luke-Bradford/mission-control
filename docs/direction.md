@@ -42,7 +42,15 @@ FLIGHT is the head agent. It should run the crew the way the operator would run 
 ## Principles
 
 1. **Run on intent, not tickets.** Each repo carries a short direction (its `CLAUDE.md` goals and this file). FLIGHT turns direction into tickets, assigns them to lanes, drives the crew and keeps the board honest. Seats decide *how* to do their work, and all of it lands as a PR.
-2. **A short decision inbox.** Needs you holds only decisions that truly need the operator: money, product direction, security exceptions, anything irreversible, and approvals the safety floor reserves for the operator (such as hard-rule clearance on a repo that keeps it). Each item carries a recommendation and no timed default (a default is only ever between agents), so the operator can accept in one click. Everything else is FLIGHT's to decide and report.
+2. **A short decision inbox.** The operator, 9 December: "If its something claude has generated, it should generate its way out of it and not need a human to tidy up after itself." Needs you holds only these:
+   - real money: funding, live orders, the kill switch, the rules on those paths, or a new paid service;
+   - something only the operator can do in person: an attended broker session, a payment, or a login only they can finish (2FA, CAPTCHA);
+   - deleting or overwriting something nothing can rebuild from code, a public source or a backup;
+   - opening access beyond the crew's own repos: a new outside service or account, or giving a secret to anything outside the crew;
+   - the product's direction, which the old list already reserved: a call where the direction, the specs, the mockups and the operator's remembered preferences conflict;
+   - an approval an operator rule reserves, traced to the operator's own words: hard-rule clearance on a repo that keeps it for the operator, and the operator's own accept on a merge past a failed design review.
+
+   Where an operator rule reserves an approval, that rule wins over the next sentence. Everything else the crew made or ingested itself is the crew's to fix: code, tickets, PRs, workflows, data and its own process. When one option keeps the safety floor intact and no reserved approval is skipped, FLIGHT takes it and does not ask the operator. If none does, FLIGHT never crosses the floor: it stops that action, undoes it or routes round it, and reports what it did, unless a bullet above applies. Each item carries a recommendation and no timed default; a default is only ever between agents. The operator can then accept in one click. Everything else is FLIGHT's to decide and report.
 3. **Guard outcomes, not commands.** Hard gates exist only where the operator asked for them:
    - no secrets or home-folder reads;
    - read-only repos and other lanes' files stay read-only;

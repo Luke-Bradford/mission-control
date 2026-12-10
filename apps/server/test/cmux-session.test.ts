@@ -61,6 +61,11 @@ import {
 import { processInfo } from "../src/runtime/keeper.ts";
 import type { CrewSession } from "../src/runtime/session.ts";
 import { patchCmuxState } from "./fake-cmux-lock.ts";
+import { blockedHere } from "./sandbox-gaps.ts";
+
+// a seat's sandbox denies `ps`: the cases that stop a Claude by its start time are skipped there
+const noPs = await blockedHere("ps");
+const NO_PS = "this seat's sandbox denies ps; CI runs it";
 
 const FAKE = fileURLToPath(new URL("./fixtures/fake-cmux.mjs", import.meta.url));
 
@@ -2565,7 +2570,10 @@ describe("with no cmux record of the session", () => {
     expect(existsSync(join(root, "run", CMUX_LAUNCHER_FILE))).toBe(false);
   });
 
-  it("a close before Claude is up stops the launched Claude, then removes the secret file", async () => {
+  it("a close before Claude is up stops the launched Claude, then removes the secret file", async ({
+    skip,
+  }) => {
+    skip(noPs, NO_PS);
     const h = await bare({ privateEnv: { GH_TOKEN: "secret-value" } });
     const c = sleeper();
     writeFileSync(join(root, "run", CMUX_PID_FILE), `${c.pid}\n`);
@@ -2576,7 +2584,10 @@ describe("with no cmux record of the session", () => {
   });
 
   for (const inSeat of [false, true]) {
-    it(`a close${inSeat ? " in the seat's own workspace" : ""} never signals a launcher pid now reused by a process started after it was written (#2381)`, async () => {
+    it(`a close${inSeat ? " in the seat's own workspace" : ""} never signals a launcher pid now reused by a process started after it was written (#2381)`, async ({
+      skip,
+    }) => {
+      skip(noPs, NO_PS);
       const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
       let h: Harness;
       if (inSeat) {
@@ -2606,7 +2617,10 @@ describe("with no cmux record of the session", () => {
     });
   }
 
-  it("in the seat's own workspace, a close stops Claude and leaves the workspace open", async () => {
+  it("in the seat's own workspace, a close stops Claude and leaves the workspace open", async ({
+    skip,
+  }) => {
+    skip(noPs, NO_PS);
     const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
     patch((s) => {
       s.autoClaude = false;
@@ -3233,7 +3247,10 @@ describe("with no cmux record of the session", () => {
     expect(await stopSeatClaude(fake(), seat, process.pid, { graceMs: 100 })).toBe(true);
   });
 
-  it("ending run A while run B starts in the seat's workspace never stops B's Claude (#2381)", async () => {
+  it("ending run A while run B starts in the seat's workspace never stops B's Claude (#2381)", async ({
+    skip,
+  }) => {
+    skip(noPs, NO_PS);
     const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
     const a = sleeper();
     const b = sleeper();
@@ -3329,7 +3346,10 @@ describe("with no cmux record of the session", () => {
     }
   });
 
-  it("with cmux unable to list, run A's stop on a pid now B's stops nothing unless its start time proves it A's (#2381)", async () => {
+  it("with cmux unable to list, run A's stop on a pid now B's stops nothing unless its start time proves it A's (#2381)", async ({
+    skip,
+  }) => {
+    skip(noPs, NO_PS);
     const seat = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
     const b = sleeper();
     try {
@@ -3385,7 +3405,10 @@ describe("with no cmux record of the session", () => {
     expect(h.events.find((e) => e.kind === "exit")).not.toHaveProperty("startFailed");
   });
 
-  it("a start that runs out of time stops the Claude it launched and is marked a failed start", async () => {
+  it("a start that runs out of time stops the Claude it launched and is marked a failed start", async ({
+    skip,
+  }) => {
+    skip(noPs, NO_PS);
     const logged: string[] = [];
     const h = await bare({ startWaitMs: 300, runId: "run-a", log: (m) => logged.push(m) });
     const c = sleeper();
