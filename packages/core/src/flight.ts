@@ -896,7 +896,8 @@ export const createdFieldsFailedText = (ref: string): string =>
   `Filed ${ref}, on the project, but Size and Priority were not set; set them with edit_card. Recorded in Decided without you.`;
 export const notOnProjectText = (ref: string): string =>
   `Filed ${ref}, but GitHub refused adding it to the project; tell the operator with an @CAPCOM line in your reply.`;
-export const COMMENTED_DECISION = "Commented";
+/** `mark` is a digest of the comment: Audit counts two comments as a repeat only when it matches. */
+export const commentedDecision = (mark: string): string => `Commented (text ${mark})`;
 export const commentedText = (issue: number): string =>
   `Commented on #${issue}. Recorded in Decided without you.`;
 export const commentTextText = (what: string): string =>
