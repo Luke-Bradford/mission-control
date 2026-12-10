@@ -13,6 +13,8 @@ Each seat runs one role. A role is a prompt (this folder), plus defaults for its
 | **AUDIT** | Auditor | Wakes on a timer (default every 4 hours), reads the crew's record and the role prompts, and saves one report: a verdict and ranked problems, each with evidence and who acts. Changes nothing. | read-only | Opus | audit | none |
 | **RETRO** | Reviewer (QA) | Reviews each PR in a throwaway copy, and sends blocking findings, each with its exact fix, back to the author. Posts `mc/review`. | scratch | Opus | review | none |
 
+**Mode** is how the seat works in practice, which is not always the built-in `mode` in `BUILTIN_ROLES`. FLIGHT is a writer because it commits and pushes, but its built-in `mode` is `read-only`. RETRO's built-in `mode` is `read-only` too; `mode: scratch` on its seat makes it a scratch reviewer, with the review loop.
+
 ## Planned (in the mockup, not built yet)
 
 | Call sign | Title | What it would do |
