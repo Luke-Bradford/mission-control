@@ -16,6 +16,7 @@ import {
   MC_TOOL_NAMES,
   type McToolName,
   mcTool,
+  redactSecrets,
   runsInBackground,
   seatCallSign,
 } from "@mc/core";
@@ -87,7 +88,7 @@ export function createCodexApprover(i: {
         ? (codexCommand(params.command, null) ?? params.command)
         : (paths?.join(", ") ??
           (req.mcpCall ? `${req.mcpCall.server} ${req.mcpCall.tool}` : req.method));
-    const excerpt = [...detail]
+    const excerpt = [...redactSecrets(detail, [])]
       .filter((c) => c.charCodeAt(0) >= 32 && (c.charCodeAt(0) < 127 || c.charCodeAt(0) > 159))
       .join("")
       .slice(0, REFUSAL_DETAIL_MAX);

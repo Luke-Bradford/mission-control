@@ -40,13 +40,22 @@ export const engineHitText = (
   action: "push" | "draft PR" | "PR body edit",
 ): string => `${GUARD_RULES[rule]}: Mission Control's ${action}`;
 
-/** One recorded refusal. Codex includes a bounded command or file-path excerpt. */
+/** The most of a refused command that a guard hit keeps. */
+export const GUARD_COMMAND_MAX = 500;
+
+/** What a seat is told to run after a `git-env` refusal. `sub` is a known git subcommand. */
+export const gitInsteadText = (sub: string | null): string =>
+  `Instead run \`git ${sub ?? "log"} …\` on its own: your shell already starts in your worktree, so use no cd, -C, -c, GIT_ variable or wrapper. Open a file outside your worktree with Read`;
+
+/** One recorded refusal. Codex includes a bounded command or file-path excerpt in `text`. */
 export interface GuardHit {
   id: number;
   agentId: string;
   runId: string | null;
   rule: GuardRule;
   text: string;
+  /** The refused shell command, secrets redacted, at most `GUARD_COMMAND_MAX` characters. */
+  command?: string;
   at: number;
 }
 
@@ -113,6 +122,8 @@ export interface GuardContext {
   /** Resolve each segment’s git paths against the seat worktree. */
   gitDirectoryAllowed?: (directories: readonly string[]) => boolean;
   gitPathAllowed?: (path: string, directories: readonly string[]) => boolean;
+  /** Whether `cd path` leaves the shell in the folder the call started in. */
+  gitCdStays?: (path: string) => boolean;
 }
 
 export type GuardVerdict =
@@ -752,6 +763,13 @@ const GIT_ENV_OVERRIDE = "\0git-env";
 const EXPANDS = /[$`]/;
 /** Paths must be literal: the guard cannot resolve shell expansions. */
 const gitPathExpands = (word: string): boolean => /[$`*?[{}]|^~/.test(word);
+/**
+ * A line that starts with a `cd` and joins everything after it with `&&` and `|` (`2>&1` too): all
+ * of it runs in that folder, or none of it runs. `;`, `||`, `&`, a line break or a subshell would
+ * let a later command run somewhere else.
+ */
+const CD_THEN_ALL = /^cd\s+[^;&|()<>\n\r]+&&(?:&&|\|(?![|&])|(?<=>)&(?=\d)|[^;&|()\n\r])*$/;
+const CHANGES_DIRECTORY = /\b(?:cd|chdir|pushd|popd)\b/;
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 
 /** One command a line would run: its argv, and whether something runs it in the background. */
@@ -2444,37 +2462,51 @@ export function guardDecision(
       gitEnvDenied = true;
     // Keep every earlier cwd change: an unsafe or unknown one cannot be balanced later.
     if (["cd", "pushd", "popd"].includes(program)) {
-      // Only a simple, successful prefix has a known scope and execution order.
-      if (!/^cd\s+[^;&|()]+&&\s*git\b[^;&|()]*$/.test(e.input.command ?? "")) unknownCwd = true;
       const target = args.length === 1 && !args[0].startsWith("-") ? args[0] : undefined;
       if (target !== undefined && gitPathExpands(target)) expandedCwd = true;
-      if (
-        program === "popd" ||
-        target === undefined ||
-        gitPathExpands(target) ||
-        ctx.gitPathAllowed?.(target, cwdDirectories) !== true
-      )
-        unknownCwd = true;
-      else cwdDirectories.push(target);
+      // A cd to where the shell already is changes nothing, however the line joins it.
+      const stays =
+        program === "cd" &&
+        cwdDirectories.length === 0 &&
+        target !== undefined &&
+        !gitPathExpands(target) &&
+        ctx.gitCdStays?.(target) === true;
+      if (!stays) {
+        const line = e.input.command ?? "";
+        // Only a leading cd that everything else depends on has a known scope.
+        if (!CD_THEN_ALL.test(line) || CHANGES_DIRECTORY.test(line.slice(2))) unknownCwd = true;
+        if (
+          program === "popd" ||
+          target === undefined ||
+          gitPathExpands(target) ||
+          ctx.gitPathAllowed?.(target, cwdDirectories) !== true
+        )
+          unknownCwd = true;
+        else cwdDirectories.push(target);
+      }
     }
     if (program === "git") {
       const g = gitSubcommand(args);
-      if (g?.sub === "difftool" && g.rest.includes("--no-index"))
-        return deny("git-env", "git --no-index");
+      const denyGit = (why: string) =>
+        deny(
+          "git-env",
+          `${why}. ${gitInsteadText(g !== null && GIT_KNOWN.has(g.sub) ? g.sub : null)}`,
+        );
+      if (g?.sub === "difftool" && g.rest.includes("--no-index")) return denyGit("git --no-index");
       if (!ctx.fullAccess && g !== null && !gitReadOnly(g.sub, g.rest))
         return deny("git-write", GIT_KNOWN.has(g.sub) ? `git ${g.sub}` : "git");
-      if (!ctx.fullAccess && indirectGit) return deny("git-env", "git inside a command wrapper");
+      if (!ctx.fullAccess && indirectGit) return denyGit("git inside a command wrapper");
       const directories = [...cwdDirectories];
       // FLIGHT's git reaches the hub checkout and the crew clones, so it is not held to one worktree
       if (!ctx.fullAccess && (expandedCwd || (unknownCwd && ctx.gitPathAllowed)))
-        return deny("git-env", "git directory outside worktree");
+        return denyGit("git directory outside worktree");
       for (const directory of wrapperDirectories) {
         if (
           !directory ||
           gitPathExpands(directory) ||
           ctx.gitPathAllowed?.(directory, directories) === false
         )
-          return deny("git-env", "git directory outside worktree");
+          return denyGit("git directory outside worktree");
         directories.push(directory);
       }
       const prefix = g === null ? args : args.slice(0, args.length - g.rest.length - 1);
@@ -2488,12 +2520,12 @@ export function guardDecision(
               gitPathExpands(path) ||
               (path !== "" && ctx.gitPathAllowed?.(path, directories) === false))
           )
-            return deny("git-env", "git directory outside worktree");
+            return denyGit("git directory outside worktree");
           if (path !== "") directories.push(path);
         }
       }
       if (!ctx.fullAccess && ctx.gitDirectoryAllowed?.(directories) === false)
-        return deny("git-env", "git repository differs from seat repository");
+        return denyGit("git repository differs from seat repository");
       if (g?.sub === "diff") {
         let paths = false;
         for (let i = 0; i < g.rest.length; i++) {
@@ -2526,7 +2558,7 @@ export function guardDecision(
             continue;
           }
           if (gitPathExpands(word) || ctx.gitPathAllowed?.(word, directories) === false)
-            return deny("git-env", "git diff path outside worktree");
+            return denyGit("git diff path outside worktree");
         }
       }
       const global = g === null ? args : args.slice(0, args.length - g.rest.length - 1);
@@ -2538,7 +2570,7 @@ export function guardDecision(
         ) ||
         (g !== null && ["diff", "difftool"].includes(g.sub) && g.rest.includes("--no-index"))
       )
-        return deny("git-env", "git environment or path override");
+        return denyGit("git environment or path override");
     } else if (program === "gh") {
       githubDenied ??= ghText(args);
     }
@@ -2552,7 +2584,7 @@ export function guardDecision(
     if (launched !== null) backgrounded = true;
     if (suite !== null) lock ??= suite;
   }
-  if (gitEnvDenied) return deny("git-env", "git environment override");
+  if (gitEnvDenied) return deny("git-env", `git environment override. ${gitInsteadText(null)}`);
   if (githubDenied !== null) return deny("gh-cli", githubDenied);
   if (lock === null) return { kind: "allow" };
   // a suite that keeps running after its call returns holds the lock until the seat's turn ends

@@ -161,6 +161,7 @@ class Migrations {
       this.db.prepare("DELETE FROM attention_notes WHERE key = 'budget-brake'").run();
     // Whether a PR comes from a fork: a run never follows a fork's head (#2099).
     this.addColumn("pull_requests", "is_cross_repository", "INTEGER");
+    this.addColumn("guard_hits", "command", "TEXT");
     this.addColumn("pull_requests", "repo_bot_review", "TEXT");
     // A withheld external review comment is not retried until the rendered text changes (#2341).
     this.addColumn("reviews", "comment_problem", "TEXT");

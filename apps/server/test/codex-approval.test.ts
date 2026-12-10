@@ -202,6 +202,16 @@ describe("Codex refusal records", () => {
     },
   );
 
+  it("redacts secrets in the recorded command", async () => {
+    const h = approver();
+    const command = `git commit -m ghp_${"a".repeat(36)} API_KEY=hunter2`;
+    expect(await h.approve(commandRequest(command), undefined, signal())).toBe("decline");
+    expect(h.record).toHaveBeenCalledWith(
+      "git-write",
+      `${GUARD_RULES["git-write"]}: git commit: git commit -m [redacted] API_KEY=[redacted]`,
+    );
+  });
+
   it("includes the whole refused chain, even when its amendment matches an allowed segment", async () => {
     const h = approver();
     const command = "sed -n 1p a && git commit -m x";

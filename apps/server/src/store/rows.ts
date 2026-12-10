@@ -224,6 +224,7 @@ export const toGuardHit = (r: Row): GuardHit => ({
   runId: r.run_id as string | null,
   rule: r.rule as GuardRule,
   text: r.text as string,
+  ...(typeof r.command === "string" ? { command: r.command } : {}),
   at: r.at as number,
 });
 

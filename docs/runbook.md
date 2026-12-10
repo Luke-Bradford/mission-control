@@ -905,7 +905,9 @@ hard gates (spec: [`2026-10-26-outcome-based-seat-guards.md`](superpowers/specs/
   scratch reviewer edits a throwaway copy.
 - **Git:** no git writes; a seat commits with `mc commit` and brings main in with `mc sync_main`,
   and the engine pushes and opens the draft PR after a report. Its sandbox cannot write the
-  clone's git dirs either.
+  clone's git dirs either. Git reads stay in the seat's worktree. A `cd` to the folder the shell is
+  already in is fine, and so is a leading `cd <folder in the worktree> && …` joined only by `&&` and
+  `|`; after any other `cd`, git is refused, and the refusal says what to run instead.
 - **GitHub:** no `gh` at all; GitHub goes through Mission Control. A seat rewrites its own open
   PR's body with `mc pr_body { body }` (the same text checks as the opened PR; the engine's
   minor-findings section is kept; refused for a PR that is not the run's).
@@ -913,7 +915,9 @@ hard gates (spec: [`2026-10-26-outcome-based-seat-guards.md`](superpowers/specs/
   This covers the commands the guard sees; a process a seat starts some other way is not covered.
 - **Unreadable lines:** a command line the guard cannot read to the end is refused.
 
-Each refusal is recorded as a guard hit (`/api/guard/hits`, Comms › Guard).
+Each refusal is recorded as a guard hit (`/api/guard/hits`, Comms › Guard). A refused Claude shell
+command is kept in the hit's `command` (secrets redacted, first 500 characters); a Codex hit ends
+its `text` with the first 200.
 
 **Re-reads.** A seat may read the same file again; the guard does not refuse or count it.
 

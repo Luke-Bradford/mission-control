@@ -1,6 +1,6 @@
 import "./temp-home.ts";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import {
   FLIGHT_RUNAWAY,
   GUARD_BODY_LIMIT,
   GUARD_CHECK_PATH,
+  GUARD_COMMAND_MAX,
   GUARD_HITS_LIMIT,
   GUARD_HOOK_TIMEOUT_S,
   GUARD_PERMISSION_REFUSED_TEXT,
@@ -17,6 +18,7 @@ import {
   GUARD_TOO_LONG_TEXT,
   GUARD_UNREACHABLE_TEXT,
   type GuardHitsView,
+  gitInsteadText,
   guardAckKey,
   guardDenyOutput,
   guardPermissionOutput,
@@ -826,8 +828,88 @@ describe("POST /api/guard/check", () => {
       updatedAt: NOW,
     });
     const refused = await check(tokA, bash("outside", "git -C .. log"));
-    expect(reason(refused.body)).toBe(`${GUARD_RULES["git-env"]}: git directory outside worktree`);
+    expect(reason(refused.body)).toBe(
+      `${GUARD_RULES["git-env"]}: git directory outside worktree. ${gitInsteadText("log")}`,
+    );
+    expect(store.guardHits(0).map((h) => h.command)).toEqual(["git -C .. log"]);
     expect((await check(tokA, bash("inside", "git -C . log --oneline -3"))).body).toBe("{}");
+  });
+
+  // #2606: seats prefix reads with a cd to where they already are, then pipe or chain
+  it("allows git after a cd that stays in the seat's worktree", async () => {
+    execFileSync("git", ["init", "-q", dir]);
+    mkdirSync(join(dir, "sub"));
+    store.setSeatSession({
+      seatId: "guido-1",
+      runId: null,
+      cliSessionId: null,
+      state: "idle",
+      reason: null,
+      worktree: dir,
+      updatedAt: NOW,
+    });
+    const run = async (command: string) =>
+      (await check(tokA, { ...bash("t", command), cwd: dir })).body;
+    for (const command of [
+      `cd ${dir} && git log --oneline | head -5`,
+      `cd ${dir} && git status && git diff --stat`,
+      `cd ${dir}; git status; git log -1`,
+      `cd . && git status\ngit log -1`,
+      `cd ${dir} || exit 1; git status`,
+      "cd sub && git log --oneline | head -5",
+      "cd sub && git status 2>&1 && git log -1 | wc -l",
+    ])
+      expect(await run(command), command).toBe("{}");
+    for (const command of [
+      "cd .. && git log | head",
+      `cd ${dir}/.. ; git status`,
+      `cd ${dir}/sub/.. ; git status`,
+      // a cd that may fail, or runs in a subshell, leaves git's directory unknown
+      "cd sub; git -C .. log",
+      "cd sub || git -C .. log",
+      "cd sub && ls || git -C .. log",
+      "cd sub && ls & git -C .. log",
+      "cd sub && ls\ngit -C .. log",
+      "cd sub | git -C .. log",
+      "cd sub && cd .. && git log",
+      `cd ${dir} && cd .. && git log`,
+      "cd sub && git log | head && git -C ../.. log",
+    ])
+      expect(await run(command), command).toContain("git directory outside worktree");
+  });
+
+  it("records the refused command with secrets redacted and its length capped", async () => {
+    const a = await build({ knownSecrets: async () => ["hub-secret-0123456789abcdef"] });
+    try {
+      const token = `ghp_${"a".repeat(36)}`;
+      await check(
+        tokA,
+        bash("t1", `git push https://x ${token} hub-secret-0123456789abcdef API_KEY=hunter2`),
+        a,
+      );
+      await check(tokA, bash("t2", `git push ${"x".repeat(5000)}`), a);
+      const [long, short] = store.guardHits(0).map((h) => h.command);
+      expect(short).toBe("git push https://x [redacted] [redacted] API_KEY=[redacted]");
+      expect(long).toHaveLength(GUARD_COMMAND_MAX);
+    } finally {
+      await a.close();
+    }
+  });
+
+  it("records no command when the secrets to redact cannot be read", async () => {
+    const a = await build({
+      knownSecrets: async () => {
+        throw new Error("no keychain");
+      },
+    });
+    try {
+      const r = await check(tokA, bash("t1", "git push"), a);
+      expect(reason(r.body)).toContain(GUARD_RULES["git-write"]);
+      expect(store.guardHits(0)).toHaveLength(1);
+      expect(store.guardHits(0)[0]?.command).toBeUndefined();
+    } finally {
+      await a.close();
+    }
   });
 
   it("lets a seat read a large unchanged file again", async () => {
@@ -1024,6 +1106,7 @@ describe("POST /api/guard/check", () => {
         runId: "run-a",
         rule: "git-write",
         text: `${GUARD_RULES["git-write"]}: git push`,
+        command: "git push origin feature/secret-branch --force",
         at: NOW,
       },
     ]);
