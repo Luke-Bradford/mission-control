@@ -50,7 +50,7 @@ export function liveBriefSeat(
 /** Complete fixture context; the chosen service effect remains explicit and is never inferred from prose. */
 export function operatorDecisionFields(
   action: BriefAction,
-  why: BriefOperatorReason = "product-direction",
+  why: BriefOperatorReason = "product-conflict",
 ) {
   return {
     title: "A fixture needs the operator's decision",

@@ -28,10 +28,11 @@ export const BRIEF_FOLD_AFTER = 12;
 
 export const WHY_OPERATOR_LABEL: Record<BriefOperatorReason, string> = {
   money: "Money",
-  "product-direction": "Product direction",
-  "security-exception": "Security exception",
-  irreversible: "Cannot be undone",
-  "floor-approval": "Floor approval",
+  "in-person": "Needs you in person",
+  "unrebuildable-loss": "Cannot be rebuilt",
+  "outside-access": "Outside access",
+  "product-conflict": "Product conflict",
+  "reserved-approval": "Reserved approval",
 };
 
 export const REVERSIBILITY_LABEL = {
@@ -86,7 +87,7 @@ export function DecisionFacts({
         <p className="s qtext">
           {why ? (
             <>
-              <b>{WHY_OPERATOR_LABEL[why.kind]}.</b> {why.explanation}
+              <b>{WHY_OPERATOR_LABEL[why.kind] ?? why.kind}.</b> {why.explanation}
             </>
           ) : (
             "Within FLIGHT's standing authority"

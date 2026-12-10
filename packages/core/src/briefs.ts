@@ -1,11 +1,15 @@
 /** Typed brief choices. Display text and claimed reversibility never grant execution authority. */
 import type { AttentionHoldCondition, AttentionWaitCondition } from "./attention-model.ts";
-export type BriefOperatorReason =
-  | "money"
-  | "product-direction"
-  | "security-exception"
-  | "irreversible"
-  | "floor-approval";
+/** The six cases of docs/direction.md principle 2: the only reasons a decision reaches the operator. */
+export const BRIEF_OPERATOR_REASONS = [
+  "money",
+  "in-person",
+  "unrebuildable-loss",
+  "outside-access",
+  "product-conflict",
+  "reserved-approval",
+] as const;
+export type BriefOperatorReason = (typeof BRIEF_OPERATOR_REASONS)[number];
 
 export type BriefTarget =
   | { kind: "run"; runId: string; sha: string }
@@ -55,7 +59,12 @@ export type BriefAction =
   | { kind: "record-decision" };
 
 export interface BriefDecisionContext {
-  whyOperator?: { kind: BriefOperatorReason; explanation: string };
+  whyOperator?: {
+    kind: BriefOperatorReason;
+    explanation: string;
+    /** For unrebuildable-loss: why code, a public source or a backup cannot rebuild what is lost. */
+    rebuild?: string;
+  };
   consulted: { who: string; finding: string; ref?: string }[];
   costOfDelay: string;
   waiting?: string;

@@ -243,7 +243,7 @@ function approvalItem(
       recommendedOptionId: "approve",
       decision: {
         whyOperator: {
-          kind: "floor-approval",
+          kind: "reserved-approval",
           explanation:
             "This stored Priority proposal requires an explicit approval; a timer must not approve it.",
         },

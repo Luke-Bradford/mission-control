@@ -3073,7 +3073,8 @@ seat runs them through `mc terminal_run`.
 
 ## Affected tests before a crew push
 
-This repo requires `pnpm -s lint` and `pnpm -s typecheck` before `mc push`; CI runs the tests. The existing hub check recorder counts
+This repo requires `pnpm -s lint`, `pnpm -s typecheck` and `pnpm -s test:related` before `mc push` (#2594: untested pushes
+reached CI and failed there, 8 red runs on 9 Dec); CI runs the full suite. The existing hub check recorder counts
 a command only when it starts and finishes on the same clean commit in the session clone. It can
 join configured checks and a final `pnpm -s test:related` with `&&` only; a pipe, list separator
 or any other command does not count. A
@@ -3086,11 +3087,18 @@ Vitest's changed mode selects changed test files and tests importing changed sou
 the merge base with the clone's `origin/HEAD`. Its configured force-rerun triggers still apply.
 A documentation-only diff can legitimately select no tests; that is different from a named flaky
 test diagnostic, which must execute tests. The full CI suite remains required before merge.
+When that selection is wider than 60 test files (a change to `packages/core` or a widely imported
+server file can select over 500), the wrapper narrows the run to the changed tests, tests that
+import a changed file by relative path, and tests named for a changed file or its folder
+(`guard.ts` picks `guard*.test.ts`), and prints how many it kept. Measured on 9 Dec 2026:
+`packages/core/src/board.ts` 383 files to 1, `apps/server/src/guard/decision.ts` 152 to 6,
+`packages/core/src/guard.ts` 388 to 8. A test that reaches the change only through a package
+import, with no shared name, is left to CI; run it yourself when you know it covers the change.
 This selection uses the import graph; it cannot discover arbitrary runtime file reads, so authors
 still run targeted fixture/role checks for those changes and reviewers verify the coverage.
 
 If `origin/HEAD` cannot be resolved, `pnpm -s test:related` fails; the controller repairs the
-clone's default branch ref. The wrapper is optional here: the required checks are lint and typecheck. The hub never executes the seat's check
+clone's default branch ref. The hub never executes the seat's check
 code in the server process. Its existing exception for engine-only clean merges of main is
 unchanged; this check gates seat-authored pushes and does not certify that separate publish path.
 
