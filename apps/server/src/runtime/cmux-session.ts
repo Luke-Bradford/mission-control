@@ -878,6 +878,8 @@ function createCmuxDriver(
   let dialog: CmuxDialog | null = null;
   /** The dialog last sent to the hub: cmux can hold `needsInput` while this changes or closes. */
   let reportedDialog: CmuxDialog | null = null;
+  /** The `typed` count of a message the hub is still trying and has not seen taken (#2605). */
+  let stuck: number | null = null;
   /** The screen this poll has read, if it read one: the refusal reads no second copy. */
   let polledScreen: string | null = null;
   let savedPath: string | null = null;
@@ -1176,10 +1178,13 @@ function createCmuxDriver(
 
   /**
    * cmux's state checked against the screen: a turn (running or waiting) with a dialog open is
-   * `needsInput`, and the dialog is kept for the event. An idle Claude has no dialog: not read.
+   * `needsInput`, and the dialog is kept for the event. An idle Claude has no dialog, so it is not
+   * read, except while the hub's message is stuck untaken: a start-up notice can be what holds
+   * it, and FLIGHT can answer only a dialog the hub has reported (#2605).
    */
   async function screenLifecycle(said: CmuxAgent["lifecycle"]): Promise<CmuxAgent["lifecycle"]> {
-    if (said === "idle") return said;
+    // the transcript is read before this: any growth since the send means Claude took the message
+    if (said === "idle" && !(stuck === typed && growth === 0)) return said;
     let screen = "";
     try {
       screen = await i.cmux.readScreen(workspace);
@@ -1734,8 +1739,8 @@ function createCmuxDriver(
    * A Claude still drawing its first screen can drop the Enter after a paste (#2425): while the
    * prompt still shows the hub's own message, whole, Enter is pressed again, a few times at most.
    * An open dialog gets no Enter. It is looked at once more a gap later: gone with the line still on
-   * the prompt (Claude's start-up shows one briefly), the retries go on; still open, the line
-   * was taken and the dialog path answers it; the line still on the prompt, FLIGHT is told. A
+   * the prompt (Claude's start-up shows one briefly), the retries go on; still open, the dialog path
+   * answers it and `tryAgain` looks on; the line still on the prompt, FLIGHT is told. A
    * screen that cannot be read, or a collapsed paste, is looked at again but gets no Enter. A prompt
    * that does not show the line is no proof it was taken: Claude can draw it late, under its start-up
    * screen or a recap line (#2532). The watch looks on, apart from the queue, for a few minutes, and
@@ -1788,8 +1793,10 @@ function createCmuxDriver(
           screen = await i.cmux.readScreen(workspace);
           if (dialogOpen(screen)) {
             log(`${who}: the watch on the hub's message ended: a dialog is still open`);
-            // the line gone from the prompt means Claude took it and is asking: only a line still there is unsent
-            if (promptState(screen, text) === "ours") giveUp(text, mine);
+            // FLIGHT hears of it only with the line still showing. A dialog can hide the line too,
+            // so the later tries go on either way, and end once the line is seen taken.
+            if (promptState(screen, text) === "ours") i.unsent?.(text);
+            tryLater(text, mine);
             return;
           }
         }
@@ -1840,9 +1847,15 @@ function createCmuxDriver(
     giveUp(text, mine);
   }
 
-  /** FLIGHT is told, and the later tries run apart from the queue. */
+  /** FLIGHT is told, and the later tries start. */
   function giveUp(text: string, mine: number): void {
     i.unsent?.(text);
+    tryLater(text, mine);
+  }
+
+  /** The later tries run apart from the queue. */
+  function tryLater(text: string, mine: number): void {
+    stuck = mine;
     void tryAgain(text, mine);
   }
 
@@ -1864,6 +1877,7 @@ function createCmuxDriver(
         if (dialogOpen(screen)) continue;
         const seen = promptState(screen, text);
         if (seen === "other" && goneBefore && growth > 0) {
+          if (stuck === mine) stuck = null;
           log(`${who}: the watch on the hub's message ended: the prompt no longer shows it`);
           return;
         }

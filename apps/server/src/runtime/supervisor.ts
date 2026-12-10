@@ -1904,7 +1904,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         to: flight.id,
         ticket,
         ref: ticket,
-        text: `${seatId}: run ${runId}'s Claude may have the hub's message unsent on its prompt line: after several Enters the hub could not see it go. While it is still there and no dialog is open, the hub presses Enter again once a minute. If a dialog is open in its workspace, someone has to answer it.`,
+        text: `${seatId}: run ${runId}'s Claude may have the hub's message unsent on its prompt line: after several Enters the hub could not see it go. While it is still there and no dialog is open, the hub presses Enter again once a minute. If a dialog is open in its workspace, the hub calls you with it: answer it with answer_dialog.`,
       });
     };
   }
