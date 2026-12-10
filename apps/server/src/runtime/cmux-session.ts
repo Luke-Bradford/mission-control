@@ -62,6 +62,8 @@ const SUBMIT_RETRIES = 3;
  * after the send (a recap line above it), so an empty prompt is looked at for about three minutes.
  */
 const SUBMIT_LATE_GAPS = [10, 20, 30];
+/** How far apart, in gaps, the hub tries a message it gave up on (#2605): a minute. */
+const SUBMIT_AGAIN_GAPS = 20;
 /**
  * A single line longer than this is written to a message file like a multi-line one: Claude can
  * show a long paste as `[Pasted text …]`, and the hub could no longer tell its own line on the prompt.
@@ -876,6 +878,10 @@ function createCmuxDriver(
   let dialog: CmuxDialog | null = null;
   /** The dialog last sent to the hub: cmux can hold `needsInput` while this changes or closes. */
   let reportedDialog: CmuxDialog | null = null;
+  /** The `typed` count of a message the hub is still trying and has not seen taken (#2605). */
+  let stuck: number | null = null;
+  /** The `typed` count when cmux's record last said anything but idle. */
+  let busyAt: number | null = null;
   /** The screen this poll has read, if it read one: the refusal reads no second copy. */
   let polledScreen: string | null = null;
   let savedPath: string | null = null;
@@ -1174,10 +1180,14 @@ function createCmuxDriver(
 
   /**
    * cmux's state checked against the screen: a turn (running or waiting) with a dialog open is
-   * `needsInput`, and the dialog is kept for the event. An idle Claude has no dialog: not read.
+   * `needsInput`, and the dialog is kept for the event. An idle Claude has no dialog, so it is not
+   * read, except while the hub's message is stuck untaken: a start-up notice can be what holds
+   * it, and FLIGHT can answer only a dialog the hub has reported (#2605).
    */
   async function screenLifecycle(said: CmuxAgent["lifecycle"]): Promise<CmuxAgent["lifecycle"]> {
-    if (said === "idle") return said;
+    if (said !== "idle") busyAt = typed;
+    // Claude never took it: no growth in the transcript (read before this) and no turn since the send
+    else if (stuck !== typed || growth > 0 || busyAt === typed) return said;
     let screen = "";
     try {
       screen = await i.cmux.readScreen(workspace);
@@ -1732,15 +1742,16 @@ function createCmuxDriver(
    * A Claude still drawing its first screen can drop the Enter after a paste (#2425): while the
    * prompt still shows the hub's own message, whole, Enter is pressed again, a few times at most.
    * An open dialog gets no Enter. It is looked at once more a gap later: gone with the line still on
-   * the prompt (Claude's start-up shows one briefly), the retries go on; still open, the line
-   * was taken and the dialog path answers it; the line still on the prompt, FLIGHT is told. A
+   * the prompt (Claude's start-up shows one briefly), the retries go on; still open, the dialog path
+   * answers it and `tryAgain` looks on; the line still on the prompt, FLIGHT is told. A
    * screen that cannot be read, or a collapsed paste, is looked at again but gets no Enter. A prompt
    * that does not show the line is no proof it was taken: Claude can draw it late, under its start-up
    * screen or a recap line (#2532). The watch looks on, apart from the queue, for a few minutes, and
    * ends early only on two such looks in a row with Claude's transcript grown since the send, or once
    * the hub has typed another message (which it types only onto an empty prompt). The line still
-   * there at the last look or after every Enter, or never seen taken, is logged and FLIGHT is told.
-   * Every end is logged, so a stuck seat is never silent.
+   * there at the last look or after every Enter, or never seen taken, is logged, FLIGHT is told and
+   * the hub goes on trying once a minute (`tryAgain`). Every end is logged, so a stuck seat is never
+   * silent.
    */
   async function submitted(
     text: string,
@@ -1785,8 +1796,10 @@ function createCmuxDriver(
           screen = await i.cmux.readScreen(workspace);
           if (dialogOpen(screen)) {
             log(`${who}: the watch on the hub's message ended: a dialog is still open`);
-            // the line gone from the prompt means Claude took it and is asking: only a line still there is unsent
+            // FLIGHT hears of it only with the line still showing. A dialog can hide the line too,
+            // so the later tries go on either way, and end once the line is seen taken.
             if (promptState(screen, text) === "ours") i.unsent?.(text);
+            tryLater(text, mine);
             return;
           }
         }
@@ -1818,7 +1831,7 @@ function createCmuxDriver(
         log(
           `${who}: the hub's message is still unsent on the prompt line after ${enters + 1} Enters`,
         );
-        i.unsent?.(text);
+        giveUp(text, mine);
         return;
       }
       log(`${i.name}: the message is still on the prompt line; pressing Enter again`);
@@ -1834,7 +1847,51 @@ function createCmuxDriver(
         ? `${who}: the prompt no longer shows the hub's message, but Claude's transcript has nothing since it was typed`
         : `${who}: the hub could not see the prompt take its message`,
     );
+    giveUp(text, mine);
+  }
+
+  /** FLIGHT is told, and the later tries start. */
+  function giveUp(text: string, mine: number): void {
     i.unsent?.(text);
+    tryLater(text, mine);
+  }
+
+  /** The later tries run apart from the queue. */
+  function tryLater(text: string, mine: number): void {
+    stuck = mine;
+    void tryAgain(text, mine);
+  }
+
+  /**
+   * Whatever dropped the Enters can pass (#2605): once a minute, for as long as the session lasts,
+   * the prompt is read, and Enter pressed only while it shows the hub's own message, whole, with no
+   * dialog open. Ends once the line is taken (as `submitted` judges it) or the hub has typed another.
+   */
+  async function tryAgain(text: string, mine: number): Promise<void> {
+    const gap = i.submitCheckMs ?? SUBMIT_CHECK_MS;
+    const who = `${i.name}: run ${i.runId ?? "unknown"}`;
+    let goneBefore = false;
+    for (;;) {
+      // the long wait wakes for a close
+      for (let n = 0; n < SUBMIT_AGAIN_GAPS && alive && !closing; n++) await sleep(gap);
+      if (!alive || closing || typed !== mine) return;
+      try {
+        const screen = await i.cmux.readScreen(workspace);
+        if (dialogOpen(screen)) continue;
+        const seen = promptState(screen, text);
+        if (seen === "other" && goneBefore && growth > 0) {
+          if (stuck === mine) stuck = null;
+          log(`${who}: the watch on the hub's message ended: the prompt no longer shows it`);
+          return;
+        }
+        goneBefore = seen === "other";
+        if (seen !== "ours") continue;
+        log(`${who}: the message is still on the prompt line; pressing Enter again`);
+        await i.cmux.sendKey(workspace, "enter");
+      } catch (e) {
+        log(`${who}: could not try the message again: ${e instanceof Error ? e.message : e}`);
+      }
+    }
   }
 
   /** cmux owns its send child until its paste has settled; close waits for it. */
