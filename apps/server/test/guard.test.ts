@@ -945,8 +945,7 @@ describe("POST /api/guard/check", () => {
     it("allows git diff pathspecs and ranges that stay in the worktree", async () => {
       for (const command of [
         "git diff HEAD~1 HEAD -- apps/server/src ':!*.test.ts'",
-        "git diff --name-only $m^1...$m^2",
-        `git diff --stat ${"$"}{m}^1..${"$"}{m}^2`,
+        "git diff --name-only HEAD^1...HEAD^2",
         "git diff --stat origin/main...HEAD -- 'apps/server/test/*'",
         "git diff -- ':(exclude)apps/*'",
       ])
@@ -963,6 +962,9 @@ describe("POST /api/guard/check", () => {
         "git diff -- $OTHER /dev/null",
         "git diff $a $b",
         "git diff $a^1 /etc/hosts",
+        // an unquoted variable splits: m='--no-index /etc/hosts x' would reach git as flags and paths
+        "git diff --name-only $m^1...$m^2",
+        `git diff --stat ${"$"}{m}^1..${"$"}{m}^2`,
         "git diff ':!../x'",
         "git diff /etc/hosts /dev/null",
         "cd apps/server; git diff ../../x ../../y",

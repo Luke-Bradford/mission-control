@@ -770,11 +770,8 @@ const CD_THEN_ALL = /^cd\s+[^;&|()<>\n\r]+&&(?:&&|\|(?![|&])|(?<=>)&(?=\d)|[^;&|
 const CHANGES_DIRECTORY = /\b(?:cd|chdir|pushd|popd)\b/;
 /** The most folders one line's `cd`s may leave the shell in before the guard stops following. */
 const CWDS_MAX = 8;
-/**
- * `$a^1...$b^2`: a range between two variables. Both ends keep a suffix whatever the variables hold,
- * so it cannot turn into two plain paths, which `git diff` would compare as files.
- */
-const VARIABLE_RANGE = /^\$(?:\w+|\{\w+\})[\^~]\d*\.{2,3}\$(?:\w+|\{\w+\})[\^~]\d*$/;
+// A range between variables (`$a^1...$b^2`) stays refused: an unquoted variable splits into words,
+// so `a='--no-index /etc/hosts x'` would hand git flags and paths the guard never sees.
 const GLOB = /[*?[]/;
 
 /**
@@ -2587,7 +2584,6 @@ export function guardDecision(
               i++;
             continue;
           }
-          if (!paths && VARIABLE_RANGE.test(word)) continue;
           const path = diffPath(word, paths);
           if (path === null || outside(path)) return denyGit("git diff path outside worktree");
         }
