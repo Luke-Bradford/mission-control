@@ -23,7 +23,7 @@ import { ownsBranch } from "../queue/ownership.ts";
 import { CREW_BRANCH, deleteBranchAt, isKept, SAFE_BRANCH } from "../repo/branch-tidy.ts";
 import { crewDir } from "../store/crew-paths.ts";
 import type { PowerHelpers } from "./powers.ts";
-import { cut } from "./tools.ts";
+import { cut, textMark } from "./tools.ts";
 
 const basis = z.string().min(1).max(500);
 const number = z.number().int().min(1).max(9_999_999);
@@ -118,11 +118,12 @@ export function createAccessTools(h: PowerHelpers) {
         });
         return r;
       };
-      const done = (what: string, ref: string): McToolResult => {
+      // `mark` goes ahead of the arguments, so the log's cut cannot make two comments look alike
+      const done = (what: string, ref: string, mark?: string): McToolResult => {
         h.record(now(), {
           kind: "github",
           about: redacted(`gh_write ${a.action} ${ref}`),
-          decision: `${redacted(what)} Arguments ${JSON.stringify({ ...a, basis: undefined }, (_key, value) => (typeof value === "string" ? redacted(value) : value))}`,
+          decision: `${redacted(what)}${mark === undefined ? "" : ` Text ${mark}.`} Arguments ${JSON.stringify({ ...a, basis: undefined }, (_key, value) => (typeof value === "string" ? redacted(value) : value))}`,
           basis: redacted(a.basis),
           seatId: ctx.seatId,
         });
@@ -287,7 +288,9 @@ export function createAccessTools(h: PowerHelpers) {
         case "comment": {
           if (a.text === undefined) return fail("Give the comment text.");
           const r = await run(verb("comment", "--body-file=-"), a.text);
-          return r.code === 0 ? done(`Commented on ${ref}.`, ref) : refused(r);
+          return r.code === 0
+            ? done(`Commented on ${ref}.`, ref, textMark(a.text))
+            : refused(r);
         }
         case "label": {
           if (!a.addLabels?.length && !a.removeLabels?.length)

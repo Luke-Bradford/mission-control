@@ -47,7 +47,6 @@ import {
   CLOSE_FAILED_DECISION,
   CLOSE_UNCONFIRMED_DECISION,
   CMUX_WORKSPACE_ID,
-  COMMENTED_DECISION,
   COMMS_MESSAGE_MAX,
   COMMS_OPEN_PREFIX,
   CONTROLLER_CHECK_HEADING,
@@ -67,6 +66,7 @@ import {
   closeFailedText,
   closeRefusedText,
   closeUnconfirmedText,
+  commentedDecision,
   commentedText,
   commentFailedText,
   commentTextText,
@@ -573,6 +573,10 @@ export const cut = (s: string, max: number): string => {
   const chars = Array.from(s);
   return chars.length <= max ? s : `${chars.slice(0, max - 1).join("")}…`;
 };
+
+/** A short digest that tells one posted text from another in the decision log. */
+export const textMark = (s: string): string =>
+  createHash("sha256").update(s).digest("hex").slice(0, 12);
 
 const MAX_ISSUE = 2 ** 31 - 1;
 const issueNumber = z.number().int().min(1).max(MAX_ISSUE);
@@ -2672,7 +2676,7 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
         kind: "comment",
         ref,
         about: ref,
-        decision: COMMENTED_DECISION,
+        decision: commentedDecision(textMark(comment)),
         basis,
       });
       bus.emit("flight");

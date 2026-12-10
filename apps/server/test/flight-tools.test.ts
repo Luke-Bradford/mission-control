@@ -169,6 +169,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../src/api.ts";
 import { AttentionMaterialsError } from "../src/attention/attention-materials.ts";
 import { evaluateHolds, holds } from "../src/attention/holds.ts";
+import { buildAuditPack } from "../src/audit/pack.ts";
 import { flightDecidesOrder } from "../src/brief/entry-route.ts";
 import { ChangeBus } from "../src/bus.ts";
 import { TICKET_BODY_MAX } from "../src/collectors/github.ts";
@@ -1745,6 +1746,10 @@ const ticket = (n: number, over: Partial<TicketView> = {}): TicketView => ({
   ...over,
 });
 const decisions = () => store.flightDecisions(0, 200);
+const auditRepeats = (): unknown[] =>
+  JSON.parse(
+    buildAuditPack({ config: config(), store, busy: [], now: NOW, seatId: "flight-1" }),
+  ).flightRepeatedDecisions7d;
 const addDecision = (over: Partial<FlightDecision>) =>
   store.addFlightDecision({
     at: NOW - 1000,
@@ -5834,9 +5839,22 @@ describe("comment_ticket", () => {
       ["issue", "comment", "12", "--repo=o/mc", "--body=The flake is back on main."],
     ]);
     expect(decisions()).toMatchObject([
-      { kind: "comment", ref: "mc#12", decision: "Commented", basis: "seen in CI" },
+      {
+        kind: "comment",
+        ref: "mc#12",
+        decision: expect.stringMatching(/^Commented \(text [0-9a-f]{12}\)$/),
+        basis: "seen in CI",
+      },
     ]);
     expect(seen).toContain("flight");
+  });
+
+  it("counts a repeat in the audit pack only when the comment text is the same", async () => {
+    await call("comment_ticket", K({ text: "Minor findings:\nthe first one" }));
+    await call("comment_ticket", K({ text: "Minor findings:\nthe second one" }));
+    expect(auditRepeats()).toEqual([]);
+    await call("comment_ticket", K({ text: "Minor findings:\nthe second one" }));
+    expect(auditRepeats()).toMatchObject([{ kind: "comment", count: 2 }]);
   });
 
   it("refuses a seat that is not FLIGHT", async () => {
@@ -12026,6 +12044,21 @@ describe("FLIGHT's full access (#1214)", () => {
       expect(ghCalls[2]).toEqual(["pr", "reopen", "12", "--repo=o/mc"]);
       await call("gh_write", { action: "ready", target: "pr", number: 12 });
       expect(ghCalls[3]).toEqual(["pr", "ready", "12", "--repo=o/mc"]);
+    });
+
+    it("counts long comments that differ only past the log's cut as different", async () => {
+      const comment = (end: string) =>
+        call("gh_write", {
+          action: "comment",
+          target: "issue",
+          number: 7,
+          text: `${"x".repeat(FLIGHT_DECISION_MAX)}${end}`,
+        });
+      await comment("first");
+      await comment("second");
+      expect(auditRepeats()).toEqual([]);
+      await comment("second");
+      expect(auditRepeats()).toMatchObject([{ kind: "github", count: 2 }]);
     });
 
     it("records the actual edit and label delta on the Audit ledger", async () => {
