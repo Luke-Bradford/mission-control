@@ -994,6 +994,37 @@ describe("POST /api/guard/check", () => {
       expect(await run("git diff HEAD~1 -- 'apps/*.ts'")).toBe("{}");
     });
 
+    it("tells a seat refused for a path outside the worktree what git diff can read", async () => {
+      for (const command of [
+        "git diff /etc/hosts /dev/null",
+        "git diff -- '/etc/*'",
+        "git diff HEAD -- ../x",
+        "git diff --no-index /etc/hosts apps",
+        "cd apps/server; git diff ../../../x ../../y",
+      ]) {
+        const body = await run(command);
+        expect(body, command).toContain("git diff path outside worktree");
+        expect(body, command).toContain("git diff HEAD~1 -- .");
+        expect(body, command).not.toContain("on its own");
+      }
+      // the form the refusal names is one the guard allows, from a subfolder too
+      expect(await run("git diff HEAD~1 -- .")).toBe("{}");
+      expect(await run("git diff HEAD~1 -- .", join(dir, "apps/server"))).toBe("{}");
+    });
+
+    it("tells a seat refused for --no-index to compare the files with diff", async () => {
+      for (const command of [
+        "git diff --no-index apps/server/src apps/server/test",
+        "git difftool --no-index apps/server/src apps/server/test",
+      ]) {
+        const body = await run(command);
+        expect(body, command).toContain("git --no-index");
+        expect(body, command).toContain("diff -ru <one> <other>");
+        expect(body, command).not.toContain("on its own");
+      }
+      expect(await run("diff -ru apps/server/src apps/server/test")).toBe("{}");
+    });
+
     it("keeps git inside another command refused, and names what to run instead", async () => {
       for (const command of [
         "npx biome check --write $(git diff --name-only)",

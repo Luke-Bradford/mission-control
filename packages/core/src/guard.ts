@@ -47,6 +47,10 @@ export const GUARD_COMMAND_MAX = 500;
 export const gitInsteadText = (sub: string | null): string =>
   `Instead run \`git ${sub ?? "log"} …\` on its own: your shell already starts in your worktree, so use no cd, -C, -c, GIT_ variable or wrapper. Git reads only your own worktree and its history`;
 
+/** `--no-index` compares two files without the repository, so plain `diff` is the replacement. */
+const GIT_NO_INDEX_TEXT =
+  "git --no-index. Instead compare the two files or folders with `diff -ru <one> <other>`";
+
 /** One recorded refusal. Codex includes a bounded command or file-path excerpt in `text`. */
 export interface GuardHit {
   id: number;
@@ -2515,7 +2519,8 @@ export function guardDecision(
           "git-env",
           `${why}. ${gitInsteadText(g !== null && GIT_KNOWN.has(g.sub) ? g.sub : null)}`,
         );
-      if (g?.sub === "difftool" && g.rest.includes("--no-index")) return denyGit("git --no-index");
+      if (g?.sub === "difftool" && g.rest.includes("--no-index"))
+        return deny("git-env", GIT_NO_INDEX_TEXT);
       if (!ctx.fullAccess && g !== null && !gitReadOnly(g.sub, g.rest))
         return deny("git-write", GIT_KNOWN.has(g.sub) ? `git ${g.sub}` : "git");
       if (!ctx.fullAccess && indirectGit) {
@@ -2596,7 +2601,11 @@ export function guardDecision(
               "git-env",
               "git diff path outside worktree. Instead write each path and revision in full, with no ~ path, braces or `..` in a pattern (use a commit hash for `@{…}`), and put a file pattern after `--`, for example `git diff HEAD~1 -- 'apps/*.ts'`",
             );
-          if (outside(path)) return denyGit("git diff path outside worktree");
+          if (outside(path))
+            return deny(
+              "git-env",
+              "git diff path outside worktree. Instead name only revisions and paths inside your worktree, for example `git diff HEAD~1 -- .`: git reads only your own worktree and its history",
+            );
         }
       }
       const global = g === null ? args : args.slice(0, args.length - g.rest.length - 1);
@@ -2605,10 +2614,11 @@ export function guardDecision(
           (a) =>
             EXPANDS.test(a.split("=")[0]) ||
             /^-c|^--(?:config-env|git-dir|work-tree|exec-path|namespace)(?:=|$)/.test(a),
-        ) ||
-        (g !== null && ["diff", "difftool"].includes(g.sub) && g.rest.includes("--no-index"))
+        )
       )
         return denyGit("git environment or path override");
+      if (g !== null && ["diff", "difftool"].includes(g.sub) && g.rest.includes("--no-index"))
+        return deny("git-env", GIT_NO_INDEX_TEXT);
     } else if (program === "gh") {
       githubDenied ??= ghText(args);
     }
