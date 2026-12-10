@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { FLIGHT_SIGNALS_SETTING, NEW_LOOP, type Run } from "@mc/core";
+import { FLIGHT_SIGNALS_SETTING, NEW_LOOP, type Run, scratchName } from "@mc/core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { boardItem, prView } from "../../web/test/fixtures.ts";
 import type { CcConfig } from "../src/config.ts";
@@ -482,4 +482,71 @@ it("never removes a set-aside run's worktree, even when its PR has merged", asyn
   prs("merged", "mc/11", 11);
   expect((await tidyOf().tidyFinished(NOW)).removed).toEqual([]);
   expect(existsSync(wt)).toBe(true);
+});
+
+const reviewWorktree = (id: number): string => {
+  const wt = join(root, "wt", "s1", scratchName("guido-1", id));
+  git(join(root, "clone"), "worktree", "add", "-q", "--detach", wt);
+  return wt;
+};
+const queuedReview = (): number =>
+  store.requestReview({
+    authorRunId: "author",
+    repoId: "mc",
+    seatId: "guido-1",
+    prNumber: 1,
+    sha: "a".repeat(40),
+    epoch: 0,
+    attempt: 1,
+    round: 1,
+    at: NOW,
+  }) as number;
+const seatCalls = () =>
+  Object.values(
+    (JSON.parse(store.getSetting(`${FLIGHT_SIGNALS_SETTING}:mc`) ?? "{}").signals ?? {}) as Record<
+      string,
+      { kind: string; evidence: string; ref: string | null }
+    >,
+  ).filter((x) => x.kind === "seat_call");
+
+it.each(["queued", "starting", "running"] as const)(
+  "leaves the worktree of a %s review alone, even when a closed ticket has its number",
+  async (state) => {
+    const id = queuedReview();
+    if (state !== "queued") store.setReviewState(id, ["queued"], "starting", { at: NOW });
+    if (state === "running")
+      store.setReviewState(id, ["starting"], "running", { at: NOW, runId: "rreview" });
+    const wt = reviewWorktree(id);
+    store.replaceBoard("mc", [boardItem({ repoId: "mc", issueNumber: id, closed: true })]);
+
+    expect((await tidyOf().tidyFinished(NOW)).unowned).toEqual([]);
+    expect(existsSync(wt)).toBe(true);
+    expect(seatCalls()).toEqual([]);
+  },
+);
+
+it("leaves a reported review's worktree alone while its run has not ended", async () => {
+  const id = queuedReview();
+  store.upsertRun({ ...run("rreview", "mc/none"), branch: null, endedAt: null, status: "running" });
+  store.setReviewState(id, ["queued"], "starting", { at: NOW });
+  store.setReviewState(id, ["starting"], "running", { at: NOW, runId: "rreview" });
+  store.setReviewState(id, ["running"], "reported", { at: NOW });
+  const wt = reviewWorktree(id);
+  store.replaceBoard("mc", [boardItem({ repoId: "mc", issueNumber: id, closed: true })]);
+
+  expect((await tidyOf().tidyFinished(NOW)).unowned).toEqual([]);
+  expect(existsSync(wt)).toBe(true);
+  expect(seatCalls()).toEqual([]);
+});
+
+it("does not read an ended review's id as a ticket number", async () => {
+  const id = queuedReview();
+  store.setReviewState(id, ["queued"], "failed", { at: NOW });
+  const wt = reviewWorktree(id);
+  store.replaceBoard("mc", [boardItem({ repoId: "mc", issueNumber: id, closed: true })]);
+
+  expect((await tidyOf().tidyFinished(NOW)).unowned).toEqual([]);
+  expect(existsSync(wt)).toBe(true);
+  expect(seatCalls()).toHaveLength(1);
+  expect(seatCalls()[0]?.evidence).toContain("its ticket is unknown");
 });
