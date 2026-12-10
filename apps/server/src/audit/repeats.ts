@@ -168,19 +168,81 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
     if (add && !(await addCard(filed, issue))) return;
     if (await toBacklog(filed, issue, report.id)) store.placedAuditTicket(repo.id, key, true);
   };
-  /** Whether GitHub says the issue is closed; an unreadable answer counts as open. */
-  const isClosed = async (repo: Repo, issue: number): Promise<boolean> => {
+  /** The issue as GitHub reads it: its state, its close reason, and its comments' text. Null when unreadable. */
+  const readIssue = async (
+    repo: Repo,
+    issue: number,
+  ): Promise<{ state?: string; stateReason?: string; comments?: { body?: string }[] } | null> => {
     const r = await gh(
-      ["issue", "view", String(issue), `--repo=${repo.github}`, "--json", "state"],
-      {
-        cwd,
-      },
+      [
+        "issue",
+        "view",
+        String(issue),
+        `--repo=${repo.github}`,
+        "--json",
+        "state,stateReason,comments",
+      ],
+      { cwd },
     );
-    if (r.code !== 0) return false;
+    if (r.code !== 0) return null;
     try {
-      return (JSON.parse(r.stdout) as { state?: string }).state === "CLOSED";
+      return JSON.parse(r.stdout) as {
+        state?: string;
+        stateReason?: string;
+        comments?: { body?: string }[];
+      };
     } catch {
-      return false;
+      return null;
+    }
+  };
+  /**
+   * The open ticket a duplicate-closed issue points to (the issue number in the "Superseded by #n"
+   * comment FLIGHT's close posts), or null when the issue is not closed as a duplicate or that
+   * ticket is not open.
+   */
+  const openReplacement = async (
+    repo: Repo,
+    view: { stateReason?: string; comments?: { body?: string }[] },
+  ): Promise<number | null> => {
+    if (view.stateReason !== "DUPLICATE") return null;
+    const link = [...(view.comments ?? [])]
+      .reverse()
+      .map((c) => /\bSuperseded by #(\d+)/.exec(c.body ?? "")?.[1])
+      .find((n) => n !== undefined);
+    if (link === undefined) return null;
+    const replacement = Number(link);
+    const next = await readIssue(repo, replacement);
+    return next?.state === "OPEN" ? replacement : null;
+  };
+  /**
+   * The open issue on `repo` that already owns the key (its title or body names the key), else
+   * null. Tickets FLIGHT wrote have no audit row, so GitHub is asked. A failed read counts as none.
+   */
+  const ownerOf = async (repo: Repo, key: string): Promise<number | null> => {
+    const r = await gh(
+      [
+        "issue",
+        "list",
+        `--repo=${repo.github}`,
+        "--state=open",
+        `--search=${JSON.stringify(key)} in:title,body`,
+        "--json",
+        "number,title,body",
+        "--limit=30",
+      ],
+      { cwd },
+    );
+    if (r.code !== 0) return null;
+    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const named = new RegExp(`(^|[^\\w:-])${escaped}($|[^\\w:-])`);
+    try {
+      const rows = JSON.parse(r.stdout) as { number?: number; title?: string; body?: string }[];
+      const hit = rows.find(
+        (x) => typeof x.number === "number" && named.test(`${x.title ?? ""}\n${x.body ?? ""}`),
+      );
+      return hit?.number ?? null;
+    } catch {
+      return null;
     }
   };
   /**
@@ -319,7 +381,15 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
         if (filed === undefined) continue;
         const text = auditRepeatUpdate(report, f);
         // a ticket closed without the measure moving has no owner: it goes back to Backlog
-        if (await isClosed(filed, ticket.issue)) {
+        const view = await readIssue(filed, ticket.issue);
+        if (view?.state === "CLOSED") {
+          // closed as a duplicate of an open ticket: that ticket owns the fix, so it gets the evidence
+          const owner = await openReplacement(filed, view);
+          if (owner !== null) {
+            if (await comment(repo, filed, owner, text, f.key))
+              store.updateAuditTicket(repo.id, f.key, { reportId: report.id, at: i.now() });
+            continue;
+          }
           if (!(await allowed(repo, filed, text, ticket.issue, f.key))) continue;
           const r = await gh(
             [
@@ -355,6 +425,13 @@ export async function fileAuditRepeats(i: AuditRepeatDeps, report: AuditReport):
         { report, finding: f },
         { report: previous, finding: before },
       );
+      // a ticket FLIGHT wrote may already own the key: it gets the evidence. It is not recorded as
+      // Audit's ticket, so Audit never reopens or moves it, and it is looked up again each report
+      const owner = await ownerOf(filed, f.key);
+      if (owner !== null) {
+        await comment(repo, filed, owner, auditRepeatUpdate(report, f), f.key);
+        continue;
+      }
       if (!(await allowed(repo, filed, `${title}\n\n${body}`, null, f.key))) continue;
       const created = await gh(
         ["issue", "create", `--repo=${filed.github}`, `--title=${title}`, `--body=${body}`],

@@ -17,11 +17,21 @@ let edits: { issue: number; fields: unknown }[];
 let logs: string[];
 let nextIssue: number;
 let closed: boolean;
+/** How the test gh reports the audit ticket's close: its reason, its comments, and whether the issue it points to is open. */
+let closeReason: string | null;
+let closeComments: string[];
+let replacementOpen: boolean;
+/** Open issues the test gh lists, as a ticket FLIGHT wrote would be. */
+let openIssues: { number: number; title: string; body: string }[];
 /** Issues the test gh has transferred: `owner/repo/issues/n` to the new issue's URL. */
 let transferred: Map<string, string>;
 
 beforeEach(() => {
   closed = false;
+  closeReason = null;
+  closeComments = [];
+  replacementOpen = true;
+  openIssues = [];
   transferred = new Map();
   store = newStore();
   calls = [];
@@ -34,8 +44,25 @@ afterEach(() => store.close());
 
 const gh: GhRunner = async (args) => {
   calls.push(args);
-  if (args[0] === "issue" && args[1] === "view")
-    return { code: 0, stdout: JSON.stringify({ state: closed ? "CLOSED" : "OPEN" }), stderr: "" };
+  if (args[0] === "issue" && args[1] === "view") {
+    if (args[2] === "200")
+      return {
+        code: 0,
+        stdout: JSON.stringify({ state: replacementOpen ? "OPEN" : "CLOSED", comments: [] }),
+        stderr: "",
+      };
+    return {
+      code: 0,
+      stdout: JSON.stringify({
+        state: closed ? "CLOSED" : "OPEN",
+        stateReason: closed ? closeReason : null,
+        comments: closeComments.map((body) => ({ body })),
+      }),
+      stderr: "",
+    };
+  }
+  if (args[0] === "issue" && args[1] === "list")
+    return { code: 0, stdout: JSON.stringify(openIssues), stderr: "" };
   if (args[0] === "issue" && args[1] === "create") {
     const repo = args.find((a) => a.startsWith("--repo="))?.slice("--repo=".length) ?? "o/mc";
     return { code: 0, stdout: `https://github.com/${repo}/issues/${nextIssue++}\n`, stderr: "" };
@@ -257,6 +284,95 @@ describe("Audit findings that repeat", () => {
     expect(created()).toHaveLength(1);
     expect(moves).toHaveLength(2);
     expect(edits).toHaveLength(2);
+  });
+
+  describe("a key an open ticket FLIGHT wrote already owns", () => {
+    it("gets the evidence on that ticket, not a new one, at each report", async () => {
+      openIssues = [
+        { number: 300, title: "Fix repeated decisions", body: `Owns \`${KEY}\` for good.` },
+      ];
+      await report([keyed()]);
+      await report([keyed({ evidence: "50% over 7 days" })]);
+      expect(created()).toHaveLength(0);
+      const onOwner = comments().filter((c) => c[2] === "300");
+      expect(onOwner).toHaveLength(1);
+      expect(onOwner[0]?.join(" ")).toContain("50% over 7 days");
+      expect(moves).toHaveLength(0);
+      await report([keyed()]);
+      expect(created()).toHaveLength(0);
+      expect(comments().filter((c) => c[2] === "300")).toHaveLength(2);
+    });
+
+    it("never reopens or moves that ticket once it is closed: a normal repeat is filed", async () => {
+      openIssues = [{ number: 300, title: "Audit churn", body: `e.g. \`${KEY}\` was refiled` }];
+      await report([keyed()]);
+      await report([keyed()]);
+      openIssues = [];
+      closed = true;
+      closeReason = "COMPLETED";
+      await report([keyed()]);
+      expect(calls.filter((c) => c[0] === "issue" && c[1] === "reopen")).toHaveLength(0);
+      expect(created()).toHaveLength(1);
+      expect(moves.map((m) => m.issue)).toEqual([100]);
+      expect(store.auditTickets("mc")).toMatchObject([{ key: KEY, issue: 100, state: "open" }]);
+    });
+
+    it("does not take a ticket that only names a longer key", async () => {
+      openIssues = [{ number: 300, title: "x", body: `About \`${KEY}-other\`` }];
+      await report([keyed()]);
+      await report([keyed()]);
+      expect(created()).toHaveLength(1);
+    });
+  });
+
+  describe("a ticket closed as a duplicate", () => {
+    const closeAsDuplicate = () => {
+      closed = true;
+      closeReason = "DUPLICATE";
+      closeComments = ["Superseded by #200. (FLIGHT, Mission Control; reopen if wrong)"];
+    };
+    const reopens = () => calls.filter((c) => c[0] === "issue" && c[1] === "reopen");
+
+    it("is not reopened when the ticket it points to is open: the evidence goes there", async () => {
+      await report([keyed()]);
+      await report([keyed()]);
+      closeAsDuplicate();
+      await report([keyed({ evidence: "50% over 7 days" })]);
+      expect(reopens()).toHaveLength(0);
+      expect(created()).toHaveLength(1);
+      const onOwner = comments().filter((c) => c[2] === "200");
+      expect(onOwner).toHaveLength(1);
+      expect(onOwner[0]?.join(" ")).toContain("50% over 7 days");
+      expect(store.auditTickets("mc")[0]?.state).toBe("open");
+    });
+
+    it("is reopened when the ticket it points to is closed", async () => {
+      await report([keyed()]);
+      await report([keyed()]);
+      closeAsDuplicate();
+      replacementOpen = false;
+      await report([keyed({ evidence: "50% over 7 days" })]);
+      expect(reopens().map((c) => c[2])).toEqual(["100"]);
+    });
+
+    it("is reopened when no ticket can be read from its close", async () => {
+      await report([keyed()]);
+      await report([keyed()]);
+      closeAsDuplicate();
+      closeComments = ["closing"];
+      await report([keyed()]);
+      expect(reopens().map((c) => c[2])).toEqual(["100"]);
+    });
+  });
+
+  it("reopens a ticket closed for any other reason, even one that names an open ticket", async () => {
+    await report([keyed()]);
+    await report([keyed()]);
+    closed = true;
+    closeReason = "NOT_PLANNED";
+    closeComments = ["Superseded by #200. (FLIGHT, Mission Control; reopen if wrong)"];
+    await report([keyed()]);
+    expect(calls.filter((c) => c[0] === "issue" && c[1] === "reopen")).toHaveLength(1);
   });
 
   it("gives the next report the open tickets, and each finding's key", async () => {
