@@ -157,6 +157,11 @@ export interface CheckRecorder {
   release?(key: CallKey): void;
   /** The run has no call in flight (its turn ended): forget the ones that never reported an end. */
   dropRun(runId: string): void;
+  /**
+   * The seat was interrupted mid-turn: its calls are cancelled whatever its processes still do, so
+   * free the checkout and forget the started calls at once (no watching for a process to end).
+   */
+  interrupted?(runId: string): void;
   /** Codex confirmed this command's exec cell or process is gone before it reported an exit code. */
   lost(runId: string, command: string): boolean;
   /** The check calls of this run the hub saw start and did not count, oldest first, each with its reason. */
@@ -201,6 +206,8 @@ interface StartedCall {
   relatedTests: boolean;
   /** Its end came after its Bash timeout: that is already noted, so a later forget says no more. */
   timedOut?: true;
+  /** Its seat was interrupted: an end still on its way says nothing, and frees nothing. */
+  cancelled?: true;
 }
 
 const callId = (k: CallKey): string => `${k.runId}\0${k.toolUseId}`;
@@ -258,8 +265,8 @@ export function createCheckRecorder(d: CheckRecorderDeps): CheckRecorder {
     const wt = d.worktree === undefined ? null : await d.worktree(runId).catch(() => null);
     return wt !== null && (await d.processAlive?.(wt).catch(() => false)) === true;
   };
-  /** Runs whose reservation or calls a watcher holds. */
-  const watched = new Set<string>();
+  /** Runs whose reservation or calls a watcher holds, each with that watcher's own mark. */
+  const watched = new Map<string, symbol>();
   /**
    * The tool handed back (or its completion came with no exit code) while a check or test process
    * may still run in the checkout: keep the reservation and the calls until no such process is left,
@@ -267,7 +274,10 @@ export function createCheckRecorder(d: CheckRecorderDeps): CheckRecorder {
    */
   const watch = async (runId: string, afterFirstPoll = false): Promise<void> => {
     if (watched.has(runId)) return;
-    watched.add(runId);
+    const mine = Symbol(runId);
+    watched.set(runId, mine);
+    /** An interrupt took the mark away: what is held now is not this watcher's to touch. */
+    const stale = (): boolean => watched.get(runId) !== mine;
     const pollMs = d.pollMs ?? 2_000;
     const since = now();
     let sawAlive = false;
@@ -276,13 +286,15 @@ export function createCheckRecorder(d: CheckRecorderDeps): CheckRecorder {
       // An admitted call has not reached the process yet. Give it one poll to start before
       // treating the checkout as free.
       if (afterFirstPoll) await new Promise((r) => setTimeout(r, pollMs).unref());
-      while (true) {
+      while (!stale()) {
         const calls = new Set([...started.values()].filter((c) => c.runId === runId));
         const reservation = reservations.get(runId);
         // its completion came (or the call was lost): nothing is held any more
         if (calls.size === 0 && reservation === undefined) return;
         const expired = now() - since >= CHECK_BASH_TIMEOUT_MS;
-        if (!expired && (await reading(runId))) {
+        const alive = !expired && (await reading(runId));
+        if (stale()) return;
+        if (alive) {
           sawAlive = true;
           gone = 0;
         } else if (expired || (!sawAlive && calls.size === 0) || ++gone > 1) {
@@ -301,7 +313,7 @@ export function createCheckRecorder(d: CheckRecorderDeps): CheckRecorder {
         await new Promise((r) => setTimeout(r, pollMs).unref());
       }
     } finally {
-      watched.delete(runId);
+      if (!stale()) watched.delete(runId);
     }
   };
   return {
@@ -403,9 +415,10 @@ export function createCheckRecorder(d: CheckRecorderDeps): CheckRecorder {
           call.timedOut = true;
           noteDrop(key.runId, "timeout", call.matched, call.head, call.command);
         }
-        void watch(key.runId);
+        if (!call?.cancelled) void watch(key.runId);
         return;
       }
+      if (call?.cancelled) return;
       const held = reservations.get(key.runId);
       if (
         held !== undefined &&
@@ -461,6 +474,16 @@ export function createCheckRecorder(d: CheckRecorderDeps): CheckRecorder {
       }
       for (const call of started.values()) if (call.runId === runId) forget(call, "turn-ended");
       reservations.delete(runId);
+    },
+    interrupted(runId) {
+      for (const call of [...started.values()])
+        if (call.runId === runId) {
+          call.cancelled = true;
+          forget(call, "turn-ended");
+        }
+      reservations.delete(runId);
+      // the next admission starts a watcher of its own, with its own clock and process looks
+      watched.delete(runId);
     },
     lost(runId, command) {
       if (reservations.get(runId)?.command === command) reservations.delete(runId);

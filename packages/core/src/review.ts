@@ -218,6 +218,8 @@ export const REVIEW_DIFF_MAX = 1024 * 1024;
 export const REVIEW_DIFF_MAX_BUFFER = 64 * 1024 * 1024;
 export const scratchName = (seatId: string, reviewId: number): string =>
   `${seatId}-review-${reviewId}`;
+/** A `scratchName` folder: its trailing number is a review id, never a ticket number. */
+export const isScratchName = (name: string): boolean => /-review-\d+$/.test(name);
 export const REVIEW_NOT_WANTED = "the review is no longer wanted";
 export const notReviewSeatText = (call: string): string => `${call} is not a review seat`;
 export const DIFF_CUT_LINE = "\n[cut at 1 MiB: read the changed files for the rest]\n";

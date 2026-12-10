@@ -6,8 +6,8 @@
  */
 import type { Dirent } from "node:fs";
 import { readdir, realpath, rm, stat } from "node:fs/promises";
-import { join, resolve, sep } from "node:path";
-import type { Run } from "@mc/core";
+import { basename, join, resolve, sep } from "node:path";
+import { isScratchName, type Run, scratchName } from "@mc/core";
 import type { CcConfig } from "../config.ts";
 import { CheckoutError, removeCheckout } from "../runtime/checkouts.ts";
 import { crewGit } from "../runtime/git.ts";
@@ -197,14 +197,16 @@ export function createCrewTidy(deps: CrewTidyDeps): CrewTidyCycle {
 
   /** The ticket number of a crew worktree: from its branch (`feature/2486-...`), else its folder (`guido-1-2486`). */
   const worktreeTicket = (path: string, branch: string | null): number | null => {
+    const folder = basename(path);
     const m =
-      /^[a-z]+\/(\d+)(?:-|$)/.exec(branch ?? "") ?? /-(\d+)$/.exec(path.split(sep).pop() ?? "");
+      /^[a-z]+\/(\d+)(?:-|$)/.exec(branch ?? "") ??
+      (isScratchName(folder) ? null : /-(\d+)$/.exec(folder));
     return m === null ? null : Number(m[1]);
   };
 
   /**
-   * Worktrees in the crew's folder that no seat, live run, set-aside run or start owns. One whose
-   * ticket is closed is removed (clean only; its branch is the local prune's); any other is said once
+   * Worktrees in the crew's folder that no seat, live run, set-aside run, review or start owns. One
+   * whose ticket is closed is removed (clean only; its branch is the local prune's); any other is said once
    * in a hub event, never on every pass. Returns the paths removed.
    */
   async function removeUnowned(): Promise<string[]> {
@@ -230,6 +232,13 @@ export function createCrewTidy(deps: CrewTidyDeps): CrewTidyCycle {
             const w = run.loop?.hold?.worktree;
             if (run.endedAt === null && w != null) owned.add(resolve(w));
           }
+          // a review's worktree is known by its name; one that has reported may still have its run
+          const reviews = new Set(
+            [
+              ...deps.store.reviewsIn(["queued", "starting", "running"]),
+              ...deps.store.reviewsWithLiveRun(),
+            ].map((r) => scratchName(r.seatId, r.id)),
+          );
           for (const block of listed.split("\n\n")) {
             const lines = block.split("\n");
             const path = lines.find((l) => l.startsWith("worktree "))?.slice("worktree ".length);
@@ -242,6 +251,7 @@ export function createCrewTidy(deps: CrewTidyDeps): CrewTidyCycle {
                 ?.slice("branch refs/heads/".length) ?? null;
             if (
               owned.has(resolve(path)) ||
+              reviews.has(basename(path)) ||
               (branch !== null &&
                 deps.store
                   .runsActiveSince(Number.MAX_SAFE_INTEGER)
