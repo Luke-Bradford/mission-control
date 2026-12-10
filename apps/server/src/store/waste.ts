@@ -52,11 +52,20 @@ export function wasteQueries(db: DatabaseSync) {
       ) as unknown as { repoId: string; n: number; title: string }[];
     },
 
-    /** Tickets closed at or after `since`, by repo. */
+    /**
+     * Tickets closed at or after `since`, by repo: closed on GitHub in any column (a duplicate or
+     * not-planned close never reaches Done), even if since reopened, or seen moving to Done, each
+     * counted once. The flow rows also keep a ticket whose card has left the board.
+     */
     ticketsClosed(since: number): Map<string, number> {
       return new Map(
         all(
-          "SELECT repo_id, COUNT(*) AS n FROM flow_issues WHERE done_at >= ? GROUP BY repo_id",
+          `SELECT repo_id, COUNT(*) AS n FROM (
+             SELECT repo_id, number FROM flow_issues WHERE done_at >= ?
+             UNION
+             SELECT repo_id, issue_number FROM board_items WHERE closed_at >= ?
+           ) GROUP BY repo_id`,
+          since,
           since,
         ).map((r) => [r.repo_id as string, r.n as number]),
       );

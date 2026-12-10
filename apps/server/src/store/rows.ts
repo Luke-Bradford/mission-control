@@ -140,6 +140,8 @@ export const toBoardItem = (r: Row): BoardItem => ({
   milestone: r.milestone as string | null,
   size: r.size as string | null,
   closed: r.closed === 1,
+  // the column keeps a reopened issue's last close; the card carries it only while closed
+  ...(r.closed === 1 && typeof r.closed_at === "number" ? { closedAt: r.closed_at } : {}),
   prioritySource: r.priority_source as BoardItem["prioritySource"],
   createdAt: r.created_at as number,
   itemId: r.item_id as string | null,

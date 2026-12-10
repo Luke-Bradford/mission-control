@@ -100,6 +100,42 @@ describe("the AUDIT pack", () => {
     expect(pack.previous).toBeNull();
   });
 
+  it("counts a ticket GitHub closed without a move to Done as closed, once, within the week", () => {
+    const closed = (n: number, status: string, closedAt: number) => ({
+      ...card(n, status, NOW - 20 * 24 * HOUR),
+      closed: true,
+      closedAt,
+    });
+    store.replaceBoard("mc", [
+      closed(1, "Backlog", NOW - HOUR), // closed as a duplicate, never in Done
+      closed(2, "Done", NOW - HOUR), // moved to Done too
+      closed(3, "Backlog", NOW - 8 * 24 * HOUR), // closed before the window
+      card(4, "Backlog", NOW - 20 * 24 * HOUR),
+    ]);
+    store.replaceFlow(
+      "mc",
+      [{ repoId: "mc", number: 2, size: null, startAt: null, doneAt: NOW - HOUR }],
+      [],
+    );
+    const pack = JSON.parse(
+      buildAuditPack({ config: auditConfig(), store, busy: [], now: NOW, seatId: SEAT }),
+    );
+    expect(pack.flow.ticketsClosed).toBe(2);
+  });
+
+  it("still counts a close within the week after the ticket is reopened", () => {
+    const open = card(1, "Backlog", NOW - 20 * 24 * HOUR);
+    store.replaceBoard("mc", [{ ...open, closed: true, closedAt: NOW - HOUR }]);
+    expect(store.replaceBoard("mc", [open])).toBe(true);
+    // the next poll of the same open card changes nothing
+    expect(store.replaceBoard("mc", [open])).toBe(false);
+    expect(store.board("mc")[0]?.closedAt).toBeUndefined();
+    const pack = JSON.parse(
+      buildAuditPack({ config: auditConfig(), store, busy: [], now: NOW, seatId: SEAT }),
+    );
+    expect(pack.flow.ticketsClosed).toBe(1);
+  });
+
   it("marks the role-prompts lens not applicable on a repo that is not the hub's, applicable on the hub's own", () => {
     const pack = (hubRepo: string) =>
       JSON.parse(

@@ -509,6 +509,8 @@ export interface BoardItem {
   size: string | null;
   /** The issue's own state on GitHub; the project's Status can disagree with it. */
   closed: boolean;
+  /** When GitHub closed the issue, whatever its column; absent while open (or stored before the field). */
+  closedAt?: number;
   /** Where `priority` came from: the project's Priority field, a `p0`-`p3` label, or nothing. */
   prioritySource: "field" | "label" | null;
   /** When the issue was opened on GitHub. */

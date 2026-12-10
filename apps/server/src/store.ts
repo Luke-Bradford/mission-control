@@ -1686,14 +1686,17 @@ export class Store {
       );
       const columns = `title, status, state, labels, priority, updated_at, url, stage, owner, parent,
            sub_done, sub_total, blocked_by, milestone, size, closed, priority_source, created_at,
-           item_id, project_id, assignees, author, after_deps, defect_refs`;
+           item_id, project_id, assignees, author, after_deps, defect_refs, closed_at`;
       const names = columns.split(",").map((c) => c.trim());
+      // A reopened issue has no close time on GitHub; the last one is kept for the closed count.
+      const next = (c: string) =>
+        c === "closed_at" ? `COALESCE(excluded.${c}, ${c})` : `excluded.${c}`;
       const ins = this.statement(
         `INSERT INTO board_items (repo_id, issue_number, ${columns})
          VALUES (?, ?, ${names.map(() => "?").join(", ")})
          ON CONFLICT(repo_id, issue_number) DO UPDATE SET
-           ${names.map((c) => `${c} = excluded.${c}`).join(", ")}
-         WHERE (${names.map((c) => `${c} IS NOT excluded.${c}`).join(" OR ")})`,
+           ${names.map((c) => `${c} = ${next(c)}`).join(", ")}
+         WHERE (${names.map((c) => `${c} IS NOT ${next(c)}`).join(" OR ")})`,
       );
       const seen = new Set<number>();
       for (const i of items) {
@@ -1728,6 +1731,7 @@ export class Store {
             ? JSON.stringify(i.after)
             : null,
           i.defectRefs ? JSON.stringify(i.defectRefs) : null,
+          i.closedAt ?? null,
         );
         if (Number(written.changes) > 0) changed = true;
         if (old !== undefined && (old.status !== i.status || Boolean(old.closed) !== i.closed))
