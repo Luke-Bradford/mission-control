@@ -62,6 +62,8 @@ const SUBMIT_RETRIES = 3;
  * after the send (a recap line above it), so an empty prompt is looked at for about three minutes.
  */
 const SUBMIT_LATE_GAPS = [10, 20, 30];
+/** How far apart, in gaps, the hub tries a message it gave up on (#2605): a minute. */
+const SUBMIT_AGAIN_GAPS = 20;
 /**
  * A single line longer than this is written to a message file like a multi-line one: Claude can
  * show a long paste as `[Pasted text …]`, and the hub could no longer tell its own line on the prompt.
@@ -1739,8 +1741,9 @@ function createCmuxDriver(
    * screen or a recap line (#2532). The watch looks on, apart from the queue, for a few minutes, and
    * ends early only on two such looks in a row with Claude's transcript grown since the send, or once
    * the hub has typed another message (which it types only onto an empty prompt). The line still
-   * there at the last look or after every Enter, or never seen taken, is logged and FLIGHT is told.
-   * Every end is logged, so a stuck seat is never silent.
+   * there at the last look or after every Enter, or never seen taken, is logged, FLIGHT is told and
+   * the hub goes on trying once a minute (`tryAgain`). Every end is logged, so a stuck seat is never
+   * silent.
    */
   async function submitted(
     text: string,
@@ -1786,7 +1789,7 @@ function createCmuxDriver(
           if (dialogOpen(screen)) {
             log(`${who}: the watch on the hub's message ended: a dialog is still open`);
             // the line gone from the prompt means Claude took it and is asking: only a line still there is unsent
-            if (promptState(screen, text) === "ours") i.unsent?.(text);
+            if (promptState(screen, text) === "ours") giveUp(text, mine);
             return;
           }
         }
@@ -1818,7 +1821,7 @@ function createCmuxDriver(
         log(
           `${who}: the hub's message is still unsent on the prompt line after ${enters + 1} Enters`,
         );
-        i.unsent?.(text);
+        giveUp(text, mine);
         return;
       }
       log(`${i.name}: the message is still on the prompt line; pressing Enter again`);
@@ -1834,7 +1837,44 @@ function createCmuxDriver(
         ? `${who}: the prompt no longer shows the hub's message, but Claude's transcript has nothing since it was typed`
         : `${who}: the hub could not see the prompt take its message`,
     );
+    giveUp(text, mine);
+  }
+
+  /** FLIGHT is told, and the later tries run apart from the queue. */
+  function giveUp(text: string, mine: number): void {
     i.unsent?.(text);
+    void tryAgain(text, mine);
+  }
+
+  /**
+   * Whatever dropped the Enters can pass (#2605): once a minute, for as long as the session lasts,
+   * the prompt is read, and Enter pressed only while it shows the hub's own message, whole, with no
+   * dialog open. Ends once the line is taken (as `submitted` judges it) or the hub has typed another.
+   */
+  async function tryAgain(text: string, mine: number): Promise<void> {
+    const gap = i.submitCheckMs ?? SUBMIT_CHECK_MS;
+    const who = `${i.name}: run ${i.runId ?? "unknown"}`;
+    let goneBefore = false;
+    for (;;) {
+      // the long wait wakes for a close
+      for (let n = 0; n < SUBMIT_AGAIN_GAPS && alive && !closing; n++) await sleep(gap);
+      if (!alive || closing || typed !== mine) return;
+      try {
+        const screen = await i.cmux.readScreen(workspace);
+        if (dialogOpen(screen)) continue;
+        const seen = promptState(screen, text);
+        if (seen === "other" && goneBefore && growth > 0) {
+          log(`${who}: the watch on the hub's message ended: the prompt no longer shows it`);
+          return;
+        }
+        goneBefore = seen === "other";
+        if (seen !== "ours") continue;
+        log(`${who}: the message is still on the prompt line; pressing Enter again`);
+        await i.cmux.sendKey(workspace, "enter");
+      } catch (e) {
+        log(`${who}: could not try the message again: ${e instanceof Error ? e.message : e}`);
+      }
+    }
   }
 
   /** cmux owns its send child until its paste has settled; close waits for it. */
