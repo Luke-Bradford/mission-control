@@ -221,10 +221,7 @@ describe("Codex refusal records", () => {
     const secret = "hub-secret-0123456789abcdef";
     const h = withSecrets(async () => [secret]);
     // the secret straddles the excerpt's cut: redacting afterwards would keep its first half
-    for (const command of [
-      `git commit -m ${secret}`,
-      `git commit -m ${"x".repeat(170)} ${secret}`,
-    ])
+    for (const command of [`git commit -m ${secret}`, `git commit -m ${"x".repeat(170)} ${secret}`])
       expect(await h.approve(commandRequest(command), undefined, signal())).toBe("decline");
     expect(h.record).toHaveBeenNthCalledWith(
       1,

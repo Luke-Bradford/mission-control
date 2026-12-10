@@ -2587,8 +2587,7 @@ export function guardDecision(
     if (launched !== null) backgrounded = true;
     if (suite !== null) lock ??= suite;
   }
-  if (gitEnvDenied)
-    return deny("git-env", `git environment override. ${gitInsteadText(gitRead)}`);
+  if (gitEnvDenied) return deny("git-env", `git environment override. ${gitInsteadText(gitRead)}`);
   if (githubDenied !== null) return deny("gh-cli", githubDenied);
   if (lock === null) return { kind: "allow" };
   // a suite that keeps running after its call returns holds the lock until the seat's turn ends

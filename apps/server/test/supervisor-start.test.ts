@@ -4113,9 +4113,12 @@ import(${JSON.stringify(fixture)});
 
   it("redacts the hub's configured secrets in a Codex refusal record", async () => {
     const secret = "hub-secret-0123456789abcdef";
-    const { sup } = codex({ command: `git commit -m ${secret}` }, undefined, undefined, async () => [
-      secret,
-    ]);
+    const { sup } = codex(
+      { command: `git commit -m ${secret}` },
+      undefined,
+      undefined,
+      async () => [secret],
+    );
     sup.start();
     const { runId } = await sup.startRun("guido-1", 42);
     await untilCodex(() => expect(decision()).toBe("decline"));
