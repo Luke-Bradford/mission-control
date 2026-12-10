@@ -880,6 +880,108 @@ describe("POST /api/guard/check", () => {
       expect(await run(command), command).toContain("git directory outside worktree");
   });
 
+  // #2606: the shapes counted from the transcripts of 3 to 10 Dec, each inside the seat's worktree
+  describe("the git reads seats were refused most", () => {
+    let run: (command: string, cwd?: string) => Promise<string>;
+    beforeEach(() => {
+      execFileSync("git", ["init", "-q", dir]);
+      mkdirSync(join(dir, "apps/server/src"), { recursive: true });
+      mkdirSync(join(dir, "apps/server/test"), { recursive: true });
+      store.setSeatSession({
+        seatId: "guido-1",
+        runId: null,
+        cliSessionId: null,
+        state: "idle",
+        reason: null,
+        worktree: dir,
+        updatedAt: NOW,
+      });
+      run = async (command, cwd = dir) => (await check(tokA, { ...bash("t", command), cwd })).body;
+    });
+
+    it("allows a cd to the seat's own worktree followed by ;", async () => {
+      for (const command of [
+        `cd ${dir}; git log --oneline -5`,
+        `cd ${dir}; git status --short; git diff --stat`,
+        `cd ${dir}; git diff HEAD~1 | head -50`,
+      ]) {
+        expect(await run(command), command).toBe("{}");
+        // the shell keeps an earlier call's cd, so it may start in a subfolder
+        expect(await run(command, join(dir, "apps/server")), command).toBe("{}");
+      }
+    });
+
+    it("allows a cd into a folder of the worktree, however the line goes on", async () => {
+      for (const command of [
+        "cd apps/server; git log --oneline -5",
+        "cd apps/server\ngit status",
+        "cd apps/server && ls; git diff --stat",
+        "cd apps/server && ls || true\ngit log -1",
+        `cd ${dir}/apps/server; ls | head; git status`,
+        `cd apps/server; ls; cd ${dir}; git status`,
+      ])
+        expect(await run(command), command).toBe("{}");
+    });
+
+    it("keeps a cd that leaves the worktree refused", async () => {
+      for (const command of [
+        `cd ${dir}/..; git status`,
+        "cd /; git log",
+        "cd ..; git log",
+        "cd apps/..; git log",
+        "cd ~; git log",
+        'cd "$OTHER"; git log',
+        "cd; git log",
+        "cd -; git log",
+        "cd apps; cd /; git log",
+        "cd /; cd apps; git log",
+        "export CDPATH=/; cd tmp; git log",
+        // the cd may fail, leaving git where the shell started
+        "cd apps/server; git -C ../.. log",
+      ])
+        expect(await run(command), command).toContain("git directory outside worktree");
+    });
+
+    it("allows git diff pathspecs and ranges that stay in the worktree", async () => {
+      for (const command of [
+        "git diff HEAD~1 HEAD -- apps/server/src ':!*.test.ts'",
+        "git diff --name-only $m^1...$m^2",
+        `git diff --stat ${"$"}{m}^1..${"$"}{m}^2`,
+        "git diff --stat origin/main...HEAD -- 'apps/server/test/*'",
+        "git diff -- ':(exclude)apps/*'",
+      ])
+        expect(await run(command), command).toBe("{}");
+    });
+
+    it("keeps git diff paths that can leave the worktree refused", async () => {
+      for (const command of [
+        "git diff -- '/etc/*' /dev/null",
+        "git diff -- '../*'",
+        "git diff -- 'apps/../../*'",
+        "git diff -- apps/.*/x",
+        "git diff -- '~/*'",
+        "git diff -- $OTHER /dev/null",
+        "git diff $a $b",
+        "git diff $a^1 /etc/hosts",
+        "git diff ':!../x'",
+        "git diff /etc/hosts /dev/null",
+        "cd apps/server; git diff ../../x ../../y",
+      ])
+        expect(await run(command), command).toContain("git diff path outside worktree");
+    });
+
+    it("keeps git inside another command refused, and names what to run instead", async () => {
+      for (const command of [
+        "npx biome check --write $(git diff --name-only)",
+        "pnpm exec biome check --write $(git diff --name-only)",
+      ]) {
+        const body = await run(command);
+        expect(body, command).toContain("git inside a command wrapper");
+        expect(body, command).toContain("Instead run `git diff --name-only …` on its own");
+      }
+    });
+  });
+
   it("records the refused command with secrets redacted and its length capped", async () => {
     const a = await build({ knownSecrets: async () => ["hub-secret-0123456789abcdef"] });
     try {

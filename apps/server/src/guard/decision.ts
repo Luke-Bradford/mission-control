@@ -137,20 +137,6 @@ export function crewGuardDecision(
               }
               return codexReadAllowed(isAbsolute(path) ? path : `${cwd}/${path}`, worktree);
             },
-      gitCdStays:
-        worktree === undefined
-          ? undefined
-          : (path) => {
-              // `..` is refused: the shell follows it by name, `realpath` through symlinks.
-              if (path !== "." && (!isAbsolute(path) || path.split("/").includes("..")))
-                return false;
-              try {
-                const cwd = commandCwd ?? worktree;
-                return realpathSync.native(resolve(cwd, path)) === realpathSync.native(cwd);
-              } catch {
-                return false;
-              }
-            },
       mcTools,
       repo: "dev",
       flightPowers: flightPowersOf(config, repoId),
