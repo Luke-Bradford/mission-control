@@ -18,7 +18,8 @@ describe("roles/FLIGHT.md", () => {
       .split("\n")
       .flatMap((line) => line.split(/(?<=\.)\s+/))
       .filter((sentence) => /controller/i.test(sentence));
-    expect(sentences.some((s) => /There is no controller/.test(s))).toBe(true);
+    expect(sentences.some((s) => /^You are the controller\b/.test(s))).toBe(true);
+    expect(role).not.toContain("There is no controller");
     expect(sentences.filter((s) => WAITS_ON_CONTROLLER.test(s))).toEqual([]);
   });
 
