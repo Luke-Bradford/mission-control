@@ -1894,7 +1894,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     return now() - reported <= REPORTED_EXIT_WINDOW_MS;
   }
 
-  /** A hub message stayed unsent on a seat's prompt line through every Enter: FLIGHT hears of it (#2425). */
+  /** A hub message stayed unsent on a seat's prompt line through every quick Enter: FLIGHT hears of it (#2425). */
   function unsentToFlight(seatId: string, runId: string, ticket: string | null) {
     return () => {
       const flight = flightSeat(config)?.seat;
@@ -1906,7 +1906,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         to: flight.id,
         ticket,
         ref: ticket,
-        text: `${seatId}: run ${runId}'s Claude may have the hub's message unsent on its prompt line: after several Enters the hub could not see it go. If it is still there, the seat waits until someone presses Enter in its workspace.`,
+        text: `${seatId}: run ${runId}'s Claude may have the hub's message unsent on its prompt line: after several Enters the hub could not see it go. While it is still there and no dialog is open, the hub presses Enter again once a minute. If a dialog is open in its workspace, the hub calls you with it: answer it with answer_dialog.`,
       });
     };
   }

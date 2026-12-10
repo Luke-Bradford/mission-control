@@ -76,6 +76,13 @@ describe("fixText class and self-review steps", () => {
     expect(fixText(base)).not.toContain("BLOCKING or WARNING");
     expect(fixText({ ...base, repoBot: true })).toContain("BLOCKING or WARNING");
   });
+  it("asks for the self-review before the rework push where RETRO reviews", () => {
+    const step = "each line of the ticket's ## Done when is delivered";
+    const text = fixText(base);
+    expect(text).toContain(step);
+    expect(text.indexOf(step)).toBeLessThan(text.indexOf("then call mc report_evidence"));
+    expect(fixText({ ...base, repoBot: true })).not.toContain(step);
+  });
 });
 
 describe("fixText", () => {

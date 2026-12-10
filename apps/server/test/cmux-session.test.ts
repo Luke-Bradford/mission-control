@@ -781,6 +781,86 @@ describe("startCmuxSession", () => {
       await h.session.close();
     });
 
+    it("tries again later and gets the line sent once Claude takes an Enter (#2605)", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      // the paste's own Enter and the three quick ones are dropped, and so is the first later one
+      const { cmux, shown } = promptCmux((n) => n > 5);
+      const logs: string[] = [];
+      const unsent: string[] = [];
+      const h = start({ cmux, log: (m) => logs.push(m), unsent: (t) => unsent.push(t) });
+      await h.session.ready;
+      h.session.send("hello there, a hub message");
+      await wait(() => shown.submitted.length === 1, 5000);
+      expect(shown.enters).toBe(6);
+      expect(unsent).toEqual(["hello there, a hub message"]);
+      await wait(() => logs.some((m) => m.includes("prompt no longer shows it")), 5000);
+      expect(shown.enters).toBe(6);
+      await h.session.close();
+    });
+
+    it("presses no later Enter under a dialog, and sends the line once the dialog has gone (#2605)", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const text = "hello there, a hub message";
+      const { cmux, shown } = promptCmux((n) => n > 1);
+      const rule = "─".repeat(40);
+      const read = cmux.readScreen;
+      let notice = true;
+      cmux.readScreen = async (ws, lines) =>
+        notice
+          ? `${rule}\n❯ ${text}\n${rule}\n Allow this?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel\n`
+          : read(ws, lines);
+      const unsent: string[] = [];
+      const h = start({ cmux, unsent: (t) => unsent.push(t) });
+      await h.session.ready;
+      h.session.send(text);
+      await wait(() => unsent.length === 1);
+      // long enough for a later look
+      await new Promise((r) => setTimeout(r, 600));
+      expect(shown.enters).toBe(1);
+      notice = false;
+      await wait(() => shown.submitted.length === 1, 5000);
+      expect(shown.enters).toBe(2);
+      await h.session.close();
+    });
+
+    it("reports a dialog over the unsent line though cmux says idle, so FLIGHT's one answer gets the line sent (#2605)", async () => {
+      patch((s) => {
+        s.claudePid = ALIVE;
+      });
+      const text = "hello there, a hub message";
+      const { cmux, shown } = promptCmux((n) => n > 1);
+      const rule = "─".repeat(40);
+      const read = cmux.readScreen;
+      let notice = true;
+      cmux.readScreen = async (ws, lines) =>
+        notice
+          ? `${rule}\n❯ ${text}\n${rule}\n Our privacy terms changed.\n ❯ 1. Continue\n   2. Read them\n\n Esc to cancel\n`
+          : read(ws, lines);
+      // while the notice is up it takes the Enter, and only a forced key reaches it
+      const sendKey = cmux.sendKey;
+      cmux.sendKey = async (ws, key, force) => {
+        if (!notice) return sendKey(ws, key);
+        if (force && key === "enter") notice = false;
+      };
+      const h = start({ cmux });
+      await h.session.ready;
+      h.session.send(text);
+      const asked = () => h.events.flatMap((e) => (e.kind === "needs-input" ? [e.dialog] : []));
+      await wait(() => asked().length > 0, 5000);
+      const dialog = asked()[0];
+      if (dialog === undefined) throw new Error("no dialog reported");
+      expect(shown.submitted).toEqual([]);
+      await answerCmuxDialog(cmux, h.workspace(), { option: 1, dialog: cmuxDialogId(dialog) });
+      await wait(() => shown.submitted.length === 1, 5000);
+      expect(shown.submitted).toEqual([text]);
+      expect(h.events.some((e) => e.kind === "exit")).toBe(false);
+      await h.session.close();
+    });
+
     it("never submits an operator's own draft", async () => {
       patch((s) => {
         s.claudePid = ALIVE;
