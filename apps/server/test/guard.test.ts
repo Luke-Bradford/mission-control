@@ -983,6 +983,17 @@ describe("POST /api/guard/check", () => {
       }
     });
 
+    it("tells a seat refused for a word git diff cannot be checked on how to write it", async () => {
+      for (const command of ["git diff apps/*.ts", "git diff HEAD@{1}", "git diff -- '~/*'"]) {
+        const body = await run(command);
+        expect(body, command).toContain("git diff path outside worktree");
+        expect(body, command).toContain("put a file pattern after `--`");
+        expect(body, command).toContain("git diff HEAD~1 -- 'apps/*.ts'");
+      }
+      // the form the refusal names is one the guard allows
+      expect(await run("git diff HEAD~1 -- 'apps/*.ts'")).toBe("{}");
+    });
+
     it("keeps git inside another command refused, and names what to run instead", async () => {
       for (const command of [
         "npx biome check --write $(git diff --name-only)",
