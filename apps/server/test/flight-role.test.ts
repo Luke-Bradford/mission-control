@@ -3,10 +3,20 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-const role = readFileSync(
-  join(dirname(fileURLToPath(import.meta.url)), "../../../roles/FLIGHT.md"),
-  "utf8",
-);
+const roles = join(dirname(fileURLToPath(import.meta.url)), "../../../roles");
+const role = readFileSync(join(roles, "FLIGHT.md"), "utf8");
+const readme = readFileSync(join(roles, "README.md"), "utf8");
+
+describe("roles/README.md", () => {
+  it("lists FLIGHT as a writer, apart from its built-in mode", () => {
+    const row = readme.split("\n").find((line) => line.startsWith("| **FLIGHT** |"));
+    expect(row?.split("|")[4]?.trim()).toBe("writer");
+    expect(readme).toContain("**Mode** is how the seat works in practice");
+    expect(readme).toContain(
+      "FLIGHT is a writer because it commits and pushes, but its built-in `mode` is `read-only`",
+    );
+  });
+});
 
 /** A sentence that waits on a controller's say-so: an approval, an independent check, a wait. */
 const WAITS_ON_CONTROLLER =
@@ -18,7 +28,8 @@ describe("roles/FLIGHT.md", () => {
       .split("\n")
       .flatMap((line) => line.split(/(?<=\.)\s+/))
       .filter((sentence) => /controller/i.test(sentence));
-    expect(sentences.some((s) => /There is no controller/.test(s))).toBe(true);
+    expect(sentences.some((s) => /^You are the controller\b/.test(s))).toBe(true);
+    expect(role).not.toContain("There is no controller");
     expect(sentences.filter((s) => WAITS_ON_CONTROLLER.test(s))).toEqual([]);
   });
 
