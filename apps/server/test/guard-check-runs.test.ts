@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CHECK_BASH_TIMEOUT_MS } from "@mc/core";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   type CloneState,
   checksRun,
@@ -610,6 +610,61 @@ describe("why the recorder dropped a check call", () => {
     expect(r.pending("r1")).toEqual([]);
     expect(await r.admit?.(key("t3"), "pnpm -s vitest run a.test.ts")).toBeNull();
     expect(await r.admit?.({ runId: "r2", toolUseId: "o" }, TYPES)).toBeNull();
+  });
+
+  describe("what an interrupted call still has in flight leaves its replacement alone", () => {
+    /** A recorder whose process reads answer only when the test says so. */
+    const controlled = (pollMs: number) => {
+      const reads: ((alive: boolean) => void)[] = [];
+      const r = createCheckRecorder({
+        store: { addCheckRun: (row) => void rows.push(row) },
+        checks: async () => [...CHECKS, RELATED],
+        state: async () => state,
+        worktree: async () => "/work/trees/guido-1-9",
+        processAlive: () => new Promise<boolean>((resolve) => void reads.push(resolve)),
+        pollMs,
+      });
+      const key = (id: string) => ({ runId: "r1", toolUseId: id });
+      const start = async (id: string) => {
+        expect(await r.admit?.(key(id), RELATED)).toBeNull();
+        await r.begin(key(id), RELATED);
+      };
+      /** Interrupts t1, then starts the same check again as t2. */
+      const replace = async () => {
+        r.interrupted?.("r1");
+        await start("t2");
+      };
+      const replacementHeld = async () => {
+        expect(r.pending("r1")).toEqual([RELATED]);
+        expect(await r.admit?.(key("t3"), RELATED)).toBe(RELATED);
+      };
+      return { r, reads, key, start, replace, replacementHeld };
+    };
+
+    it("when the old watcher's process read comes back", async () => {
+      const { reads, start, replace, replacementHeld } = controlled(5);
+      await start("t1");
+      await vi.waitFor(() => expect(reads).toHaveLength(1));
+      reads[0]?.(false); // one look with no process: the next one would free the checkout
+      await vi.waitFor(() => expect(reads).toHaveLength(2));
+      await replace();
+      reads[1]?.(false);
+      await new Promise((done) => setTimeout(done, 30));
+      await replacementHeld();
+    });
+
+    it("when the old call's completion was still reading the process", async () => {
+      // a poll this long keeps the watchers asleep: the only read is the completion's
+      const { r, reads, key, start, replace, replacementHeld } = controlled(1_000_000);
+      await start("t1");
+      const ended = r.end(key("t1"), false, null);
+      await vi.waitFor(() => expect(reads).toHaveLength(1));
+      await replace();
+      reads[0]?.(false);
+      await ended;
+      await replacementHeld();
+      expect(rows).toEqual([]);
+    });
   });
 
   describe("a check whose tool handed back before its process ended", () => {
