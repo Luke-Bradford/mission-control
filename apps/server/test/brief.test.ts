@@ -104,11 +104,43 @@ const input: BriefInput = {
 };
 
 const WRITER_CLOSE =
-  "Commit with the mc commit tool, never git. When the ticket's work is done and committed, call mc report_evidence with a short note of what changed and how to deploy it and one doneWhen entry for each line of the ticket's ## Done when (met with its evidence, a test name, a file or a measurement; or not met with the reason). Mission Control refuses a report that leaves a line out. Mission Control pushes, opens the draft PR and runs CI; it messages you if CI fails. For a review comment, fix it, commit, and report again. Fix the whole class of each finding across the full diff, not only the cited line: for a nullable column, check every nullable column; for an aggregate, every aggregate. Write package names without the @ (mc/core, not @mc/core); a bare @name reads as a mention and is refused. Ask FLIGHT with mc ask_flight only for a decision you cannot make. Call FLIGHT with mc call_flight { reason, ref } when you are blocked on something outside your area, need a decision you cannot make, or dispute a finding; it wakes within 5 minutes.";
+  "Commit with the mc commit tool, never git. Before every call to mc report_evidence, which makes Mission Control push, review your full diff: each line of the ticket's ## Done when is delivered, each changed behaviour has a test, and each review finding's class is fixed across the whole diff. When the ticket's work is done and committed, call mc report_evidence with a short note of what changed and how to deploy it and one doneWhen entry for each line of the ticket's ## Done when (met with its evidence, a test name, a file or a measurement; or not met with the reason). Mission Control refuses a report that leaves a line out. Mission Control pushes, opens the draft PR and runs CI; it messages you if CI fails. For a review comment, fix it, commit, and report again. Fix the whole class of each finding across the full diff, not only the cited line: for a nullable column, check every nullable column; for an aggregate, every aggregate. Write package names without the @ (mc/core, not @mc/core); a bare @name reads as a mention and is refused. Ask FLIGHT with mc ask_flight only for a decision you cannot make. Call FLIGHT with mc call_flight { reason, ref } when you are blocked on something outside your area, need a decision you cannot make, or dispute a finding; it wakes within 5 minutes.";
 const READONLY_CLOSE =
   "You read and report; you cannot commit, push or open PRs. Ask FLIGHT with mc ask_flight if you need a decision. Call FLIGHT with mc call_flight { reason, ref } when you are blocked on something outside your area, need a decision you cannot make, or dispute a finding; it wakes within 5 minutes. Reply with your findings, starting with DONE.";
 const OLD_CLOSE =
   "Commit locally with clear messages; do not push, open PRs or comment on GitHub. When your checks pass, reply with a short summary that starts with DONE.";
+
+describe("the RETRO repo self-review", () => {
+  const SELF_REVIEW =
+    "Before every call to mc report_evidence, which makes Mission Control push, review your full diff: each line of the ticket's ## Done when is delivered, each changed behaviour has a test, and each review finding's class is fixed across the whole diff.";
+
+  it("is in a writer's brief, ahead of the report, only where RETRO reviews", () => {
+    const brief = ticketBrief(input);
+    expect(brief).toContain(SELF_REVIEW);
+    expect(brief.indexOf(SELF_REVIEW)).toBeLessThan(brief.indexOf("call mc report_evidence with"));
+    expect(ticketBrief({ ...input, repoBot: true })).not.toContain(SELF_REVIEW);
+    expect(ticketBrief({ ...input, mode: "read-only" })).not.toContain(SELF_REVIEW);
+  });
+
+  it("is in a fresh session's brief too", () => {
+    const fresh = {
+      call: "GUIDO-1",
+      here: "backend developer",
+      repo: "o/mc",
+      issue: 42,
+      title: "t",
+      body: "b",
+      bodyNote: null,
+      branch: "feature/42",
+      why: "context" as never,
+      findings: [],
+      runNotes: null,
+      lessons: [],
+    };
+    expect(freshBrief(fresh)).toContain(SELF_REVIEW);
+    expect(freshBrief({ ...fresh, repoBot: true })).not.toContain(SELF_REVIEW);
+  });
+});
 
 describe("ticketBrief path grant", () => {
   it("names the files FLIGHT approved beyond the area, and only when there are some", () => {
