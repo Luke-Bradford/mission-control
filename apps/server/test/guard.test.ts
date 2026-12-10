@@ -832,6 +832,8 @@ describe("POST /api/guard/check", () => {
       `${GUARD_RULES["git-env"]}: git directory outside worktree. ${gitInsteadText("log")}`,
     );
     expect(store.guardHits(0).map((h) => h.command)).toEqual(["git -C .. log"]);
+    // a restricted seat's Read stops at its worktree too, so the text must not send it there
+    expect(reason(refused.body)).not.toMatch(/\bRead\b/);
     expect((await check(tokA, bash("inside", "git -C . log --oneline -3"))).body).toBe("{}");
   });
 

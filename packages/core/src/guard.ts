@@ -45,7 +45,7 @@ export const GUARD_COMMAND_MAX = 500;
 
 /** What a seat is told to run after a `git-env` refusal. `sub` is a known git subcommand. */
 export const gitInsteadText = (sub: string | null): string =>
-  `Instead run \`git ${sub ?? "log"} …\` on its own: your shell already starts in your worktree, so use no cd, -C, -c, GIT_ variable or wrapper. Open a file outside your worktree with Read`;
+  `Instead run \`git ${sub ?? "log"} …\` on its own: your shell already starts in your worktree, so use no cd, -C, -c, GIT_ variable or wrapper. Git reads only your own worktree and its history`;
 
 /** One recorded refusal. Codex includes a bounded command or file-path excerpt in `text`. */
 export interface GuardHit {
