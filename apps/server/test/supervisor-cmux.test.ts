@@ -17,7 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CMUX_NEEDS_INPUT_TEXT, FLIGHT_SIGNALS_SETTING, NEW_LOOP, type Run } from "@mc/core";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createFlightTools, type FlightToolsDeps } from "../src/flight/tools.ts";
 import { agentViews } from "../src/hud/hud.ts";
 import type { Cmux } from "../src/runtime/cmux.ts";
@@ -646,14 +646,24 @@ describe("a Claude run in cmux", () => {
     expect(store.run(runId)?.endedAt).toBeNull();
   });
 
+  /** A process of the test's own: the hub takes a record whose pid is dead for a stale one. */
+  const liveProcess = (): number => {
+    const child = spawn("sleep", ["60"], { stdio: "ignore" });
+    onTestFinished(() => {
+      child.kill("SIGKILL");
+    });
+    return child.pid as number;
+  };
+
   it("a restored agent with a new pid is closed and resumed with the hub's command", async () => {
     const { runId, log } = await started();
     claudeLines("1", "2");
     await until(() => expect(copiedTs(runId)).toEqual(["1", "2"]));
+    const stranger = liveProcess();
     // a Claude the hub did not start runs in the seat's workspace: it goes, and the seat gets a new one
     const first = seatWs();
     patch((s) => {
-      for (const r of s.sessions) r.pid = process.pid + 1;
+      for (const r of s.sessions) r.pid = stranger;
     });
     await until(() => expect(cmuxState().closed).toEqual([first]));
     await until(() =>
@@ -677,11 +687,12 @@ describe("a Claude run in cmux", () => {
 
   it("a restart starts its new workspace only once cmux stops listing the closed one", async () => {
     const { runId } = await started();
+    const stranger = liveProcess();
     const first = seatWs();
     // cmux answers the close at once but lists the workspace a second longer
     patch((s) => {
       s.linger = 1000;
-      for (const r of s.sessions) r.pid = process.pid + 1;
+      for (const r of s.sessions) r.pid = stranger;
     });
     await until(() => expect(cmuxState().closed).toEqual([first]));
     await untilStarted(() => expect(seatWs()).not.toBe(first));
