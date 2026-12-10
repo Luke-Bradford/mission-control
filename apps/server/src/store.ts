@@ -1686,7 +1686,7 @@ export class Store {
       );
       const columns = `title, status, state, labels, priority, updated_at, url, stage, owner, parent,
            sub_done, sub_total, blocked_by, milestone, size, closed, priority_source, created_at,
-           item_id, project_id, assignees, author, after_deps, defect_refs`;
+           item_id, project_id, assignees, author, after_deps, defect_refs, closed_at`;
       const names = columns.split(",").map((c) => c.trim());
       const ins = this.statement(
         `INSERT INTO board_items (repo_id, issue_number, ${columns})
@@ -1728,6 +1728,7 @@ export class Store {
             ? JSON.stringify(i.after)
             : null,
           i.defectRefs ? JSON.stringify(i.defectRefs) : null,
+          i.closedAt ?? null,
         );
         if (Number(written.changes) > 0) changed = true;
         if (old !== undefined && (old.status !== i.status || Boolean(old.closed) !== i.closed))

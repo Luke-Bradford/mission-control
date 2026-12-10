@@ -510,6 +510,20 @@ afterEach(() => store.close());
 
 const statusOf = () => store.status().find((s) => s.collector === "github:shop-app");
 
+it("stores when GitHub closed an issue, whatever column its card is in", async () => {
+  const closed = item(1, "Todo", {
+    issueState: "CLOSED",
+    extra: { closedAt: "2026-10-16T09:00:00Z" },
+  });
+  const { gql, calls } = stub({ pages: [page([closed, item(2, "Todo")])] });
+  await collectGithub(repo, store, gql, NOW);
+  expect(store.board("shop-app").map((i) => i.closedAt)).toEqual([
+    Date.parse("2026-10-16T09:00:00Z"),
+    undefined,
+  ]);
+  expect(calls.find((c) => c.q.includes("projectV2"))?.q).toContain("closedAt");
+});
+
 describe("collectGithub board, an empty answer", () => {
   const full = () => stub({ pages: [page([item(1, "Todo"), item(2, "Todo")])] }).gql;
   const empty = () => stub({ pages: [page([])] }).gql;

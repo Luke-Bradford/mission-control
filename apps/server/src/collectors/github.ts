@@ -87,7 +87,7 @@ const ITEM_FIELDS = `
 /** What the board reads from an issue. */
 const ISSUE_FIELDS = `
               author { login }
-              number title body url state updatedAt createdAt labels(first: 20) { nodes { name } }
+              number title body url state updatedAt createdAt closedAt labels(first: 20) { nodes { name } }
               assignees(first: 10) { nodes { login } }
               repository { name owner { login } }
               parent { number repository { name } }
@@ -801,6 +801,7 @@ function boardItem(
     priority: field ?? fromLabel,
     prioritySource: field !== null ? "field" : fromLabel !== null ? "label" : null,
     closed,
+    ...(closed && ms(c.closedAt) > 0 ? { closedAt: ms(c.closedAt) } : {}),
     updatedAt,
     createdAt: ms(c.createdAt),
     itemId: typeof node.id === "string" ? node.id : null,
