@@ -642,7 +642,7 @@ export interface SupervisorDeps {
   /** FLIGHT alone inherits controller credentials; kept out of keeper specs and transcripts. */
   flightEnvironment?: () => Promise<Record<string, string>>;
   /** The AUDIT seat's pack of the crew's record, as one JSON line (`audit/pack.ts`). */
-  auditPack?: (seatId: string) => string;
+  auditPack?: (seatId: string) => string | Promise<string>;
   fetchTicket: (repo: CcConfig["repos"][number], n: number) => Promise<TicketView | null>;
   /** The card as GitHub has it now. A start uses it when the cached board lacks the card (not yet polled). */
   readCard?: (repoId: string, n: number) => Promise<BoardItem | null>;
@@ -5839,6 +5839,8 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         };
       });
       prepared = checkout.path;
+      // read before the run row exists: a slow or failed pack never leaves a run "running"
+      const pack = opts.audit === true ? ((await deps.auditPack?.(seatId)) ?? "{}") : "{}";
       if (stopping) throw new SupervisorError(409, SHUTTING_DOWN);
 
       const on = await startedOn(info, check !== undefined);
@@ -5881,11 +5883,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         check !== undefined
           ? check(checkout.path)
           : opts.audit === true
-            ? auditBrief({
-                call: call(info),
-                repo: info.repo.github,
-                pack: deps.auditPack?.(seatId) ?? "{}",
-              })
+            ? auditBrief({ call: call(info), repo: info.repo.github, pack })
             : watchBrief({
                 call: call(info),
                 repo: info.repo.github,

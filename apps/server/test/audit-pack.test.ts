@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
+  AUDIT_PACK_ROWS_MAX,
   CI_FAILED_EVENT_PREFIX,
   CI_FLAKED_EVENT_PREFIX,
   CI_PASSED_EVENT_PREFIX,
@@ -10,7 +11,7 @@ import {
 } from "@mc/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { prView } from "../../web/test/fixtures.ts";
-import { buildAuditPack } from "../src/audit/pack.ts";
+import { buildAuditPack, READ_FAILED, readBlockerComments } from "../src/audit/pack.ts";
 import type { CcConfig } from "../src/config.ts";
 import type { Store } from "../src/store.ts";
 import { auditConfig, card, HOUR, NOW, newStore, runRow } from "./audit-fixtures.ts";
@@ -134,6 +135,140 @@ describe("the AUDIT pack", () => {
     expect(pack.board.byColumn).toEqual({ Backlog: 1, Blocked: 2, "In review": 2, Ready: 1 });
     // what FLIGHT may start stays visible as its own figure
     expect(pack.board.startable).toBe(1);
+  });
+
+  it("lists each Blocked card with its latest Blocked: comment, cut and wrapped, or no blocker recorded", async () => {
+    store.replaceBoard("mc", [
+      card(2, "Blocked", NOW - HOUR),
+      card(3, "Blocked", NOW - HOUR),
+      card(4, "Blocked", NOW - HOUR),
+      card(5, "Backlog", NOW - HOUR),
+    ]);
+    const comments: Record<number, string> = {
+      2: "Blocked: waits on X",
+      3: "just a note",
+      4: `Blocked: ${"y".repeat(400)}`,
+    };
+    const blockers = await readBlockerComments(
+      [2, 3, 4].map((n) => ({ issueNumber: n })),
+      async (n) => ({ body: comments[n] as string }),
+      () => {},
+    );
+    const pack = JSON.parse(
+      buildAuditPack({ config: auditConfig(), store, busy: [], now: NOW, seatId: SEAT, blockers }),
+    );
+    expect(pack.blocked).toHaveLength(3);
+    const by = (n: number) => pack.blocked.find((b: { ticket: number }) => b.ticket === n);
+    expect(by(2).blocker).toContain("Blocked: waits on X");
+    expect(by(2).blocker).toContain("<pasted_content");
+    expect(by(3).blocker).toBe("no blocker recorded");
+    expect(by(4).blocker).not.toContain("y".repeat(301));
+    expect(by(4).blocker).toContain("y".repeat(280));
+    // without the comments read, every card says so rather than guessing
+    const bare = JSON.parse(
+      buildAuditPack({ config: auditConfig(), store, busy: [], now: NOW, seatId: SEAT }),
+    );
+    expect(bare.blocked[0].blocker).not.toBe("no blocker recorded");
+    expect(bare.blocked[0].blocker).toContain("not readable");
+  });
+
+  it("never says no blocker recorded when the comment read fails", async () => {
+    store.replaceBoard("mc", [card(2, "Blocked", NOW - HOUR), card(3, "Blocked", NOW - HOUR)]);
+    const logged: string[] = [];
+    const blockers = await readBlockerComments(
+      [{ issueNumber: 2 }, { issueNumber: 3 }],
+      async (n) => {
+        if (n === 2) throw new Error("token expired");
+        return { body: "Blocked: waits on Y" };
+      },
+      (line) => logged.push(line),
+    );
+    expect(logged).toEqual([expect.stringMatching(/#2\b.*token expired/)]);
+    const pack = JSON.parse(
+      buildAuditPack({ config: auditConfig(), store, busy: [], now: NOW, seatId: SEAT, blockers }),
+    );
+    const by = (n: number) => pack.blocked.find((b: { ticket: number }) => b.ticket === n);
+    expect(by(2).blocker).toContain("not readable");
+    expect(by(2).blocker).not.toContain("no blocker recorded");
+    expect(by(3).blocker).toContain("waits on Y");
+  });
+
+  it("lists every Blocked card, past the usual row cap, with its blocker", async () => {
+    const n = AUDIT_PACK_ROWS_MAX + 5;
+    store.replaceBoard(
+      "mc",
+      Array.from({ length: n }, (_, k) => card(k + 1, "Blocked", NOW - HOUR)),
+    );
+    const cards = Array.from({ length: n }, (_, k) => ({ issueNumber: k + 1 }));
+    const blockers = await readBlockerComments(
+      cards,
+      async (k) => ({ body: `Blocked: waits on ${k}` }),
+      () => {},
+    );
+    const pack = JSON.parse(
+      buildAuditPack({ config: auditConfig(), store, busy: [], now: NOW, seatId: SEAT, blockers }),
+    );
+    expect(pack.board.byColumn.Blocked).toBe(n);
+    expect(pack.blocked).toHaveLength(n);
+    const last = pack.blocked.find((b: { ticket: number }) => b.ticket === n);
+    expect(last.blocker).toContain(`waits on ${n}`);
+  });
+
+  it("stops waiting at the deadline: a card not read in time is a failed read, and logged", async () => {
+    const logged: string[] = [];
+    const asked: number[] = [];
+    const cards = Array.from({ length: 12 }, (_, k) => ({ issueNumber: k + 1 }));
+    const blockers = await readBlockerComments(
+      cards,
+      (n) => {
+        asked.push(n);
+        // every read but the first hangs for good
+        return n === 1
+          ? Promise.resolve({ body: "Blocked: waits on X" })
+          : new Promise<never>(() => {});
+      },
+      (line) => logged.push(line),
+      20,
+    );
+    expect(blockers.get(1)).toBe("Blocked: waits on X");
+    expect(blockers.size).toBe(12);
+    for (const c of cards.slice(1)) expect(blockers.get(c.issueNumber)).toBe(READ_FAILED);
+    expect(logged).toHaveLength(11);
+    expect(logged.at(-1)).toMatch(/#12\b/);
+    // the hung reads hold their places: no more are started
+    expect(asked).toHaveLength(6);
+  });
+
+  it("reads at most 5 cards' comments at a time", async () => {
+    let now = 0;
+    let most = 0;
+    const cards = Array.from({ length: 17 }, (_, k) => ({ issueNumber: k + 1 }));
+    const blockers = await readBlockerComments(
+      cards,
+      async () => {
+        most = Math.max(most, ++now);
+        await new Promise((r) => setTimeout(r, 2));
+        now--;
+        return null;
+      },
+      () => {},
+    );
+    expect(most).toBe(5);
+    expect([...blockers.values()]).toEqual(cards.map(() => null));
+  });
+
+  it("cuts a blocker by code points, never through one", async () => {
+    store.replaceBoard("mc", [card(2, "Blocked", NOW - HOUR)]);
+    const blockers = await readBlockerComments(
+      [{ issueNumber: 2 }],
+      async () => ({ body: `Blocked: ${"\u{1F600}".repeat(400)}` }),
+      () => {},
+    );
+    const pack = JSON.parse(
+      buildAuditPack({ config: auditConfig(), store, busy: [], now: NOW, seatId: SEAT, blockers }),
+    );
+    expect(pack.blocked[0].blocker).toContain(`Blocked: ${"\u{1F600}".repeat(291)}`);
+    expect(pack.blocked[0].blocker).not.toContain("\u{1F600}".repeat(292));
   });
 
   it("carries FLIGHT's repeated decisions, scope findings and thrown-away reviews", () => {

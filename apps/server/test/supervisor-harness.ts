@@ -374,7 +374,7 @@ function make(
     extraSeat?: CrewSeatConfig;
     /** More seats, added after `extraSeat` in order. */
     extraSeats?: CrewSeatConfig[];
-    auditPack?: (seatId: string) => string;
+    auditPack?: SupervisorDeps["auditPack"];
     /** A second, seatless session "other". */
     secondSession?: boolean;
     autonomy?: "merge" | "draft";

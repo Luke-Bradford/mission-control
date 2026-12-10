@@ -32,6 +32,7 @@ import { fileURLToPath } from "node:url";
 import {
   COMMS_MC,
   evidenceSectionText,
+  isAuditRepeatComment,
   LOOPBACK_HOST,
   mergeToolActivity,
   QA_RETENTION_DAYS,
@@ -42,7 +43,7 @@ import {
 import { buildApp, crewGuardDeps } from "./api.ts";
 import { LocalNotifications } from "./attention/local-notifications.ts";
 import { releaseWaitingOperator } from "./attention/needs-you-actions.ts";
-import { buildAuditPack } from "./audit/pack.ts";
+import { blockedCardsOf, buildAuditPack, readBlockerComments } from "./audit/pack.ts";
 import { fileAuditRepeats } from "./audit/repeats.ts";
 import { AUDIT_TICK_MS, auditTick } from "./audit/timer.ts";
 import { activeAway } from "./away.ts";
@@ -809,8 +810,34 @@ export async function main(): Promise<void> {
     cmuxOptions: { sessions: cmuxSessions },
     hubUrl: `http://${HOST}:${port}`,
     appLayout: liveAppLayout,
-    auditPack: (seatId) =>
-      buildAuditPack({ config, store, busy: supervisor.busy(), now: Date.now(), seatId }),
+    auditPack: async (seatId) => {
+      const repoId = config.crew?.sessions.find((s) =>
+        s.seats.some((x) => x.id === seatId),
+      )?.repoId;
+      const repo = config.repos.find((r) => r.id === repoId);
+      const blockers =
+        repo === undefined
+          ? undefined
+          : await readBlockerComments(
+              blockedCardsOf(store, repo.id),
+              async (issue) =>
+                fetchLastComment(
+                  repo,
+                  issue,
+                  makeGql(await githubToken(KNOWN_SECRETS_TIMEOUT_MS)),
+                  (x) => hubLogin !== null && x.author === hubLogin && isAuditRepeatComment(x.body),
+                ),
+              (line) => log(line),
+            );
+      return buildAuditPack({
+        config,
+        store,
+        busy: supervisor.busy(),
+        now: Date.now(),
+        seatId,
+        blockers,
+      });
+    },
     flightEnvironment: async () => ({
       GH_TOKEN: await githubToken(KNOWN_SECRETS_TIMEOUT_MS),
       MC_HUB: `http://${HOST}:${port}`,

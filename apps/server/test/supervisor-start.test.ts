@@ -3554,6 +3554,51 @@ describe("repo guidance at launch", () => {
     await sup.endRun("audit-1");
   });
 
+  it("waits for an asynchronous AUDIT pack and puts the resolved pack in the first brief", async () => {
+    const AUDIT: CrewSeatConfig = { ...FLIGHT, id: "audit-1", role: "AUDIT" };
+    let release: (pack: string) => void = () => {};
+    const pending = new Promise<string>((resolve) => {
+      release = resolve;
+    });
+    const { sup } = make({ extraSeat: AUDIT, auditPack: () => pending });
+    sup.start();
+    const started = sup.startAudit("audit-1");
+    let done = false;
+    void started.then(() => {
+      done = true;
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    // the pack is still being read: no start, nothing sent
+    expect(done).toBe(false);
+    expect(userLines()).toHaveLength(0);
+    // and no run row yet: a pack that never settles leaves nothing "running"
+    expect(store.runs("audit-1", 5)).toEqual([]);
+    release('{"blocked":[{"ticket":7,"blocker":"waits on the async read"}]}');
+    await started;
+    await until(() => expect(userLines()).toHaveLength(1));
+    expect(userLines()[0] as string).toContain("waits on the async read");
+    await sup.endRun("audit-1");
+  });
+
+  it("leaves no run row running when the AUDIT pack rejects, and starts the next time", async () => {
+    const AUDIT: CrewSeatConfig = { ...FLIGHT, id: "audit-1", role: "AUDIT" };
+    let reads = 0;
+    const { sup } = make({
+      extraSeat: AUDIT,
+      auditPack: async () => {
+        if (++reads === 1) throw new Error("pack read failed");
+        return "{}";
+      },
+    });
+    sup.start();
+    await expect(sup.startAudit("audit-1")).rejects.toThrow("pack read failed");
+    expect(store.runs("audit-1", 5)).toEqual([]);
+    expect(userLines()).toHaveLength(0);
+    await sup.startAudit("audit-1");
+    await until(() => expect(userLines()).toHaveLength(1));
+    await sup.endRun("audit-1");
+  });
+
   it("gives Claude FLIGHT guidance only, without changing its prompt or tool grants", async () => {
     // the two launches land in different seconds, as a slow machine can make them
     let clock = Date.parse("2026-10-30T23:35:40.100Z");
