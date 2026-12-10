@@ -30,6 +30,7 @@ function approver(
   lock = new TestLock(),
   fullAccess = false,
   tell?: (text: string) => void,
+  knownSecrets?: () => Promise<readonly string[]>,
 ) {
   const config: CcConfig = {
     operator: { id: "op", timezone: "UTC" },
@@ -64,6 +65,7 @@ function approver(
     ...(runGrants === undefined ? {} : { runGrants }),
     ...(checks === undefined ? {} : { checks }),
     ...(tell === undefined ? {} : { tell }),
+    ...(knownSecrets === undefined ? {} : { knownSecrets }),
   });
   return { approve, record, seatGrants, config };
 }
@@ -210,6 +212,34 @@ describe("Codex refusal records", () => {
       "git-write",
       `${GUARD_RULES["git-write"]}: git commit: git commit -m [redacted] API_KEY=[redacted]`,
     );
+  });
+
+  const withSecrets = (knownSecrets: () => Promise<readonly string[]>) =>
+    approver("writer", [], undefined, undefined, new TestLock(), false, undefined, knownSecrets);
+
+  it("redacts a configured secret that no pattern matches, before cutting the excerpt", async () => {
+    const secret = "hub-secret-0123456789abcdef";
+    const h = withSecrets(async () => [secret]);
+    // the secret straddles the excerpt's cut: redacting afterwards would keep its first half
+    for (const command of [
+      `git commit -m ${secret}`,
+      `git commit -m ${"x".repeat(170)} ${secret}`,
+    ])
+      expect(await h.approve(commandRequest(command), undefined, signal())).toBe("decline");
+    expect(h.record).toHaveBeenNthCalledWith(
+      1,
+      "git-write",
+      `${GUARD_RULES["git-write"]}: git commit: git commit -m [redacted]`,
+    );
+    expect(h.record.mock.calls[1]?.[1]).not.toContain("hub-secret");
+  });
+
+  it("records no command when the secrets to redact cannot be read", async () => {
+    const h = withSecrets(async () => {
+      throw new Error("no keychain");
+    });
+    expect(await h.approve(commandRequest("git commit -m x"), undefined, signal())).toBe("decline");
+    expect(h.record).toHaveBeenCalledWith("git-write", `${GUARD_RULES["git-write"]}: git commit`);
   });
 
   it("includes the whole refused chain, even when its amendment matches an allowed segment", async () => {

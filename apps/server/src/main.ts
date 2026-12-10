@@ -810,6 +810,7 @@ export async function main(): Promise<void> {
     cmuxOptions: { sessions: cmuxSessions },
     hubUrl: `http://${HOST}:${port}`,
     appLayout: liveAppLayout,
+    knownSecrets: () => mcDeps.knownSecrets(),
     auditPack: async (seatId) => {
       const repoId = config.crew?.sessions.find((s) =>
         s.seats.some((x) => x.id === seatId),

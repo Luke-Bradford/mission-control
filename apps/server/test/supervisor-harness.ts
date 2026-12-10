@@ -395,6 +395,7 @@ function make(
     checks?: SupervisorDeps["checks"];
     appLayout?: SupervisorDeps["appLayout"];
     readCard?: SupervisorDeps["readCard"];
+    knownSecrets?: SupervisorDeps["knownSecrets"];
   } = {},
 ) {
   const fetchTicket = vi.fn(over.fetchTicket ?? anyTicket);
@@ -500,6 +501,7 @@ function make(
     ...(over.checks === undefined ? {} : { checks: over.checks }),
     ...(over.appLayout === undefined ? {} : { appLayout: over.appLayout }),
     ...(over.readCard === undefined ? {} : { readCard: over.readCard }),
+    ...(over.knownSecrets === undefined ? {} : { knownSecrets: over.knownSecrets }),
     ...(over.reviewPreviews === undefined ? {} : { reviewPreviews: over.reviewPreviews }),
     ...(over.evidence === undefined ? {} : { evidence: over.evidence }),
     hubPort: HUB_PORT,

@@ -2809,6 +2809,21 @@ describe("seat git environment", () => {
       expect(ruleOf(bash(command), { ...writer, mode })).toBe("git-env");
     }
   });
+  // #2606: an override found beside the command is refused after it, and must still name it
+  it.each([
+    ["GIT_CONFIG_GLOBAL=x git status", "status"],
+    ["GIT_CONFIG_GLOBAL=x git diff", "diff"],
+    ["env GIT_CONFIG_COUNT=1 git log", "log"],
+    ["export GIT_CONFIG_GLOBAL=x; git status", "status"],
+    ["export GIT_CONFIG_GLOBAL=x && git diff --stat | head", "diff"],
+    ["unset GIT_CONFIG_GLOBAL; git log -1", "log"],
+    ["env -S 'GIT_CONFIG_GLOBAL=x git status'", "status"],
+  ])("tells %s to run plain git %s", (command, sub) => {
+    expect(guardDecision(bash(command), writer)).toMatchObject({
+      rule: "git-env",
+      text: expect.stringContaining(`Instead run \`git ${sub} …\``),
+    });
+  });
   it.each([
     "git log --oneline -5",
     "git log --format='%h %s' -3",

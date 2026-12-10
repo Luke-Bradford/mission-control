@@ -917,7 +917,8 @@ hard gates (spec: [`2026-10-26-outcome-based-seat-guards.md`](superpowers/specs/
 
 Each refusal is recorded as a guard hit (`/api/guard/hits`, Comms › Guard). A refused Claude shell
 command is kept in the hit's `command` (secrets redacted, first 500 characters); a Codex hit ends
-its `text` with the first 200.
+its `text` with the first 200, redacted the same way. When the hub cannot read its own secrets to
+redact them, the hit is recorded without the command.
 
 **Re-reads.** A seat may read the same file again; the guard does not refuse or count it.
 

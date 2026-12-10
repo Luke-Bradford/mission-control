@@ -2397,6 +2397,8 @@ export function guardDecision(
   if (e.tool !== "Bash") return { kind: "allow" };
   let lock: string | null = null;
   let gitEnvDenied = false;
+  // The read the line asked for, to suggest if an override elsewhere on it is refused at the end.
+  let gitRead: string | null = null;
   let githubDenied: string | null = null;
   const walk = newWalk();
   const cwdDirectories: string[] = [];
@@ -2487,6 +2489,7 @@ export function guardDecision(
     }
     if (program === "git") {
       const g = gitSubcommand(args);
+      if (g !== null && GIT_KNOWN.has(g.sub) && gitReadOnly(g.sub, g.rest)) gitRead ??= g.sub;
       const denyGit = (why: string) =>
         deny(
           "git-env",
@@ -2584,7 +2587,8 @@ export function guardDecision(
     if (launched !== null) backgrounded = true;
     if (suite !== null) lock ??= suite;
   }
-  if (gitEnvDenied) return deny("git-env", `git environment override. ${gitInsteadText(null)}`);
+  if (gitEnvDenied)
+    return deny("git-env", `git environment override. ${gitInsteadText(gitRead)}`);
   if (githubDenied !== null) return deny("gh-cli", githubDenied);
   if (lock === null) return { kind: "allow" };
   // a suite that keeps running after its call returns holds the lock until the seat's turn ends

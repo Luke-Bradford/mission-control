@@ -586,6 +586,8 @@ export interface SupervisorDeps {
   bus: ChangeBus;
   /** The DB path: transcripts and prompt files live in `{its dir}/crew/`. */
   dbPath: string;
+  /** The hub's own secrets, to redact from a recorded Codex refusal. */
+  knownSecrets?: () => Promise<readonly string[]>;
   /** A repo's board rules (read at origin/HEAD); an error refuses every start in the repo. */
   rules: (repoId: RepoId) => Promise<RepoRules | RepoRulesError>;
   /** The hub's own `gh` login; null when it could not be read, so any assigned card is another's. */
@@ -3529,6 +3531,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       cwd,
       lock: deps.lock,
       ...(deps.checks === undefined ? {} : { checks: deps.checks }),
+      ...(deps.knownSecrets === undefined ? {} : { knownSecrets: deps.knownSecrets }),
       tell: (text) => {
         const l = live.get(info.seat.id);
         if (l?.run.id !== run.id) return;
