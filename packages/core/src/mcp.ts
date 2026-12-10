@@ -88,6 +88,7 @@ export const MC_TOOL_NAMES = {
   answerDialog: "answer_dialog",
   setFlightMode: "set_flight_mode",
   allowDependency: "allow_dependency",
+  clearPush: "clear_push",
 } as const;
 
 export type McToolName = (typeof MC_TOOL_NAMES)[keyof typeof MC_TOOL_NAMES];
@@ -178,6 +179,7 @@ export const MC_TOOLS = {
   answerDialog: mcTool(MC_TOOL_NAMES.answerDialog),
   setFlightMode: mcTool(MC_TOOL_NAMES.setFlightMode),
   allowDependency: mcTool(MC_TOOL_NAMES.allowDependency),
+  clearPush: mcTool(MC_TOOL_NAMES.clearPush),
 } as const;
 
 /** The longest commit message and operator question the mc tools take. */
@@ -449,6 +451,30 @@ export const pushReferenceText = (sha: string, what: string): string =>
 /** The refusal's lead: a configured check has not passed on the head being pushed. */
 export const MC_PUSH_CHECKS =
   "Not pushed: the repo's checks have not all passed on this exact commit in the seat's clone.";
+/** The refusal's lead: a push changes .github/** on a superuser repo and waits for FLIGHT's clearance. */
+export const MC_PUSH_HOLD =
+  "Not pushed yet: the push changes .github/** and waits for FLIGHT's clearance.";
+export const pushHoldText = (sha: string, files: readonly string[]): string =>
+  `${MC_PUSH_HOLD} Commit ${sha.slice(0, 7)} changes ${files.join(", ")}. FLIGHT has the diff and releases it with ${MC_TOOL_NAMES.clearPush}; nothing reaches GitHub until then. The push is tried again on its own.`;
+/** The message FLIGHT gets for a held push: the diff it is asked to clear. */
+/** A value as one shell word: single-quoted, so a space or a quote in a path stays in it. */
+export const shellWord = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
+export const pushHoldFlightText = (
+  call: string,
+  sha: string,
+  runId: string,
+  clone: string,
+  files: readonly string[],
+  base: readonly string[],
+): string =>
+  `${call}'s push of ${sha.slice(0, 7)} changes workflow files (${files.join(", ")}) and is held. Read every workflow change that would leave, from all the unpushed commits and not only the head, with git -C ${shellWord(clone)} log -p --remerge-diff --no-renames ${sha} --not ${base.join(" ")} -- .github, then clear it with ${MC_TOOL_NAMES.clearPush} { runId: "${runId}", sha: "${sha}" } or send the seat a fix. Refuse a change that adds secrets.*, writes permissions or adds triggers unless the ticket asks for it.`;
+/** A push changes .github/** on a repo whose seats may not: refused, never held. */
+export const pushWorkflowRefusedText = (sha: string, files: readonly string[]): string =>
+  `Not pushed: commit ${sha.slice(0, 7)} changes ${files.join(", ")}, and a seat on this repo may not change .github/**. Take the change out of the branch and push again; the operator makes workflow changes here.`;
+export const pushClearedText = (call: string, sha: string): string =>
+  `Cleared ${call}'s push of ${sha.slice(0, 7)} to change workflow files; the engine pushes it on its next pass. Recorded in Decided without you.`;
+export const pushClearedDecision = (call: string, sha: string): string =>
+  `Cleared ${call}'s push of ${sha.slice(0, 7)} changing .github/**`;
 /** What `mc push` found for one configured check on the pushed head. */
 export type CheckState = "missing" | "failed";
 const CHECKS_ADVICE =

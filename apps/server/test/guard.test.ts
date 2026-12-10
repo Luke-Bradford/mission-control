@@ -949,6 +949,25 @@ describe("POST /api/guard/check", () => {
         expect((await check(tokA, ask("Write", { file_path }))).body, file_path).toBe(REFUSE);
     });
 
+    // #2575: the configured flight_powers decides whether the workflow folder is open to a seat
+    it("opens .github/workflows to a seat on a superuser repo only, for Edit and Write", async () => {
+      const workflow = join(dir, ".github", "workflows", "x.yml");
+      const outcome = async (powers: "standard" | "superuser", tool: string) => {
+        const cfg = config();
+        for (const r of cfg.repos) r.flightPowers = powers;
+        const a = await build({ config: cfg });
+        try {
+          return (await check(tokA, ask(tool, { file_path: workflow }), a)).body;
+        } finally {
+          await a.close();
+        }
+      };
+      for (const tool of ["Write", "Edit"]) {
+        expect(await outcome("standard", tool), `standard ${tool}`).toBe(REFUSE);
+        expect(await outcome("superuser", tool), `superuser ${tool}`).toBe(ALLOW);
+      }
+    });
+
     it("allows a guard-approved command, but refuses a command outside the seat's rules", async () => {
       expect((await check(tokR, ask("Write", { file_path: join(dir, "a.ts") }))).body).toBe(REFUSE);
       expect((await check(tokA, ask("Bash", { command: "ls" }))).body).toBe(ALLOW);

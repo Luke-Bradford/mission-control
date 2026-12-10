@@ -82,6 +82,8 @@ export interface BriefInput {
   area: string[];
   /** Files outside the area that FLIGHT approved for this run alone. */
   granted?: readonly string[];
+  /** A superuser repo: the seat may also change `.github/**`; FLIGHT's merge clearance is the control. */
+  workflowsOpen?: boolean;
   /** Configured validation commands for this mode; ordinary sandboxed local commands remain available. */
   commands: readonly string[];
   /** The repo's whole-suite commands, which take the test lock. */
@@ -211,9 +213,13 @@ const fullSuiteText = (fullSuite: readonly string[]): string =>
     : "";
 
 /** The line that says where a seat may change files. */
-function scopeLine(i: Pick<BriefInput, "mode" | "area" | "granted">): string {
+function scopeLine(i: Pick<BriefInput, "mode" | "area" | "granted" | "workflowsOpen">): string {
   return i.mode === "writer"
-    ? `Change files only inside your area: ${i.area.length > 0 ? i.area.join(", ") : "the whole checkout"}.${
+    ? `Change files only inside your area: ${i.area.length > 0 ? i.area.join(", ") : "the whole checkout"}${
+        i.workflowsOpen === true && i.area.length > 0
+          ? " and .github/** (this repo's workflows)"
+          : ""
+      }.${
         i.granted && i.granted.length > 0
           ? ` FLIGHT also approved this run to change ${i.granted.join(", ")}, and no other file outside it.`
           : ""

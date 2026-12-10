@@ -1034,7 +1034,8 @@ Two side effects follow on GitHub, both expected:
 - **CI runs on the draft PR.** Opening it triggers the repo's workflows, which run the seat's code
   and tests on GitHub's runners, with network. Today `ci.yml` grants only `contents: read`, sets
   `persist-credentials: false` and uses no secrets, and `.github/` is a protected path seats cannot
-  change. Weigh any CI change (secrets, write permissions, a new trigger) against this.
+  change on a standard repo (on a `flight_powers: superuser` repo a seat may edit it, but its push
+  is held until FLIGHT clears that exact head with `clear_push`). Weigh any CI change (secrets, write permissions, a new trigger) against this.
 - **A commit message naming the run's own `#<issue>`** (allowed) adds a cross-reference to that
   issue when the push lands.
 
@@ -1188,7 +1189,15 @@ its branch, and it has limits (below).
 The protected files are build, install and CI config: `package.json`, `pnpm-lock.yaml`,
 `pnpm-workspace.yaml`, `vite.config.*`, `vitest.config.*`, `biome.json`, `tsconfig*.json`,
 `.github/`, `.husky/`, `.claude/`, `.npmrc`, `.pnpmfile.cjs`, `.gitattributes` and `.gitmodules`.
-Seats cannot change them:
+Seats cannot change them, with one exception: on a `flight_powers: superuser` repo a seat may edit
+and push `.github/**` (Edit and Write, `mc commit`, the push's stray check and the Codex floor all
+allow it; a bare `.github` link stays refused). A workflow runs with the repo's token and secrets, so
+the control there is the push hold: a push that changes `.github/**` does not leave the seat's clone
+until FLIGHT has read the diff (the hub sends it to FLIGHT) and cleared that exact head with
+`clear_push`; a later commit is held again. A PR touching `.github/**` also still needs FLIGHT's
+merge clearance, CI and review. The GitHub contents API stays refused. On a standard repo, the guard's
+check of shell writes to `.github/` is best-effort: it reads the command line, so some spellings get
+past it. The commit and push gates are the control. A standard repo is otherwise unchanged:
 - Edit and Write refuse them;
 - a commit that holds one is refused whole;
 - the hub won't install from a branch that changes an install input.
@@ -1228,7 +1237,8 @@ the start cannot prove it stays inside the area (for example `apps/**/server/**`
 - For a Claude seat, only a file at the repo's top can be granted when a protected-file rule covers
   it (`package.json` yes, `apps/web/package.json` no). A Codex seat's edits check grants first, so
   it can also be granted a nested protected file (`studio/vitest.config.ts`). `.github/`, `.husky/`, `.claude/`, `.codex/`, `.npmrc`,
-  `.pnpmfile.cjs`, `.gitattributes`, `.gitmodules` and `.git` are never granted.
+  `.pnpmfile.cjs`, `.gitattributes`, `.gitmodules` and `.git` are never granted. A superuser repo
+  needs no grant for `.github/`: its seats may already write there (above).
 - The merge gates do not change: a hard-rule path in the diff still needs FLIGHT's clearance (or the
   operator's, on a repo that keeps it) before merge, and the hub still won't install from a branch
   that changes an install input.

@@ -22,7 +22,7 @@ export const GUARD_RULES = {
   "full-suite": "Full test suites only through Mission Control (one at a time)",
   "read-only": READ_ONLY_CANNOT_WRITE,
   "repo-rules":
-    "FLIGHT must keep this repository's protected paths and Mission Control rules; on a standard repo ask a controller to approve an override; on a superuser repo change them through a seat's PR and mc merge_pr",
+    "FLIGHT must keep this repository's protected paths and Mission Control rules; on a standard repo brief the operator for their verdict or sign-off; on a superuser repo change them through a seat's PR (a push that changes .github/** waits for mc clear_push) and mc merge_pr",
   unreadable: "Commands the guard cannot read to the end are refused",
   secret: "No secrets in a push",
 } as const;
@@ -2120,6 +2120,71 @@ function ghApiRefusal(args: readonly string[]): { rule: GuardRule; text: string 
   return null;
 }
 
+/** `.github` as a whole path segment (or attached to an option, `-C.github`), so not `api.github.com`. */
+const WORKFLOWS_SEGMENT = /(?:^|[^\w.-]|\s-[a-z])\.github(?![\w.-])/;
+/** `2>&1` and redirects to /dev/null, which write no file. */
+const HARMLESS_REDIRECT = /(?:\d*>&\d+|(?:&|\d*)>>?\s*\/dev\/null)(?=$|[\s;&|)])/g;
+
+/** Git subcommands that change files in the checkout or its index. */
+const GIT_TREE_WRITES = new Set(
+  "apply am checkout restore mv rm add commit stash reset merge cherry-pick rebase switch clean pull".split(
+    " ",
+  ),
+);
+/** Code in a lowercased Python, Node or Ruby script that writes, moves or deletes a file. */
+const SCRIPT_WRITES =
+  /open\((?:[^;\n]*?[,=])?\s*\\?["'](?:[wax][bt+]{0,2}|r[bt]?\+b?)\\?["']|write_?(?:text|bytes|file)|appendfile|createwritestream|file\.write|shutil\.|\b(?:unlink|rmdir|rename|copyfile|mkdir|rmtree|rm|cp)(?:sync)?\(|os\.(?:remove|replace)\(/;
+
+/** Whether one parsed command writes files by what it is or the flags it carries. Reads pass. */
+function toolWrites(command: string, program: string, args: readonly string[]): boolean {
+  const name = program.slice(program.lastIndexOf("/") + 1);
+  const flag = (pattern: RegExp) => args.some((a) => pattern.test(a));
+  if (FILE_WRITERS.has(name) || ["mkdir", "rsync"].includes(name)) return true;
+  if (name === "git") return GIT_TREE_WRITES.has(gitSubcommand(args)?.sub ?? "");
+  if (name === "curl") return flag(/^(?:-[a-zA-Z]*[oO]|--output|--remote-name)/);
+  // wget saves a file unless told to print it or only to check it
+  if (name === "wget") return !flag(/^(?:-[a-zA-Z]*O-|--output-document=-|--spider)$/);
+  if (name === "tar")
+    return (
+      flag(/^(?:-[a-zA-Z]*[xcru]|--(?:extract|get|create|append|update)$)/) ||
+      /^[a-zA-Z]*[xcru]/.test(args[0] ?? "")
+    );
+  if (name === "unzip") return !flag(/^-[a-zA-Z]*[lptvz]/);
+  return /^(?:python[\d.]*|node|ruby)$/.test(name) && SCRIPT_WRITES.test(command);
+}
+
+/** Whether a shell command redirects into, or runs a file writer on, `.github/`. */
+function shellWritesWorkflows(
+  rawCommand: string,
+  program: string,
+  rawArgs: readonly string[],
+  broad = false,
+): boolean {
+  // APFS reads `.GitHub` as `.github`
+  const command = rawCommand.toLowerCase();
+  const args = rawArgs.map((a) => a.toLowerCase());
+  const writer =
+    FILE_WRITERS.has(program) ||
+    (["sed", "perl"].includes(program) &&
+      rawArgs.some((a) => /^(?:-[a-zA-Z0-9]*i|--in-place)/.test(a)));
+  const namesIt = broad ? WORKFLOWS_SEGMENT.test(command) : command.includes(".github");
+  return (
+    /(?:^|[^>])>>?\s*["']?[^\s;&|"']*\.github\//.test(command) ||
+    (writer && args.some((a) => /(?:^|\/)\.github(?:\/|$)/.test(normPath(a)))) ||
+    // cd, pushd, -C and wrapper spellings are too many to list: a line that names .github anywhere
+    // and writes anything is refused, so a later path need not name the folder
+    (broad &&
+      namesIt &&
+      (/(?:^|[^>])>>?/.test(command.replace(HARMLESS_REDIRECT, " ")) ||
+        writer ||
+        toolWrites(command, program, rawArgs))) ||
+    // fails closed: a command that names .github and writes through an expansion (`t=.github/x; echo > $t`)
+    (namesIt &&
+      (/(?:^|[^>])>>?\s*["']?[^\s;&|"']*[$`]/.test(command) ||
+        (writer && args.some((a) => /[$`]/.test(a)))))
+  );
+}
+
 /** FLIGHT retains repository floors, not the crew's shell/tool restrictions. */
 function flightGuardDecision(e: GuardEvent, ctx: GuardContext, depth = 0): GuardVerdict {
   if (depth > 8)
@@ -2258,13 +2323,7 @@ function flightGuardDecision(e: GuardEvent, ctx: GuardContext, depth = 0): Guard
       if (args.some((arg) => /\/pulls\/\d+\/merge(?:[/?]|$)/.test(normPath(arg))))
         return deny("merge-push", "merge through mc merge_pr");
     }
-    if (
-      /(?:^|[^>])>>?\s*["']?[^\s;&|"']*\.github\//.test(command) ||
-      ((FILE_WRITERS.has(program) ||
-        (["sed", "perl"].includes(program) && args.some((a) => /^-[a-zA-Z]*i/.test(a)))) &&
-        args.some((a) => /(?:^|\/)\.github(?:\/|$)/.test(normPath(a))))
-    )
-      return deny("repo-rules", ".github/**");
+    if (shellWritesWorkflows(command, program, args)) return deny("repo-rules", ".github/**");
     if (
       flightShellWrite(command) &&
       /CLAUDE\.md/.test(command) &&
@@ -2326,6 +2385,7 @@ export function guardDecision(
   let unknownCwd = false;
   let expandedCwd = false;
   let backgrounded = e.input.run_in_background === true;
+  const namesWorkflows = WORKFLOWS_SEGMENT.test((e.input.command ?? "").toLowerCase());
   for (const {
     argv,
     braces,
@@ -2335,6 +2395,18 @@ export function guardDecision(
   } of lineCommands(e.input.command ?? "", walk)) {
     const [program, ...args] = argv;
     if (program === undefined) continue;
+    // A standard repo's seat may not write workflows; on a superuser repo the merge gate is the control.
+    // Best-effort: any line that names .github and writes is denied, even when the write goes
+    // elsewhere, so split such a command. Tracking each write's path or `cd` reopens the `cd` bypasses.
+    // The commit and push gates are the control.
+    if (
+      namesWorkflows &&
+      !ctx.fullAccess &&
+      ctx.mode !== "read-only" &&
+      ctx.flightPowers !== "superuser" &&
+      shellWritesWorkflows(e.input.command ?? "", program, args, true)
+    )
+      return deny("repo-rules", ".github/**");
     if (background) backgrounded = true;
     if (program === TOO_LONG) {
       return { kind: "deny", rule: "unreadable", text: GUARD_TOO_LONG_TEXT };

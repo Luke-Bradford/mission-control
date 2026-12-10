@@ -3,7 +3,13 @@
  * the files in a `Paths:` line. FLIGHT approves them with a logged decision before the start; the
  * run that starts may then write exactly those files, and no other run may.
  */
-import { foldForMatch, globMatches, isProtectedPath, pathInArea } from "./runtime.ts";
+import {
+  foldForMatch,
+  globMatches,
+  isProtectedPath,
+  pathInArea,
+  WORKFLOW_GLOB,
+} from "./runtime.ts";
 
 /** A `Paths:` line of a ticket body, with an optional list marker in front. */
 const PATHS_LINE = /^[ \t]*(?:[-*][ \t]+)?Paths:[ \t]*(.*)$/gm;
@@ -43,8 +49,14 @@ export function pathsNeedingGrant(
   area: readonly string[],
   paths: readonly string[],
   extra: readonly string[] = [],
+  workflowsOpen = false,
 ): string[] {
-  return paths.filter((path) => !entryInArea(area, path) || isProtectedPath(path, extra));
+  return paths.filter(
+    (path) =>
+      // a superuser repo's seat writes .github/** without a grant
+      !openWorkflowPath(path, extra, workflowsOpen) &&
+      (!entryInArea(area, path) || isProtectedPath(path, extra, workflowsOpen)),
+  );
 }
 
 /**
@@ -88,17 +100,20 @@ export function pathGrantProblem(
   path: string,
   extra: readonly string[] = [],
   codex = false,
+  workflowsOpen = false,
 ): string | null {
   if (!PLAIN_PATH.test(path) || path.split("/").some((s) => s === "." || s === "..")) {
     return "it is not a plain repo-relative file path";
   }
   if (path.split("/").includes(".git")) return "it is inside a .git folder";
   if (
+    !openWorkflowPath(path, extra, workflowsOpen) &&
     UNGRANTABLE_PATHS.some((g) => globMatches(g, foldForMatch(path), true) || globMatches(g, path))
   ) {
     return "the crew's own rules and hooks run from it";
   }
-  if (!codex && path.includes("/") && isProtectedPath(path, extra)) return NESTED_PROTECTED_PROBLEM;
+  if (!codex && path.includes("/") && isProtectedPath(path, extra, workflowsOpen))
+    return NESTED_PROTECTED_PROBLEM;
   return null;
 }
 
@@ -109,6 +124,32 @@ export const NESTED_PROTECTED_PROBLEM =
 export function grantedPath(grants: readonly string[], path: string): boolean {
   const p = foldForMatch(path);
   return grants.some((g) => foldForMatch(g) === p);
+}
+
+/** Whether `path` is a file under `.github/`, folded as APFS folds names. */
+export function isWorkflowPath(path: string): boolean {
+  const p = foldForMatch(path);
+  if (p.split("/").some((s) => s === "." || s === "..")) return false;
+  return p.startsWith(".github/") && globMatches(WORKFLOW_GLOB, p, true);
+}
+
+/** Whether `path` is a workflow file that an open (superuser) repo lets a seat write, past the repo's own protected-file rules. */
+function openWorkflowPath(path: string, extra: readonly string[], workflowsOpen: boolean): boolean {
+  return workflowsOpen && isWorkflowPath(path) && !isProtectedPath(path, extra, true);
+}
+
+/**
+ * Whether a run may write `path` outside its area and the protected set: FLIGHT granted it, or the
+ * repo is a superuser one (`workflowsOpen`) and it sits under `.github/`.
+ */
+export function seatGrantedPath(
+  grants: readonly string[],
+  path: string,
+  workflowsOpen: boolean,
+  extra: readonly string[] = [],
+): boolean {
+  // a repo's own protected-file rule over .github/ still wins over the open workflows
+  return grantedPath(grants, path) || openWorkflowPath(path, extra, workflowsOpen);
 }
 
 /** The words of the FLIGHT decision that approves `paths` for `ref`; `approvedGrantPaths` reads them back. */

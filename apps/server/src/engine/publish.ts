@@ -16,7 +16,6 @@ import {
   type CiStuckStep,
   EVIDENCE_HEADING,
   globMatches,
-  grantedPath,
   isProtectedPath,
   MC_PR_BODY_MAX,
   MC_PR_EDIT_FAILED,
@@ -45,10 +44,11 @@ import {
   type Run,
   reportIsPartOf,
   STDERR_TEXT_MAX,
+  seatGrantedPath,
   withSection,
 } from "@mc/core";
 import { activeAway } from "../away.ts";
-import { ownsHubFiles } from "../config.ts";
+import { flightPowersOf, ownsHubFiles } from "../config.ts";
 import { parseJson, rethrowJson } from "../json.ts";
 import {
   COMMIT_ADD_PATHSPEC,
@@ -1847,9 +1847,12 @@ export function createPublisher(deps: McToolsDeps): Publisher {
           ...runPathGrants(deps.store, run.id),
           ...runDependencyAllowance(deps.store, run.id).files,
         ];
+        // a superuser repo's seat may push .github/**; FLIGHT's merge clearance is the control
+        const workflowsOpen = flightPowersOf(deps.config, run.repoId) === "superuser";
         const strays = names.filter(
           (p) =>
-            !grantedPath(grants, p) && (!pathInArea(seat.area, p) || isProtectedPath(p, extra)),
+            !seatGrantedPath(grants, p, workflowsOpen, extra) &&
+            (!pathInArea(seat.area, p) || isProtectedPath(p, extra, workflowsOpen)),
         );
         return {
           ok: true,

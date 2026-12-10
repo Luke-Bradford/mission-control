@@ -11,11 +11,11 @@ import {
   type CrewSandboxInput,
   codexCommand,
   type GuardEvent,
-  grantedPath,
   isProtectedPath,
   MC_MCP_SERVER,
   pathInArea,
   sandboxReadDenies,
+  seatGrantedPath,
   tomlString,
 } from "@mc/core";
 
@@ -174,6 +174,7 @@ export function codexEditAllowed(
   area: readonly string[],
   protectedFiles: readonly string[],
   granted: readonly string[] = [],
+  workflowsOpen = false,
 ): boolean {
   if (path === "" || path === ".") return false;
   const real = codexRelativePath(path, cwd);
@@ -186,7 +187,8 @@ export function codexEditAllowed(
       !rel.split("/").includes("..") &&
       [rel, real].every(
         (p) =>
-          grantedPath(granted, p) || (pathInArea(area, p) && !isProtectedPath(p, protectedFiles)),
+          seatGrantedPath(granted, p, workflowsOpen, protectedFiles) ||
+          (pathInArea(area, p) && !isProtectedPath(p, protectedFiles, workflowsOpen)),
       )
     );
   } catch {

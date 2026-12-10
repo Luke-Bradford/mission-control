@@ -109,6 +109,7 @@ export const FLIGHT_TOOLS: readonly McToolName[] = [
   MC_TOOL_NAMES.setFlightMode,
   MC_TOOL_NAMES.answerDialog,
   MC_TOOL_NAMES.allowDependency,
+  MC_TOOL_NAMES.clearPush,
 ];
 
 /**
@@ -492,6 +493,11 @@ export function skillPluginManifest(repoName: string): string {
   return `${JSON.stringify({ name: slug, description: `Skills from ${repoName}'s ${SKILLS_DIR}` }, null, 2)}\n`;
 }
 
+/** The CI workflow folder: protected for a seat, except on a superuser repo (`workflowsOpen`). */
+export const WORKFLOW_GLOB = ".github/**";
+/** A `.github` folder below the top: never opened with the root one. */
+const NESTED_WORKFLOW_GLOB = "*/**/.github/**";
+
 /**
  * Files the Edit and Write tools may not touch: build, install and CI config, git's own pointer,
  * and `.gitattributes` (a `-diff` there would hide a file's content from the hub's diff reads).
@@ -509,7 +515,7 @@ export const PROTECTED_FILES = [
   "biome.json",
   "biome.jsonc",
   "**/tsconfig*.json",
-  ".github/**",
+  WORKFLOW_GLOB,
   ".husky/**",
   ".claude/**",
   ".codex/**",
@@ -799,11 +805,17 @@ function checkProtectedGlobs(globs: readonly string[]): void {
 }
 
 /** Every PROTECTED_FILES entry and the repo's extra ones, at the worktree top and at any depth. */
-function protectedGlobs(extra: readonly string[]): readonly string[] {
+function protectedGlobs(extra: readonly string[], workflowsOpen = false): readonly string[] {
   checkProtectedGlobs(extra);
   return [
     ...new Set(
-      [...PROTECTED_FILES, ...extra].flatMap((f) => (f.startsWith("**/") ? [f] : [f, `**/${f}`])),
+      [
+        // open workflows free the root `.github/**` only; a nested `.github` folder stays protected
+        ...PROTECTED_FILES.flatMap((f) =>
+          workflowsOpen && f === WORKFLOW_GLOB ? [NESTED_WORKFLOW_GLOB] : [f],
+        ),
+        ...extra,
+      ].flatMap((f) => (f.startsWith("**/") || f === NESTED_WORKFLOW_GLOB ? [f] : [f, `**/${f}`])),
     ),
   ];
 }
@@ -853,9 +865,15 @@ export function pathInArea(area: readonly string[], path: string): boolean {
  * match folds case (`foldForMatch`): APFS reads `Package.json` as the same file a tool would load
  * as `package.json`.
  */
-export function isProtectedPath(path: string, extra: readonly string[] = []): boolean {
+export function isProtectedPath(
+  path: string,
+  extra: readonly string[] = [],
+  workflowsOpen = false,
+): boolean {
   const p = foldForMatch(path);
-  return protectedGlobs(extra).some(
+  // open workflows: files under .github/ are free, but a bare `.github` (a symlink in the folder's place) is not
+  if (workflowsOpen && p === ".github") return true;
+  return protectedGlobs(extra, workflowsOpen).some(
     (g) => globMatches(g, p, true) || (g.endsWith("/**") && globMatches(g.slice(0, -3), p, true)),
   );
 }
@@ -880,13 +898,14 @@ export function protectedFileRules(
   cwd: string,
   extra: readonly string[] = [],
   granted: readonly string[] = [],
+  workflowsOpen = false,
 ): string[] {
   for (const p of granted) {
-    if (p.includes("/") && isProtectedPath(p, extra)) {
+    if (p.includes("/") && isProtectedPath(p, extra, workflowsOpen)) {
       throw new Error(`crew rules: ${p} is a protected file in a folder and cannot be granted`);
     }
   }
-  return protectedGlobs(extra).flatMap((f) => {
+  return protectedGlobs(extra, workflowsOpen).flatMap((f) => {
     // A granted file at the top leaves the glob that covers it: the top-level entry goes, and an
     // any-depth one narrows to the folders below the top.
     const open = granted.some((p) => !p.includes("/") && globMatches(f, foldForMatch(p), true));
@@ -1304,6 +1323,8 @@ export interface CrewCliInput {
   protectedFiles?: readonly string[];
   /** Files outside the area that FLIGHT approved for this run (`grantedPath`). Default []. */
   granted?: readonly string[];
+  /** A superuser repo's seat may edit `.github/**` (the merge gate, not the write, is the control). Default false. */
+  workflowsOpen?: boolean;
 }
 
 /** What `guardHookCommand` builds the seat's hook command from. */
@@ -1379,7 +1400,9 @@ export function crewCliArgs(i: CrewCliInput): string[] {
   const globs = i.area.length > 0 ? i.area : ["**"];
   const allowed = base.flatMap((t) =>
     t === "Edit" || t === "Write"
-      ? [...globs, ...(i.granted ?? [])].map((g) => `${t}(${anchoredGlob(i.sandbox.cwd, g)})`)
+      ? [...globs, ...(i.granted ?? []), ...(i.workflowsOpen ? [WORKFLOW_GLOB] : [])].map(
+          (g) => `${t}(${anchoredGlob(i.sandbox.cwd, g)})`,
+        )
       : [t],
   );
   allowed.push(...new Set([...granted, ...runTools].map((t) => `mcp__${MC_MCP_SERVER}__${t}`)));
@@ -1445,7 +1468,12 @@ export function crewCliArgs(i: CrewCliInput): string[] {
     ...allowed,
     "--disallowedTools",
     ...DENIED_TOOLS,
-    ...protectedFileRules(i.sandbox.cwd, i.protectedFiles ?? [], i.granted ?? []),
+    ...protectedFileRules(
+      i.sandbox.cwd,
+      i.protectedFiles ?? [],
+      i.granted ?? [],
+      i.workflowsOpen ?? false,
+    ),
   );
   return args;
 }

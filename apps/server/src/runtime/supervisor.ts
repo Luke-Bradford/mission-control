@@ -3325,6 +3325,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
           commands: info.repo.commands,
           protectedFiles: info.repo.protectedFiles,
           granted: runPathGrants(store, run.id),
+          workflowsOpen: info.repo.flightPowers === "superuser",
           model,
           effort: runEffort(info, run) ?? undefined,
           mode: def.mode,
@@ -5332,8 +5333,14 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       const grants: string[] = [];
       if (def.mode === "writer" && !planner) {
         const extra = info.repo.protectedFiles ?? [];
-        for (const p of pathsNeedingGrant(info.seat.area, ticketPathGrants(ticket.body), extra)) {
-          const why = pathGrantProblem(p, extra, isCodex(info));
+        const open = info.repo.flightPowers === "superuser";
+        for (const p of pathsNeedingGrant(
+          info.seat.area,
+          ticketPathGrants(ticket.body),
+          extra,
+          open,
+        )) {
+          const why = pathGrantProblem(p, extra, isCodex(info), open);
           if (why !== null) throw new SupervisorError(422, grantUngrantableText(p, why));
           grants.push(p);
         }
@@ -5655,6 +5662,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
           branch: readOnly && checkout.branch === "" ? NO_BRANCH_YET : checkout.branch,
           area: info.seat.area,
           granted: grants,
+          workflowsOpen: info.repo.flightPowers === "superuser",
           commands: def.mode === "writer" ? (commands.writer ?? []) : (commands.review ?? []),
           fullSuite: info.repo.fullSuite ?? [],
           ...(info.repo.review !== undefined ? { repoBot: true } : {}),

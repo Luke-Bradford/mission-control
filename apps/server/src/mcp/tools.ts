@@ -94,6 +94,7 @@ import {
   firstNamedRef,
   firstPrNotifier,
   fixKey,
+  foldForMatch,
   formerSubmoduleText,
   grantedPath,
   inertAddedDependencies,
@@ -204,9 +205,12 @@ import {
   pushChecksText,
   pushedText,
   pushForeignText,
+  pushHoldFlightText,
+  pushHoldText,
   pushPrDoneText,
   pushReferenceText,
   pushSecretText,
+  pushWorkflowRefusedText,
   pyprojectChange,
   REPO_LESSON_MAX,
   REVERT_STRAYS,
@@ -237,6 +241,7 @@ import {
   scanText,
   seatCallSign,
   seatDef,
+  seatGrantedPath,
   sectionOf,
   specialPathsText,
   stepUpAdvice,
@@ -254,6 +259,7 @@ import { TICKET_BODY_MAX } from "../collectors/github.ts";
 import { canReadComms, commsTicketForm, reactComms, sendComms } from "../comms/index.ts";
 import type { ProfilesError } from "../config/profiles.ts";
 import type { CcConfig, CrewSeatConfig, CrewSessionConfig } from "../config.ts";
+import { flightPowersOf } from "../config.ts";
 import { onlyHubMerges } from "../engine/hub-merges.ts";
 import { RepoRulesError } from "../engine/rules.ts";
 import { noteFlightWrite, runawayTrip } from "../flight/runaway.ts";
@@ -276,6 +282,7 @@ import {
 import { createQaReports, QaReportError, type QaReportService } from "../qa/reports.ts";
 import { markDependenciesAdded, runDependencyAllowance } from "../repo/dependency-allowance.ts";
 import { runPathGrants } from "../repo/path-grants.ts";
+import { askDue, clearedPushes } from "../repo/push-clearance.ts";
 import { isExternalReview } from "../review/external-key.ts";
 import { openOlderFindings } from "../review/older-findings.ts";
 import {
@@ -1256,6 +1263,37 @@ export async function pushRun(deps: McToolsDeps, runId: string): Promise<Result>
         if (what !== null) return { text: pushReferenceText(m.sha, what), isError: true };
       }
 
+      // 5b. a superuser repo's seat may change .github/**, but the change leaves the clone only
+      // once FLIGHT has read the diff and cleared this exact head (secrets and required checks
+      // stay behind that clearance); on any other repo it is refused, whatever the repo was before
+      const held = workflowFiles(patch);
+      if (held.length > 0) {
+        if (flightPowersOf(deps.config, run.repoId) !== "superuser") {
+          return { text: pushWorkflowRefusedText(sha, held), isError: true };
+        }
+        if (!clearedPushes(store, runId).includes(sha)) {
+          if (askDue(store, runId, sha, now())) {
+            store.addComms({
+              at: now(),
+              from: seat.id,
+              senderKind: "seat",
+              to: flightSeat(deps.config)?.seat.id ?? COMMS_CAPCOM,
+              ticket: run.ticket ?? null,
+              text: pushHoldFlightText(
+                seatCallSign(seat.id),
+                sha,
+                runId,
+                session.checkout,
+                held,
+                not,
+              ),
+            });
+            bus.emit("attention");
+          }
+          return { text: pushHoldText(sha, held), isError: true };
+        }
+      }
+
       // 6. the push: plain, never forced, this branch only
       try {
         await g([
@@ -1279,6 +1317,22 @@ export async function pushRun(deps: McToolsDeps, runId: string): Promise<Result>
       return { text: pushedText(sha, branch) };
     }
   });
+}
+
+/**
+ * The `.github/**` files a push's patch changes. Read from the diff headers, folded as APFS folds
+ * names, so a different case of the folder is one too.
+ */
+function workflowFiles(patch: string): string[] {
+  const files: string[] = [];
+  for (const chunk of patch.split(/^(?=diff --git )/m)) {
+    const m = /^diff --git (.*)$/.exec(chunk.split("\n")[0] ?? "");
+    if (m === null) continue;
+    if (!/(^|[ "/])\.github(\/|$| |")/.test(foldForMatch(m[1] ?? ""))) continue;
+    const name = /^"?a\/(.+?)"? "?b\//.exec(m[1] ?? "")?.[1] ?? m[1] ?? "";
+    if (!files.includes(name)) files.push(name);
+  }
+  return files;
 }
 
 /** The run's repo as `owner/name`; "" for a repo no longer configured (matches nothing). */
@@ -2337,6 +2391,8 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
       const extra = config.repos.find((r) => r.id === run.repoId)?.protectedFiles ?? [];
       /** Files outside the area that FLIGHT approved for this run alone. */
       const grants = runPathGrants(store, run.id);
+      /** A superuser repo's seat may write .github/** (FLIGHT's merge clearance is the control). */
+      const workflowsOpen = flightPowersOf(config, run.repoId) === "superuser";
       /** The packages FLIGHT allowed this run to add, and the manifest and lockfile they go in. */
       const allowance = runDependencyAllowance(store, run.id);
       /** Allowed packages this commit's manifests add; recorded once it is made. */
@@ -2396,7 +2452,10 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
             foreign.push(p);
             continue;
           }
-          if (!grantedPath(grants, p) && isProtectedPath(p, extra)) {
+          if (
+            !seatGrantedPath(grants, p, workflowsOpen, extra) &&
+            isProtectedPath(p, extra, workflowsOpen)
+          ) {
             kept.push(p);
             continue;
           }
@@ -2408,7 +2467,11 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
           if (h === "folder" || h === "nested" || w === "folder") notFile.push(p);
           else if (w === "linked") linked.push(p);
           else if (h === "none" && w === "missing") missing.push(p);
-          else if (h === "file" && !grantedPath(grants, p) && !pathInArea(seat.area, p)) {
+          else if (
+            h === "file" &&
+            !seatGrantedPath(grants, p, workflowsOpen, extra) &&
+            !pathInArea(seat.area, p)
+          ) {
             const owner = writers.find((x) => pathInArea(x.area, p));
             if (owner === undefined) outside.push(p);
             else {
@@ -2609,9 +2672,15 @@ export function createMcTools(deps: McToolsDeps): McTool[] {
           } else if (grantedPath(allowance.files, p)) {
             if (special.has(p)) links.push(p);
             else allowedDeps.push(p);
-          } else if (!grantedPath(grants, p) && isProtectedPath(p, extra)) {
+          } else if (
+            !seatGrantedPath(grants, p, workflowsOpen, extra) &&
+            isProtectedPath(p, extra, workflowsOpen)
+          ) {
             kept.push(p);
-          } else if (!grantedPath(grants, p) && !pathInArea(seat.area, p)) {
+          } else if (
+            !seatGrantedPath(grants, p, workflowsOpen, extra) &&
+            !pathInArea(seat.area, p)
+          ) {
             const owner = writers.find((w) => pathInArea(w.area, p));
             if (owner === undefined) {
               outside.push(p);

@@ -27,7 +27,7 @@ import {
   splitCommands,
   unclosedMarkdown,
 } from "../src/guard.ts";
-import { MC_TOOLS } from "../src/mcp.ts";
+import { MC_TOOLS, pushHoldFlightText, shellWord } from "../src/mcp.ts";
 import { CODEX_SHELL } from "../src/runtime.ts";
 
 describe("codexCommand", () => {
@@ -156,6 +156,105 @@ describe("FLIGHT's full profile", () => {
     ["curl -X POST $MC_HUB/api/flight/approvals -d '{}'", "repo-rules"],
   ])("retains the repository floor: %s", (command, rule) => {
     expect(ruleOf(bash(command), flightFull)).toBe(rule);
+  });
+
+  it.each([
+    "echo x > .github/workflows/ci.yml",
+    "cp a.yml .github/workflows/ci.yml",
+    "sed -i s/a/b/ .github/workflows/ci.yml",
+    "target=.github/workflows/ci.yml; echo x > $target",
+    't=.github/workflows/ci.yml && cp a.yml "$t"',
+    "echo x > `echo .github/workflows/ci.yml`",
+    "echo x > .GitHub/workflows/ci.yml",
+    "t=.GitHub/workflows/ci.yml; echo x > $t",
+    "cp a.yml .GITHUB/workflows/ci.yml",
+    "cd .github && echo x > workflows/ci.yml",
+    "cd .github && cp a.yml workflows/ci.yml",
+    "cd -- .github && echo x > workflows/ci.yml",
+    "command cd .github && echo x > workflows/ci.yml",
+    "builtin cd -P .github && cp a.yml workflows/ci.yml",
+    "tar -C .github -xf a.tar",
+    "cd .github/workflows; sed -i s/a/b/ ci.yml",
+    "pushd .GitHub >/dev/null && tee workflows/ci.yml < a.yml",
+  ])("a seat's shell write to workflows follows the repo's powers: %s", (command) => {
+    expect(ruleOf(bash(command), writer)).toBe("repo-rules");
+    expect(ruleOf(bash(command), { ...writer, flightPowers: "superuser" })).toBe("allow");
+  });
+
+  it.each([
+    "sed -n 1,40p .github/workflows/ci.yml",
+    "cat .github/workflows/ci.yml 2>&1",
+    "ls .github 2>/dev/null",
+    "curl -s https://api.github.com/repos/o/r",
+    "curl -sL https://raw.githubusercontent.com/o/r/main/README.md",
+  ])("allows a standard repo seat to read: %s", (command) => {
+    expect(ruleOf(bash(command), writer)).toBe("allow");
+    expect(ruleOf(bash(command), readOnly)).toBe("allow");
+  });
+
+  it.each([
+    "grep -n run .github/workflows/ci.yml | awk '{print $1}'",
+    "python3 -c \"print(open('.github/workflows/ci.yml').read())\"",
+    "python3 -c \"print(open('.github/workflows/ci.yml', 'r').read())\"",
+    "node -e \"console.log(require('fs').readFileSync('.github/workflows/ci.yml', 'utf8'))\"",
+    "ruby -e \"puts File.read('.github/workflows/ci.yml')\"",
+    "grep -n install .github/workflows/ci.yml",
+    "grep -rn node .github",
+    "find .github -name '*.yml' | xargs cat",
+    "env LC_ALL=C sort .github/workflows/ci.yml",
+    "bash scripts/lint.sh .github/workflows/ci.yml",
+    "curl -s https://example.test/o/r/main/.github/workflows/ci.yml",
+    "wget -qO- https://example.test/.github/workflows/ci.yml",
+    "tar -tf a.tar .github/workflows/ci.yml",
+    "unzip -l a.zip .github/workflows/ci.yml",
+    "git log --oneline -- .github",
+  ])("allows a standard repo seat to read through a general tool: %s", (command) => {
+    expect(ruleOf(bash(command), writer)).toBe("allow");
+  });
+
+  it.each([
+    "python3 -c \"open('.github/workflows/ci.yml', 'w').write('x')\"",
+    "cd .github && python3 -c \"open('workflows/ci.yml', mode='a').write('x')\"",
+    "python3 -c \"import pathlib; pathlib.Path('.github/x.yml').write_text('x')\"",
+    "node -e \"require('fs').writeFileSync('.github/workflows/ci.yml', 'x')\"",
+    "ruby -e \"File.write('.github/workflows/ci.yml', 'x')\"",
+    "cd .github && curl -s -o workflows/ci.yml https://example.test/ci.yml",
+    "cd .github && wget https://example.test/ci.yml",
+    "cd .github && tar xf ../a.tar",
+    "cd .github && unzip ../a.zip",
+    "cd .github && mkdir extra",
+    "rsync -a x/ .github/",
+    "cd .github && ls | xargs rm",
+    "cd .github && env LC_ALL=C cp a.yml workflows/ci.yml",
+    "cd .github && /bin/cp a.yml workflows/ci.yml",
+    "cd .github && git checkout main -- workflows/ci.yml",
+  ])("denies a standard repo seat's write through a tool: %s", (command) => {
+    expect(ruleOf(bash(command), writer)).not.toBe("allow");
+  });
+
+  it("denies by design a standard repo line that reads .github and writes elsewhere", () => {
+    expect(ruleOf(bash("cat .github/workflows/ci.yml && touch /tmp/marker"), writer)).toBe(
+      "repo-rules",
+    );
+  });
+
+  it("leaves a read-only seat out of the workflow shell check", () => {
+    const command = "grep -n run .github/workflows/ci.yml | awk '{print $1}'";
+    expect(ruleOf(bash(command), readOnly)).toBe("allow");
+  });
+
+  it.each([
+    "sed --in-place s/a/b/ .github/workflows/ci.yml",
+    "cat a.yml >.github/workflows/ci.yml 2>&1",
+    "cd .github && echo x > workflows/ci.yml 2>/dev/null",
+    "cd .github && echo x > /dev/null.yml",
+    "tar -C.github -xf a.tar",
+  ])("still denies a standard repo seat's write: %s", (command) => {
+    expect(ruleOf(bash(command), writer)).toBe("repo-rules");
+  });
+
+  it("denies a standard repo seat's git -C .github write (git-write or repo-rules)", () => {
+    expect(ruleOf(bash("git -C .github apply p.diff"), writer)).not.toBe("allow");
   });
 
   it("allows commits on feature branches and refuses main using the actual checkout", () => {
@@ -2835,5 +2934,21 @@ describe("zsh EQUALS and the - precommand modifier", () => {
 
   it("fails closed on an eval command-word expansion", () => {
     expect(ruleOf(bash('eval "$(ssh-agent -s)"'))).toBe("unreadable");
+  });
+});
+
+describe("shellWord and the FLIGHT hold text", () => {
+  it("keeps a checkout path with a space and a single quote as one shell word", () => {
+    const clone = "/crew/my clone/it's here";
+    expect(shellWord(clone)).toBe(`'/crew/my clone/it'\\''s here'`);
+    const text = pushHoldFlightText(
+      "GUIDO",
+      "a".repeat(40),
+      "run-1",
+      clone,
+      [".github/x.yml"],
+      ["b".repeat(40)],
+    );
+    expect(text).toContain(`git -C ${shellWord(clone)} log -p`);
   });
 });

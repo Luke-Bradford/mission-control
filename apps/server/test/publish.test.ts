@@ -2013,6 +2013,43 @@ describe("a moved file keeps its old path (real git)", () => {
     expect(g).toMatchObject({ ok: true });
     expect(g.ok ? g.facts.strays : []).toEqual(["apps/web/a.ts"]);
   });
+
+  it.each([
+    ["standard", ".github/workflows/x.yml"],
+    ["superuser", null],
+  ] as const)("a %s repo's seat push of a workflow: stray %s", async (powers, stray) => {
+    mkdirSync(join(clone, ".github/workflows"), { recursive: true });
+    writeFileSync(join(clone, ".github/workflows/x.yml"), "on: push\n");
+    git(clone, "add", ".github/workflows/x.yml");
+    sha = commitHead();
+    git(clone, "push", "-q", "origin", BRANCH);
+    const c = config();
+    const seat = c.crew?.sessions[0]?.seats[0];
+    if (seat !== undefined) seat.area = ["apps/server/**"];
+    for (const r of c.repos) r.flightPowers = powers;
+    store.upsertRun(run());
+    const g = await createPublisher(deps({ config: c })).gateFacts(run(), sha);
+    expect(g).toMatchObject({ ok: true });
+    expect(g.ok ? g.facts.strays : []).toEqual(stray === null ? [] : [stray]);
+  });
+
+  it("a superuser repo that protects .github/** itself still strays a workflow push", async () => {
+    mkdirSync(join(clone, ".github/workflows"), { recursive: true });
+    writeFileSync(join(clone, ".github/workflows/x.yml"), "on: push\n");
+    git(clone, "add", ".github/workflows/x.yml");
+    sha = commitHead();
+    git(clone, "push", "-q", "origin", BRANCH);
+    const c = config();
+    const seat = c.crew?.sessions[0]?.seats[0];
+    if (seat !== undefined) seat.area = ["apps/server/**"];
+    for (const r of c.repos) {
+      r.flightPowers = "superuser";
+      r.protectedFiles = [".github/**"];
+    }
+    store.upsertRun(run());
+    const g = await createPublisher(deps({ config: c })).gateFacts(run(), sha);
+    expect(g.ok ? g.facts.strays : []).toEqual([".github/workflows/x.yml"]);
+  });
 });
 
 describe("postMinorFindings", () => {

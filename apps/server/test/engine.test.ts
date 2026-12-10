@@ -77,6 +77,7 @@ import {
   loopOf as profileLoopOf,
   prSecretText,
   pushChecksText,
+  pushHoldText,
   pushReferenceText,
   pushSecretText,
   REFUSAL_TRIES,
@@ -2098,6 +2099,18 @@ describe("refusals", () => {
     ]);
     expect(store.comms(0).every((c) => Array.from(c.text).length <= COMMS_MESSAGE_MAX)).toBe(true);
     expect(store.commsForAgent(SEAT)[0]).toMatchObject({ from: "MC", senderKind: "hub" });
+    expect(store.notes()).toEqual([]);
+    expect(h.moves.map((m) => m.column)).not.toContain("Blocked");
+  });
+
+  it("a push held for FLIGHT's clearance does not park the run or raise a Blocked note", async () => {
+    const text = pushHoldText("a".repeat(40), [".github/workflows/x.yml"]);
+    h.pushResults = [{ ok: false, text, transient: false }];
+    report();
+    await h.engine.reconcileRun(RUN);
+    expect(loopOf().phase).not.toBe("parked");
+    expect(loopOf().hold?.kind ?? null).toBeNull();
+    expect(loopOf().lastRefusal).toBe(text);
     expect(store.notes()).toEqual([]);
     expect(h.moves.map((m) => m.column)).not.toContain("Blocked");
   });
@@ -8561,6 +8574,17 @@ describe("the engine runs reviews", () => {
           .update(JSON.stringify(["x/**"]))
           .digest("hex"),
       });
+      expect(h.steps).toEqual([]);
+      expect(store.notes().find((n) => n.key === `ready:${RUN}:${SHA}`)?.text).toBe(
+        `${REPO}#7: PR #12 awaiting-flight on ${SHA}`,
+      );
+    });
+
+    it("a superuser repo's PR that changes only .github/** waits for FLIGHT, not merged", async () => {
+      for (const repo of config.repos) repo.flightPowers = "superuser";
+      h.touches = [".github/workflows/ci.yml"];
+      await gateOpen();
+      await vi.waitFor(() => expect(noteKeys()).toContain(`ready:${RUN}:${SHA}`));
       expect(h.steps).toEqual([]);
       expect(store.notes().find((n) => n.key === `ready:${RUN}:${SHA}`)?.text).toBe(
         `${REPO}#7: PR #12 awaiting-flight on ${SHA}`,

@@ -436,6 +436,7 @@ describe("the allowlist in phase 2b", () => {
       setFlightMode: "mcp__mc__set_flight_mode",
       answerDialog: "mcp__mc__answer_dialog",
       allowDependency: "mcp__mc__allow_dependency",
+      clearPush: "mcp__mc__clear_push",
     });
     expect(MC_WRITER_TOOLS).toEqual([MC_TOOLS.commit, MC_TOOLS.syncMain]);
   });
@@ -817,6 +818,7 @@ describe("crew constants", () => {
           "set_flight_mode",
           "answer_dialog",
           "allow_dependency",
+          "clear_push",
         ],
         here: "head agent: assigns, unblocks, brings you decisions",
       },
@@ -984,6 +986,7 @@ describe("mc tool grants", () => {
       "set_flight_mode",
       "answer_dialog",
       "allow_dependency",
+      "clear_push",
     ]);
     expect(MC_TOOL_GRANTS["read-only"].grantable).toEqual([
       "report_plan",
@@ -1648,5 +1651,26 @@ describe("skill files a seat's plugin may carry (#1051)", () => {
     });
     expect(JSON.parse(skillPluginManifest("My Repo!!")).name).toBe("my-repo");
     expect(JSON.parse(skillPluginManifest("///")).name).toBe("repo");
+  });
+});
+
+describe("workflowsOpen (superuser repo)", () => {
+  it("keeps .github protected unless the repo opens workflows", () => {
+    expect(isProtectedPath(".github/workflows/x.yml")).toBe(true);
+    expect(isProtectedPath(".github/workflows/x.yml", [], true)).toBe(false);
+    expect(isProtectedPath(".github", [], true)).toBe(true);
+    expect(isProtectedPath("apps/.github/workflows/x.yml", [], true)).toBe(true);
+    expect(isProtectedPath("apps/web/.GitHub/x.yml", [], true)).toBe(true);
+    expect(isProtectedPath(".husky/pre-commit", [], true)).toBe(true);
+    expect(isProtectedPath(".github/x.yml", [".github/**"], true)).toBe(true);
+  });
+
+  it("drops the .github Edit/Write denies and allows the folder, only when open", () => {
+    expect(protectedFileRules("/w/x")).toContain("Edit(//w/x/.github/**)");
+    const open = protectedFileRules("/w/x", [], [], true);
+    expect(open).not.toContain("Edit(//w/x/.github/**)");
+    // a nested .github folder stays denied
+    expect(open.some((r) => r.includes("/.github/"))).toBe(true);
+    expect(open).toContain("Edit(//w/x/.husky/**)");
   });
 });

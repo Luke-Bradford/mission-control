@@ -257,6 +257,8 @@ import {
   planUnclosedText,
   promoteDraftText,
   promoteOffText,
+  pushClearedDecision,
+  pushClearedText,
   QUESTION_REASON_MAX,
   questionClosedText,
   READ_CI_LOG_DESCRIPTION,
@@ -425,6 +427,7 @@ import { closedReader, waitReader } from "../queue/dependencies.ts";
 import { QueueReorderError } from "../queue/queue-reorder.ts";
 import { cleanText } from "../repo/clean.ts";
 import { allowRunDependencies } from "../repo/dependency-allowance.ts";
+import { clearPush } from "../repo/push-clearance.ts";
 import { parseTicket } from "../run/view.ts";
 import { cutNoteText } from "../runtime/brief.ts";
 import { CheckoutError } from "../runtime/checkouts.ts";
@@ -905,6 +908,12 @@ const StartSeatArgs = z
     message: PROFILE_PAIR_TEXT,
   });
 /** A developer run by its id: `accept_ruling`, `sync_main` and `end_run` take this. */
+/** `clear_push`: the exact head whose `.github/**` change FLIGHT has read. */
+const ClearPushArgs = z.strictObject({
+  runId: z.string().min(1).max(200),
+  sha: z.string().regex(/^[0-9a-f]{40}$/),
+  basis: basisArg,
+});
 const RunArgs = z.strictObject({ runId: z.string().min(1).max(200), basis: basisArg });
 /** `allow_dependency`: the packages, exact versions and licences, and the files they go in. */
 const AllowDependencyArgs = z.strictObject({
@@ -1860,7 +1869,12 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
       const extra = repo.protectedFiles ?? [];
       const codex = config.accounts.find((a) => a.id === cfg.accountId)?.vendor === "codex";
       for (const p of granted) {
-        const why = pathGrantProblem(p, extra, codex);
+        const why = pathGrantProblem(
+          p,
+          extra,
+          codex,
+          flightPowersOf(config, repo.id) === "superuser",
+        );
         if (why !== null) return fail(grantUngrantableText(p, why));
       }
       record(at, {
@@ -2198,6 +2212,33 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
     });
     bus.emit("flight");
     return { text: dependencyAllowedText(call, packages, files) };
+  }
+
+  /** `clear_push`: releases a held push that changes `.github/**`, for one exact head. */
+  async function clearPushTool(ctx: McToolContext, args: unknown): Promise<Result> {
+    const c = flightCall(deps, ctx, ClearPushArgs, args);
+    if (!c.ok) return c.result;
+    const found = devRun(c.args.runId);
+    if (isRefusal(found)) return found;
+    const { run, seat, call } = found;
+    const { sha, basis } = c.args;
+    if (store.newestRunCommit(run.id)?.sha !== sha)
+      return fail(
+        `Not cleared: ${sha.slice(0, 7)} is not ${call}'s newest commit. Read the diff of the head in the push-hold message.`,
+      );
+    store.transaction(() => {
+      clearPush(store, run.id, sha);
+      record(now(), {
+        kind: "grant",
+        seatId: seat,
+        targetRunId: run.id,
+        about: aboutRun(call, run),
+        decision: pushClearedDecision(call, sha),
+        basis,
+      });
+    });
+    bus.emit("flight");
+    return { text: pushClearedText(call, sha) };
   }
 
   async function endRun(ctx: McToolContext, args: unknown): Promise<Result> {
@@ -5191,6 +5232,21 @@ export function createFlightTools(deps: FlightToolsDeps): McTool[] {
       modes: [],
       grantable: ["read-only"],
       call: allowDependency,
+    },
+    {
+      name: MC_TOOL_NAMES.clearPush,
+      description: `Release a developer run's held push that changes .github/** on a superuser repo. Read the diff in the hold message first; give the exact head sha. A later commit is a new head and is held again. The push is the control that keeps secrets and required checks behind your clearance; the merge needs your clearance as well.`,
+      inputSchema: objectSchema(
+        {
+          runId: RUN_ID_SCHEMA,
+          sha: { type: "string", description: "The full 40-character head sha." },
+          basis: BASIS_SCHEMA,
+        },
+        ["runId", "sha", "basis"],
+      ),
+      modes: [],
+      grantable: ["read-only"],
+      call: clearPushTool,
     },
     {
       name: MC_TOOL_NAMES.syncMain,
