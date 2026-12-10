@@ -1747,9 +1747,8 @@ const ticket = (n: number, over: Partial<TicketView> = {}): TicketView => ({
 });
 const decisions = () => store.flightDecisions(0, 200);
 const auditRepeats = (): unknown[] =>
-  JSON.parse(
-    buildAuditPack({ config: config(), store, busy: [], now: NOW, seatId: "flight-1" }),
-  ).flightRepeatedDecisions7d;
+  JSON.parse(buildAuditPack({ config: config(), store, busy: [], now: NOW, seatId: "flight-1" }))
+    .flightRepeatedDecisions7d;
 const addDecision = (over: Partial<FlightDecision>) =>
   store.addFlightDecision({
     at: NOW - 1000,

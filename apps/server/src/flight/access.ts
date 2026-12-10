@@ -288,9 +288,7 @@ export function createAccessTools(h: PowerHelpers) {
         case "comment": {
           if (a.text === undefined) return fail("Give the comment text.");
           const r = await run(verb("comment", "--body-file=-"), a.text);
-          return r.code === 0
-            ? done(`Commented on ${ref}.`, ref, textMark(a.text))
-            : refused(r);
+          return r.code === 0 ? done(`Commented on ${ref}.`, ref, textMark(a.text)) : refused(r);
         }
         case "label": {
           if (!a.addLabels?.length && !a.removeLabels?.length)
