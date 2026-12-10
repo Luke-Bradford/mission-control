@@ -2395,7 +2395,10 @@ export function guardDecision(
   } of lineCommands(e.input.command ?? "", walk)) {
     const [program, ...args] = argv;
     if (program === undefined) continue;
-    // a standard repo's seat may not write workflows; on a superuser repo the merge gate is the control
+    // A standard repo's seat may not write workflows; on a superuser repo the merge gate is the control.
+    // Best-effort: any line that names .github and writes is denied, even when the write goes
+    // elsewhere, so split such a command. Tracking each write's path or `cd` reopens the `cd` bypasses.
+    // The commit and push gates are the control.
     if (
       namesWorkflows &&
       !ctx.fullAccess &&

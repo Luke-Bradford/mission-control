@@ -1,6 +1,8 @@
 import { parseJson, rethrowJson } from "../json.ts";
 import type { Store } from "../store.ts";
 
+// Why a push is held and not only the merge: a pushed workflow runs with the repo's token and secrets
+// before any merge gate.
 const KEY = (runId: string): string => `run-push-clearance:${runId}`;
 const ASKED = (runId: string, sha: string): string => `run-push-asked:${runId}:${sha}`;
 

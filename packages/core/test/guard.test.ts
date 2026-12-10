@@ -232,6 +232,12 @@ describe("FLIGHT's full profile", () => {
     expect(ruleOf(bash(command), writer)).not.toBe("allow");
   });
 
+  it("denies by design a standard repo line that reads .github and writes elsewhere", () => {
+    expect(ruleOf(bash("cat .github/workflows/ci.yml && touch /tmp/marker"), writer)).toBe(
+      "repo-rules",
+    );
+  });
+
   it("leaves a read-only seat out of the workflow shell check", () => {
     const command = "grep -n run .github/workflows/ci.yml | awk '{print $1}'";
     expect(ruleOf(bash(command), readOnly)).toBe("allow");
