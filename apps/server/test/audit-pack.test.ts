@@ -123,6 +123,19 @@ describe("the AUDIT pack", () => {
     expect(pack.flow.ticketsClosed).toBe(2);
   });
 
+  it("still counts a close within the week after the ticket is reopened", () => {
+    const open = card(1, "Backlog", NOW - 20 * 24 * HOUR);
+    store.replaceBoard("mc", [{ ...open, closed: true, closedAt: NOW - HOUR }]);
+    expect(store.replaceBoard("mc", [open])).toBe(true);
+    // the next poll of the same open card changes nothing
+    expect(store.replaceBoard("mc", [open])).toBe(false);
+    expect(store.board("mc")[0]?.closedAt).toBeUndefined();
+    const pack = JSON.parse(
+      buildAuditPack({ config: auditConfig(), store, busy: [], now: NOW, seatId: SEAT }),
+    );
+    expect(pack.flow.ticketsClosed).toBe(1);
+  });
+
   it("marks the role-prompts lens not applicable on a repo that is not the hub's, applicable on the hub's own", () => {
     const pack = (hubRepo: string) =>
       JSON.parse(

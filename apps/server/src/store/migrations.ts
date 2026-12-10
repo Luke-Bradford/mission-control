@@ -285,7 +285,7 @@ class Migrations {
     this.addColumn("board_items", "after_deps", "TEXT");
     // What a bug card's body names (`{ prs, shas, paths }` JSON), null for none.
     this.addColumn("board_items", "defect_refs", "TEXT");
-    // When GitHub closed the issue, null while open; the next poll fills it.
+    // When GitHub last closed the issue (kept on reopen), null if never seen closed; polls fill it.
     this.addColumn("board_items", "closed_at", "INTEGER");
     // What a run was about (#26 A3). `folded`: the transcript of the ended run has been folded
     // into the row, so the backfill can skip it.
