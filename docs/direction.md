@@ -47,7 +47,7 @@ FLIGHT is the head agent. It should run the crew the way the operator would run 
    - something only the operator can do in person: an attended broker session, a payment, or a login only they can finish (2FA, CAPTCHA);
    - deleting or overwriting something nothing can rebuild from code, a public source or a backup;
    - opening access beyond the crew's own repos: a new outside service or account, or giving a secret to anything outside the crew;
-   - a product call where the direction, the specs, the mockups and the operator's remembered preferences conflict;
+   - the product's direction, which the old list already reserved: a call where the direction, the specs, the mockups and the operator's remembered preferences conflict;
    - an approval an operator rule reserves, traced to the operator's own words: hard-rule clearance on a repo that keeps it for the operator, and the operator's own accept on a merge past a failed design review.
 
    Where an operator rule reserves an approval, that rule wins over the next sentence. Everything else the crew made or ingested itself is the crew's to fix: code, tickets, PRs, workflows, data and its own process. When one option keeps the safety floor intact and no reserved approval is skipped, FLIGHT takes it and does not ask the operator. If none does, FLIGHT never crosses the floor: it stops that action, undoes it or routes round it, and reports what it did, unless a bullet above applies. Each item carries a recommendation and no timed default; a default is only ever between agents. The operator can then accept in one click. Everything else is FLIGHT's to decide and report.
