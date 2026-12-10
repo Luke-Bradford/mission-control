@@ -880,6 +880,8 @@ function createCmuxDriver(
   let reportedDialog: CmuxDialog | null = null;
   /** The `typed` count of a message the hub is still trying and has not seen taken (#2605). */
   let stuck: number | null = null;
+  /** The `typed` count when cmux's record last said anything but idle. */
+  let busyAt: number | null = null;
   /** The screen this poll has read, if it read one: the refusal reads no second copy. */
   let polledScreen: string | null = null;
   let savedPath: string | null = null;
@@ -1183,8 +1185,9 @@ function createCmuxDriver(
    * it, and FLIGHT can answer only a dialog the hub has reported (#2605).
    */
   async function screenLifecycle(said: CmuxAgent["lifecycle"]): Promise<CmuxAgent["lifecycle"]> {
-    // the transcript is read before this: any growth since the send means Claude took the message
-    if (said === "idle" && !(stuck === typed && growth === 0)) return said;
+    if (said !== "idle") busyAt = typed;
+    // Claude never took it: no growth in the transcript (read before this) and no turn since the send
+    else if (stuck !== typed || growth > 0 || busyAt === typed) return said;
     let screen = "";
     try {
       screen = await i.cmux.readScreen(workspace);
