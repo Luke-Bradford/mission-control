@@ -2120,6 +2120,11 @@ function ghApiRefusal(args: readonly string[]): { rule: GuardRule; text: string 
   return null;
 }
 
+/** `.github` as a whole path segment (or attached to an option, `-C.github`), so not `api.github.com`. */
+const WORKFLOWS_SEGMENT = /(?:^|[^\w.-]|\s-[a-z])\.github(?![\w.-])/;
+/** `2>&1` and redirects to /dev/null, which write no file. */
+const HARMLESS_REDIRECT = /(?:\d*>&\d+|(?:&|\d*)>>?\s*\/dev\/null)(?=$|[\s;&|)])/g;
+
 /** Whether a shell command redirects into, or runs a file writer on, `.github/`. */
 function shellWritesWorkflows(
   rawCommand: string,
@@ -2132,21 +2137,23 @@ function shellWritesWorkflows(
   const args = rawArgs.map((a) => a.toLowerCase());
   const writer =
     FILE_WRITERS.has(program) ||
-    (["sed", "perl"].includes(program) && rawArgs.some((a) => /^-[a-zA-Z]*i/.test(a)));
+    (["sed", "perl"].includes(program) &&
+      rawArgs.some((a) => /^(?:-[a-zA-Z0-9]*i|--in-place)/.test(a)));
+  const namesIt = broad ? WORKFLOWS_SEGMENT.test(command) : command.includes(".github");
   return (
     /(?:^|[^>])>>?\s*["']?[^\s;&|"']*\.github\//.test(command) ||
     (writer && args.some((a) => /(?:^|\/)\.github(?:\/|$)/.test(normPath(a)))) ||
     // fails closed (cd, pushd, -C and wrapper spellings are too many to list): a line that names
     // .github anywhere and writes anything, so a later path no longer needs to name the folder
     (broad &&
-      command.includes(".github") &&
-      (/(?:^|[^>])>>?/.test(command) ||
+      namesIt &&
+      (/(?:^|[^>])>>?/.test(command.replace(HARMLESS_REDIRECT, " ")) ||
         writer ||
-        /(?:^|[^\w.-])(?:tee|cp|mv|dd|install|touch|rm|ln|mkdir|chmod|truncate|tar|unzip|patch|rsync|curl|wget|sed|perl|awk|python3?|node|ruby|sh|bash|zsh|env|xargs|git\s+(?:apply|am|checkout|restore|mv|rm|add|commit|stash|reset|merge|cherry-pick|rebase|switch|clean|pull))(?:[\s;&|]|$)/.test(
+        /(?:^|[^\w.-])(?:tee|cp|mv|dd|install|touch|rm|ln|mkdir|chmod|truncate|tar|unzip|patch|rsync|curl|wget|awk|python3?|node|ruby|sh|bash|zsh|env|xargs|git\s+(?:apply|am|checkout|restore|mv|rm|add|commit|stash|reset|merge|cherry-pick|rebase|switch|clean|pull))(?:[\s;&|]|$)/.test(
           command,
         ))) ||
     // fails closed: a command that names .github and writes through an expansion (`t=.github/x; echo > $t`)
-    (command.includes(".github") &&
+    (namesIt &&
       (/(?:^|[^>])>>?\s*["']?[^\s;&|"']*[$`]/.test(command) ||
         (writer && args.some((a) => /[$`]/.test(a)))))
   );
@@ -2352,7 +2359,7 @@ export function guardDecision(
   let unknownCwd = false;
   let expandedCwd = false;
   let backgrounded = e.input.run_in_background === true;
-  const namesWorkflows = (e.input.command ?? "").toLowerCase().includes(".github");
+  const namesWorkflows = WORKFLOWS_SEGMENT.test((e.input.command ?? "").toLowerCase());
   for (const {
     argv,
     braces,
@@ -2366,6 +2373,7 @@ export function guardDecision(
     if (
       namesWorkflows &&
       !ctx.fullAccess &&
+      ctx.mode !== "read-only" &&
       ctx.flightPowers !== "superuser" &&
       shellWritesWorkflows(e.input.command ?? "", program, args, true)
     )

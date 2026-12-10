@@ -181,6 +181,32 @@ describe("FLIGHT's full profile", () => {
     expect(ruleOf(bash(command), { ...writer, flightPowers: "superuser" })).toBe("allow");
   });
 
+  it.each([
+    "sed -n 1,40p .github/workflows/ci.yml",
+    "cat .github/workflows/ci.yml 2>&1",
+    "ls .github 2>/dev/null",
+    "curl -s https://api.github.com/repos/o/r",
+    "curl -sL https://raw.githubusercontent.com/o/r/main/README.md",
+  ])("allows a standard repo seat to read: %s", (command) => {
+    expect(ruleOf(bash(command), writer)).toBe("allow");
+    expect(ruleOf(bash(command), readOnly)).toBe("allow");
+  });
+
+  it("leaves a read-only seat out of the workflow shell check", () => {
+    const command = "grep -n run .github/workflows/ci.yml | awk '{print $1}'";
+    expect(ruleOf(bash(command), readOnly)).toBe("allow");
+  });
+
+  it.each([
+    "sed --in-place s/a/b/ .github/workflows/ci.yml",
+    "cat a.yml >.github/workflows/ci.yml 2>&1",
+    "cd .github && echo x > workflows/ci.yml 2>/dev/null",
+    "cd .github && echo x > /dev/null.yml",
+    "tar -C.github -xf a.tar",
+  ])("still denies a standard repo seat's write: %s", (command) => {
+    expect(ruleOf(bash(command), writer)).toBe("repo-rules");
+  });
+
   it("denies a standard repo seat's git -C .github write (git-write or repo-rules)", () => {
     expect(ruleOf(bash("git -C .github apply p.diff"), writer)).not.toBe("allow");
   });

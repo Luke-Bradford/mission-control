@@ -1195,7 +1195,9 @@ allow it; a bare `.github` link stays refused). A workflow runs with the repo's 
 the control there is the push hold: a push that changes `.github/**` does not leave the seat's clone
 until FLIGHT has read the diff (the hub sends it to FLIGHT) and cleared that exact head with
 `clear_push`; a later commit is held again. A PR touching `.github/**` also still needs FLIGHT's
-merge clearance, CI and review. The GitHub contents API stays refused, and a standard repo is unchanged:
+merge clearance, CI and review. The GitHub contents API stays refused. On a standard repo, the guard's
+check of shell writes to `.github/` is best-effort: it reads the command line, so some spellings get
+past it. The commit and push gates are the control. A standard repo is otherwise unchanged:
 - Edit and Write refuse them;
 - a commit that holds one is refused whole;
 - the hub won't install from a branch that changes an install input.
@@ -1235,7 +1237,8 @@ the start cannot prove it stays inside the area (for example `apps/**/server/**`
 - For a Claude seat, only a file at the repo's top can be granted when a protected-file rule covers
   it (`package.json` yes, `apps/web/package.json` no). A Codex seat's edits check grants first, so
   it can also be granted a nested protected file (`studio/vitest.config.ts`). `.github/`, `.husky/`, `.claude/`, `.codex/`, `.npmrc`,
-  `.pnpmfile.cjs`, `.gitattributes`, `.gitmodules` and `.git` are never granted.
+  `.pnpmfile.cjs`, `.gitattributes`, `.gitmodules` and `.git` are never granted. A superuser repo
+  needs no grant for `.github/`: its seats may already write there (above).
 - The merge gates do not change: a hard-rule path in the diff still needs FLIGHT's clearance (or the
   operator's, on a repo that keeps it) before merge, and the hub still won't install from a branch
   that changes an install input.
