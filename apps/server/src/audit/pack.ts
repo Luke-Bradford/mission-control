@@ -175,21 +175,22 @@ export function buildAuditPack(i: {
     .filter((r) => r.agentId === flightId).length;
   const review = store.reviewPackFor(repoId, since, now);
   const seatIds = new Set(session?.seats.map((x) => x.id) ?? []);
-  // Decisions on one subject more than once: the ones that may have gone round in circles.
-  const bySubject = new Map<string, { about: string; count: number; kinds: Set<string> }>();
+  // The same decision more than once (subject, kind and text): the ones that may have gone round in
+  // circles. The subject alone is not enough: every message to a seat shares one.
+  const bySame = new Map<string, { about: string; kind: string; count: number }>();
   for (const d of store.flightDecisions(since, 500)) {
     // only this session's FLIGHT, or a decision about a ticket of this repo
     if (!(d.seatId != null && seatIds.has(d.seatId)) && !(d.ref ?? "").startsWith(`${repoId}#`))
       continue;
-    const row = bySubject.get(d.about) ?? { about: d.about, count: 0, kinds: new Set<string>() };
+    const key = JSON.stringify([d.about, d.kind, d.decision]);
+    const row = bySame.get(key) ?? { about: d.about, kind: d.kind, count: 0 };
     row.count += 1;
-    row.kinds.add(d.kind);
-    bySubject.set(d.about, row);
+    bySame.set(key, row);
   }
-  const repeatedDecisions = [...bySubject.values()]
+  const repeatedDecisions = [...bySame.values()]
     .filter((r) => r.count >= 2)
     .sort((a, b) => b.count - a.count)
-    .map((r) => ({ about: wrapExternalText(r.about), count: r.count, kinds: [...r.kinds] }));
+    .map((r) => ({ about: wrapExternalText(r.about), kind: r.kind, count: r.count }));
   return JSON.stringify({
     at: now,
     repo: state.repo,
