@@ -2584,6 +2584,12 @@ export function guardDecision(
               i++;
             continue;
           }
+          // a variable can split into flags and paths, so the seat writes what it holds instead
+          if (EXPANDS.test(word))
+            return deny(
+              "git-env",
+              "git diff path outside worktree. Instead write the revisions or paths the variables hold, literally (for example `git diff --name-only 1a2b3c4^1...1a2b3c4^2`): the guard cannot see what a variable holds",
+            );
           const path = diffPath(word, paths);
           if (path === null || outside(path)) return denyGit("git diff path outside worktree");
         }

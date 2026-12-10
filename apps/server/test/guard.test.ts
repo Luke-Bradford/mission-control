@@ -972,6 +972,17 @@ describe("POST /api/guard/check", () => {
         expect(await run(command), command).toContain("git diff path outside worktree");
     });
 
+    it("tells a seat refused for a variable in git diff to write its value literally", async () => {
+      for (const command of ["git diff --name-only $m^1...$m^2", "git diff $a^1 /etc/hosts"]) {
+        const body = await run(command);
+        expect(body, command).toContain("git diff path outside worktree");
+        expect(body, command).toContain(
+          "write the revisions or paths the variables hold, literally",
+        );
+        expect(body, command).toContain("git diff --name-only 1a2b3c4^1...1a2b3c4^2");
+      }
+    });
+
     it("keeps git inside another command refused, and names what to run instead", async () => {
       for (const command of [
         "npx biome check --write $(git diff --name-only)",
